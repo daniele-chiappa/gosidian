@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 // An Obsidian base is read and listed, never written (IMP-118).
@@ -59,6 +60,97 @@ func TestListBasesAndCanvases(t *testing.T) {
 	}
 	if p, _ := v.ListBasesAndCanvases("p"); !slices.Equal(p, []string{"p/board.canvas", "p/books.base"}) {
 		t.Errorf("ListBasesAndCanvases(p) = %v", p)
+	}
+}
+
+// The list is kept for basesCanvasesMaxAge (IMP-249 point 2): a canvas
+// written on disk with no watcher shows up once it is that old, or at once
+// after ForgetBasesAndCanvases, the server's own folder moves.
+func TestListBasesAndCanvases_Kept(t *testing.T) {
+	v := newTestVault(t)
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	v.files.now = func() time.Time { return now }
+	write(t, v.Root, "p/books.base", "views: []\n")
+	if all, _ := v.ListBasesAndCanvases(""); !slices.Equal(all, []string{"p/books.base"}) {
+		t.Fatalf("first walk: %v", all)
+	}
+	write(t, v.Root, "p/board.canvas", "{}\n")
+	write(t, v.Root, "q/map.canvas", "{}\n")
+	if all, _ := v.ListBasesAndCanvases(""); !slices.Equal(all, []string{"p/books.base"}) {
+		t.Errorf("within the age, the kept list: %v", all)
+	}
+	now = now.Add(basesCanvasesMaxAge)
+	if all, _ := v.ListBasesAndCanvases(""); !slices.Equal(all, []string{"p/board.canvas", "p/books.base", "q/map.canvas"}) {
+		t.Errorf("after the age, the disk: %v", all)
+	}
+	// One walk serves the projects: q's list comes from the kept one.
+	if err := os.Remove(filepath.Join(v.Root, "q", "map.canvas")); err != nil {
+		t.Fatal(err)
+	}
+	if q, _ := v.ListBasesAndCanvases("q"); !slices.Equal(q, []string{"q/map.canvas"}) {
+		t.Errorf("q from the kept list: %v", q)
+	}
+	v.ForgetBasesAndCanvases()
+	if q, _ := v.ListBasesAndCanvases("q"); len(q) != 0 {
+		t.Errorf("q after a forget: %v", q)
+	}
+	if p, _ := v.ListBasesAndCanvases("p"); !slices.Equal(p, []string{"p/board.canvas", "p/books.base"}) {
+		t.Errorf("p: %v", p)
+	}
+	if _, err := v.ListBasesAndCanvases("../x"); err == nil {
+		t.Error("a project outside the vault is refused")
+	}
+}
+
+// A walk that a drop overtook is not kept: it may have missed the change.
+func TestFilesCache_DropOvertakesWalk(t *testing.T) {
+	var c filesCache
+	_, gen, ok := c.get()
+	if ok {
+		t.Fatal("an empty cache answers")
+	}
+	c.forget() // the watcher, while the walk ran
+	c.put(gen, []string{"p/old.canvas"})
+	if _, _, ok := c.get(); ok {
+		t.Error("the overtaken walk was kept")
+	}
+	_, gen, _ = c.get()
+	c.put(gen, []string{"p/a.canvas", "p/sub/b.base"})
+	if c.forgetUnder("q") || c.forgetUnder("p/su") {
+		t.Error("a folder holding none of the files dropped the list")
+	}
+	if !c.forgetUnder("p/sub") {
+		t.Error("a folder holding p/sub/b.base did not drop the list")
+	}
+	if _, _, ok := c.get(); ok {
+		t.Error("kept after forgetUnder")
+	}
+}
+
+// The server's own folder moves drop the list: a project renamed or
+// deleted takes its canvas along at once.
+func TestListBasesAndCanvases_ProjectMoves(t *testing.T) {
+	v := newTestVault(t)
+	idx := openIndex(t)
+	write(t, v.Root, "p/board.canvas", "{}\n")
+	write(t, v.Root, "p/n.md", "# n\n")
+	if err := v.ScanInto(idx); err != nil {
+		t.Fatal(err)
+	}
+	if all, _ := v.ListBasesAndCanvases(""); !slices.Equal(all, []string{"p/board.canvas"}) {
+		t.Fatalf("before: %v", all)
+	}
+	if err := v.RenameProject(idx, "p", "r"); err != nil {
+		t.Fatal(err)
+	}
+	if all, _ := v.ListBasesAndCanvases(""); !slices.Equal(all, []string{"r/board.canvas"}) {
+		t.Errorf("after the rename: %v", all)
+	}
+	if _, err := v.DeleteProject("r"); err != nil {
+		t.Fatal(err)
+	}
+	if all, _ := v.ListBasesAndCanvases(""); len(all) != 0 {
+		t.Errorf("after the delete: %v", all)
 	}
 }
 

@@ -94,7 +94,7 @@ func (r *Router) handleLogin(w http.ResponseWriter, req *http.Request) {
 	// stale entries so a slow-burning brute force doesn't bloat the
 	// map; registerFail runs only on actual auth failure.
 	ip := clientIP(req)
-	if r.loginLimiter != nil && !r.loginLimiter.allowed(ip) {
+	if !r.loginLimiter.allowed(ip) {
 		WriteError(w, http.StatusTooManyRequests, CodeRateLimit, "too many failed login attempts; try again later")
 		return
 	}
@@ -112,18 +112,16 @@ func (r *Router) handleLogin(w http.ResponseWriter, req *http.Request) {
 	// Per-account second-factor limit: an account whose TOTP has been
 	// guessed at too often is closed for the window even from a fresh IP.
 	acct := accountLimiterKey(body.Username)
-	if r.loginLimiter != nil && !r.loginLimiter.allowed(acct) {
+	if !r.loginLimiter.allowed(acct) {
 		WriteError(w, http.StatusTooManyRequests, CodeRateLimit, "too many failed login attempts; try again later")
 		return
 	}
 
 	res, verr := r.deps.Auth.WebAuth.Authenticate(body.Username, body.Password, body.TOTP, r.deps.Auth.LDAP)
 	if verr != nil {
-		if r.loginLimiter != nil {
-			r.loginLimiter.registerFail(ip)
-			if errors.Is(verr, webauth.ErrInvalidSecondFactor) {
-				r.loginLimiter.registerFail(acct)
-			}
+		r.loginLimiter.registerFail(ip)
+		if errors.Is(verr, webauth.ErrInvalidSecondFactor) {
+			r.loginLimiter.registerFail(acct)
 		}
 		// Audit the failure with the actor we tried to authenticate as
 		// — this is what SOC dashboards grep for when triaging brute
@@ -142,10 +140,8 @@ func (r *Router) handleLogin(w http.ResponseWriter, req *http.Request) {
 	user := res.User
 	// Successful auth resets both failure histories so a typo right
 	// before a correct login doesn't punish the next legit failure burst.
-	if r.loginLimiter != nil {
-		r.loginLimiter.reset(ip)
-		r.loginLimiter.reset(acct)
-	}
+	r.loginLimiter.reset(ip)
+	r.loginLimiter.reset(acct)
 
 	plain, tok, terr := r.deps.Auth.SpaAuth.Create(user.ID, req.UserAgent())
 	if terr != nil {

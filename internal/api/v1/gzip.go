@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -25,7 +26,7 @@ var gzipWriters = sync.Pool{New: func() any {
 // an answer with its own length or encoding, a 304.
 func gzipJSON(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodHead || !acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		if r.Method == http.MethodHead || !AcceptsGzip(r.Header.Get("Accept-Encoding")) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -35,18 +36,36 @@ func gzipJSON(next http.Handler) http.Handler {
 	})
 }
 
-// acceptsGzip reports whether an Accept-Encoding header takes gzip, which
-// "gzip;q=0" refuses.
-func acceptsGzip(header string) bool {
+// AcceptsGzip reports whether an Accept-Encoding header takes gzip, as RFC
+// 9110 (12.5.3) reads it: gzip with a weight above zero, or, when the
+// header does not name gzip, * with one. So "gzip;q=0, *" refuses it. The
+// JSON answers and the web UI's files read the header with it alike
+// (IMP-249).
+func AcceptsGzip(header string) bool {
+	star := false
 	for _, part := range strings.Split(header, ",") {
-		name, params, _ := strings.Cut(strings.TrimSpace(part), ";")
-		if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
-			continue
+		coding, params, _ := strings.Cut(part, ";")
+		switch strings.ToLower(strings.TrimSpace(coding)) {
+		case "gzip":
+			return weighs(params)
+		case "*":
+			star = weighs(params)
 		}
-		q, ok := strings.CutPrefix(strings.ReplaceAll(params, " ", ""), "q=")
-		return !ok || strings.Trim(q, "0.") != ""
 	}
-	return false
+	return star
+}
+
+// weighs reports whether a coding's parameters give it a weight above
+// zero: without a q, or with one that does not parse, it weighs 1.
+func weighs(params string) bool {
+	for _, p := range strings.Split(params, ";") {
+		name, v, _ := strings.Cut(strings.ReplaceAll(p, " ", ""), "=")
+		if strings.EqualFold(name, "q") {
+			q, err := strconv.ParseFloat(v, 64)
+			return err != nil || q > 0
+		}
+	}
+	return true
 }
 
 const (
@@ -91,11 +110,17 @@ func (g *gzipWriter) Write(p []byte) (int, error) {
 	case gzCompressing:
 		return g.gz.Write(p)
 	}
-	g.held = append(g.held, p...)
-	if len(g.held) >= gzipMinBytes {
-		if err := g.compress(); err != nil {
-			return 0, err
-		}
+	if len(g.held)+len(p) < gzipMinBytes {
+		g.held = append(g.held, p...)
+		return len(p), nil
+	}
+	// Large enough: what is held, then p as it is, without a copy (a JSON
+	// answer comes in one write).
+	if err := g.compress(); err != nil {
+		return 0, err
+	}
+	if _, err := g.gz.Write(p); err != nil {
+		return 0, err
 	}
 	return len(p), nil
 }
@@ -108,8 +133,12 @@ func (g *gzipWriter) compress() error {
 	g.gz = gzipWriters.Get().(*gzip.Writer)
 	g.gz.Reset(g.ResponseWriter)
 	g.mode = gzCompressing
-	_, err := g.gz.Write(g.held)
+	held := g.held
 	g.held = nil
+	if len(held) == 0 {
+		return nil
+	}
+	_, err := g.gz.Write(held)
 	return err
 }
 

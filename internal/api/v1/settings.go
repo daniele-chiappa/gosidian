@@ -122,9 +122,9 @@ func (r *Router) handleSettings(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
-// getSettings is readable by any authenticated user — the SPA needs
-// it to render the settings page even for member roles. Sensitive
-// fields are stripped above.
+// getSettings is readable by members and the owner — the SPA needs it
+// to render the settings page even for member roles; a guest gets 403.
+// Sensitive fields are stripped above.
 func (r *Router) getSettings(w http.ResponseWriter, req *http.Request) {
 	if !principalFromContext(req).CanSeeAllProjects() {
 		// Settings are a member+ concern; guests have no settings surface.

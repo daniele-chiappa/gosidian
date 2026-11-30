@@ -193,6 +193,7 @@
     "window_title": "Neue Notiz · {name}",
     "root": "(Stammordner des Vaults)",
     "kind_diagram": "Diagramm",
+    "kind_calendar": "Kalender",
     "diagram_kind": "Diagrammtyp",
     "err_exists": "{path} gibt es schon: Wähle einen anderen Namen.",
     "kind_layout": "Seitenlayout",
@@ -672,6 +673,9 @@
       "launch": "Einführung",
       "golive": "Inbetriebnahme"
     }
+  },
+  "calendar": {
+    "window_title": "Kalender · {name}"
   },
   "views": {
     "no_rows": "Keine passenden Notizen.",

@@ -21,7 +21,7 @@ func TestAuditUpload(t *testing.T) {
 		{Path: "c", Size: 5, Result: &infolder.FileResult{Result: infolder.ResultSkipped, Path: "p/IN/lot/c"}},
 		{Path: "z.zip", Size: 6, Result: &infolder.FileResult{Result: infolder.ResultUnzipped, Path: "p/IN/lot/z"}},
 	}})
-	got, err := log.Tail(10)
+	got, err := log.TailFiltered(audit.TailOpts{Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}

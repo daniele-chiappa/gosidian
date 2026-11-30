@@ -167,13 +167,9 @@ func (r *Router) handleFleetTeamEdit(w http.ResponseWriter, req *http.Request) {
 			created = append(created, n.Path)
 		}
 	}
-	if err := r.writeAndIndex(clean, content); err != nil {
-		WriteError(w, http.StatusInternalServerError, CodeServerInternal, "write: "+err.Error())
-		return
-	}
-	fresh, err := r.deps.Vault.Load(clean)
+	fresh, err := r.writeAndIndex(clean, content)
 	if err != nil {
-		writeLoadError(w, err)
+		WriteError(w, http.StatusInternalServerError, CodeServerInternal, "write: "+err.Error())
 		return
 	}
 	r.auditNote(req, audit.ActionUpdate, user, clean, "", int64(len(content)))
@@ -212,14 +208,9 @@ func (r *Router) officeEditEnv(clean string) fleet.EditEnv {
 		},
 		IsTeam: func(p string) bool {
 			n, err := r.deps.Vault.Load(p)
-			return err == nil && noteType(n) == fleet.TeamType
+			return err == nil && parser.HasType(parser.FrontmatterRawForPath(n.Path, n.Content), fleet.TeamType)
 		},
 	}
-}
-
-func noteType(n *vault.Note) string {
-	typ, _ := parser.ParseFrontmatterFields(parser.FrontmatterRawForPath(n.Path, n.Content))["type"].(string)
-	return strings.TrimSpace(typ)
 }
 
 // createIfMissing writes the note n of a saved draft: an agent's, a
@@ -236,10 +227,10 @@ func (r *Router) createIfMissing(req *http.Request, user *RequestUser, n fleet.N
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	if err := r.writeAndIndex(n.Path, n.Content); err != nil {
+	fresh, err := r.writeAndIndex(n.Path, n.Content)
+	if err != nil {
 		return false, err
 	}
-	fresh, _ := r.deps.Vault.Load(n.Path)
 	r.auditNote(req, audit.ActionCreate, user, n.Path, "", int64(len(n.Content)))
 	r.publishNoteEvent(events.TopicNote, n.Path, "create", fresh)
 	r.publishNoteEvent(events.TopicTree, n.Path, "create", fresh)

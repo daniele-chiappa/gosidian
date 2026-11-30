@@ -46,7 +46,7 @@ func (r *Router) handleInsightsPending(w http.ResponseWriter, req *http.Request)
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, "pending insights lookup failed")
 		return
 	}
-	insights, err := r.deps.Index.NotesByTagInProject("type:insight", SelfImproveProject)
+	insights, err := r.deps.Index.NotesOfType("insight", SelfImproveProject)
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, "pending insights lookup failed")
 		return

@@ -120,6 +120,12 @@ the filesystem and react to the other's writes:
   in `memory_search` immediately.
 - Write via MCP `memory_create` → atomic filesystem write → Obsidian
   reloads the note in its UI.
+- Save a base or a canvas in Obsidian → the watcher tells the web UI,
+  whose file tree shows it. The tree keeps its list of bases and
+  canvases and walks the vault for them again when the watcher sees one
+  change, or after 30 s: on a vault the watcher cannot follow (a network
+  share written from another machine) a new one shows up that late at
+  most.
 
 ### Cautions
 

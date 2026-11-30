@@ -33,7 +33,8 @@ func enrolWithCodes(t *testing.T, s *Store) (id, secret string, codes []string) 
 }
 
 func TestRecoveryCodes_Shape(t *testing.T) {
-	plain, stored, err := newRecoveryCodes()
+	const secret = "JBSWY3DPEHPK3PXP"
+	plain, stored, err := newRecoveryCodes(secret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,6 +42,7 @@ func TestRecoveryCodes_Shape(t *testing.T) {
 		t.Fatalf("got %d/%d codes, want %d", len(plain), len(stored), RecoveryCodeCount)
 	}
 	shape := regexp.MustCompile(`^[` + recoveryAlphabet + `]{5}-[` + recoveryAlphabet + `]{5}$`)
+	mac := regexp.MustCompile(`^hmac-sha256:[0-9a-f]{64}$`)
 	seen := map[string]bool{}
 	for i, c := range plain {
 		if !shape.MatchString(c) {
@@ -50,15 +52,18 @@ func TestRecoveryCodes_Shape(t *testing.T) {
 			t.Errorf("duplicate code %q", c)
 		}
 		seen[c] = true
-		if !strings.HasPrefix(stored[i].Hash, "$2a$") || stored[i].UsedAt != nil {
-			t.Errorf("stored[%d] = %+v, want fresh bcrypt record", i, stored[i])
+		if !mac.MatchString(stored[i].Hash) || stored[i].UsedAt != nil {
+			t.Errorf("stored[%d] = %+v, want a fresh HMAC record", i, stored[i])
+		}
+		if stored[i].Hash != recoveryMAC(secret, normalizeRecoveryCode(c)) {
+			t.Errorf("stored[%d] is not the HMAC of %q under the secret", i, c)
 		}
 		if !looksLikeRecoveryCode(normalizeRecoveryCode(c)) {
 			t.Errorf("own code %q not recognised as a recovery code", c)
 		}
 	}
 	// Normalisation tolerates case, dashes and spaces; the shape check keeps
-	// TOTP-looking input and wrong lengths away from bcrypt.
+	// TOTP-looking input and wrong lengths away from the stored codes.
 	if got := normalizeRecoveryCode(" ab-cde fgh "); got != "ABCDEFGH" {
 		t.Errorf("normalize = %q", got)
 	}

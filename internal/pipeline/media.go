@@ -42,11 +42,12 @@ func linkTarget(v any) string {
 	return strings.TrimSuffix(strings.TrimSpace(s), ".md")
 }
 
-// isMediaOf says whether a note's frontmatter makes it an image note of the
-// article (a note path).
-func isMediaOf(fm map[string]any, article string) bool {
-	t, _ := fm["type"].(string)
-	return t == "image" && linkTarget(fm["article"]) == strings.TrimSuffix(article, ".md")
+// isMediaOf says whether a note is an image note of the article (a note
+// path): of type image by the index's rule (parser.HasType, IMP-247), with
+// article: pointing at it.
+func isMediaOf(n NoteData, article string) bool {
+	return parser.HasType(parser.FrontmatterRawForPath(n.Path, n.Raw), "image") &&
+		linkTarget(n.Frontmatter["article"]) == strings.TrimSuffix(article, ".md")
 }
 
 // withBody is a note's content with its body, after the frontmatter,

@@ -110,6 +110,23 @@ func TestAssetRef_FirstLoadOnly(t *testing.T) {
 	}
 }
 
+func TestInSlot_TheContainersTheBenchStarts(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"run --rm alpine:3.20 true", "run -e PERF_SLOT_TICKET --rm alpine:3.20 true"},
+		{"create --name s img", "create -e PERF_SLOT_TICKET --name s img"},
+		{"exec s sh -c true", "exec s sh -c true"},
+		{"volume create v", "volume create v"},
+		{"image inspect img", "image inspect img"},
+	} {
+		if got := strings.Join(inSlot(strings.Fields(c.in)), " "); got != c.want {
+			t.Fatalf("%s: %s", c.in, got)
+		}
+	}
+	if got := inSlot(nil); len(got) != 0 {
+		t.Fatalf("no args: %q", got)
+	}
+}
+
 func TestShortImage(t *testing.T) {
 	for in, want := range map[string]string{
 		"registry.example.com/org/gosidian:v2.1.0": "gosidian:v2.1.0",
@@ -124,13 +141,13 @@ func TestShortImage(t *testing.T) {
 func TestPrintTable_OneColumnPerResult(t *testing.T) {
 	a := &result{Label: "v1", Runs: 1, Start: startTimes{ColdMS: []float64{300, 500, 400}}, Retrieval: map[string]metrics{"query": {R1: 0.5, R5: 0.75, MRR: 0.6, Miss: 2}},
 		Latency: map[string]latency{"memory_search": {N: 10, P50: 1.5, P95: 3}}, Code: &codeSize{BaseLines: 12345}}
-	b := &result{Label: "v2", Runs: 1}
+	b := &result{Label: "v2", Runs: 1, Date: "2026-11-23", Machine: machine{LoadBefore: 1, LoadAfter: 2, Slot: "none"}}
 	var out bytes.Buffer
 	if err := printTable(&out, []*result{a, b}); err != nil {
 		t.Fatal(err)
 	}
 	s := out.String()
-	for _, want := range []string{"| | v1 | v2 |", "0.50 · 0.75 · 0.60 · 2", "400 ms", "1.50 ms · 3.00 ms", "12,345", "| — |"} {
+	for _, want := range []string{"| | v1 | v2 |", "0.50 · 0.75 · 0.60 · 2", "400 ms", "1.50 ms · 3.00 ms", "12,345", "| — |", "2026-11-23, 1, 1.0→2.0, outside the queue |"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("missing %q in\n%s", want, s)
 		}

@@ -7,6 +7,15 @@
 # kept in $BENCH_BASE_CACHE), and runs the measures from the repository
 # root. Results go to bench/results/base-<date>-<label>.json.
 #
+# On a machine whose projects queue their performance tests (perf-slot on
+# the PATH), the measure waits there for its turn: the measure only, not
+# the builds before it, so two benches do not slow each other.
+# BENCH_BASE_SLOT holds the client's options (default --label
+# bench-base-run), "off" measures outside the queue; inside a slot already
+# (PERF_SLOT set) it takes no other. The results say whether the measure
+# had the slot (machine.slot): "none" is a measure the queue did not
+# answer, made outside it.
+#
 #   bench/base/run.sh gitea.example.com/org/gosidian:v2.119.0
 #   bench/base/run.sh gosidian:lab lab 1
 set -eu
@@ -18,6 +27,7 @@ shift $(($# < 3 ? $# : 3))
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 cache=${BENCH_BASE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/gosidian-bench-base}
 large_notes=${BENCH_BASE_LARGE_NOTES:-5000}
+slot=${BENCH_BASE_SLOT:---label bench-base-run}
 mkdir -p "$cache"
 
 # The binaries, static, owned by the caller.
@@ -33,4 +43,13 @@ if [ ! -d "$large" ]; then
 fi
 
 cd "$repo"
-exec "$cache/base" run -image "$image" ${label:+-label "$label"} -runs "$runs" -large "$large" "$@"
+set -- "$cache/base" run -image "$image" ${label:+-label "$label"} -runs "$runs" -large "$large" "$@"
+if [ "$slot" != off ] && [ -z "${PERF_SLOT:-}" ] && command -v perf-slot >/dev/null 2>&1; then
+	# The token of this project's tests, where one user runs several projects.
+	PERF_SLOT_PROJECT=${PERF_SLOT_PROJECT:-gosidian}
+	export PERF_SLOT_PROJECT
+	# $slot split on purpose: the client's options, which hold no spaces.
+	# shellcheck disable=SC2086
+	exec perf-slot run $slot -- "$@"
+fi
+exec "$@"

@@ -233,3 +233,24 @@ describe('window titles in a new language (BUG-155)', () => {
     )
   })
 })
+
+describe('the calendar window in the address (IMP-240, F2)', () => {
+  it('keeps the note, the block and the view and day shown, keyed without these', () => {
+    const tok = codec.encode(win('calendar', { path: 'p/a#b.md', index: 1, state: 'week.2026-11-23' }))!
+    expect(tok).toBe('calendar:' + encodeURIComponent('p/a#b.md#1@week.2026-11-23'))
+    expect(codec.decode(tok)).toEqual({
+      type: 'calendar',
+      key: 'calendar:p/a#b.md#1',
+      title: 'Calendar · a#b',
+      props: { path: 'p/a#b.md', index: 1, state: 'week.2026-11-23' },
+    })
+    expect(codec.key({ type: 'calendar', props: { path: 'p/a#b.md', index: 1, state: 'day.2026-11-24' } })).toBe(
+      'calendar:p/a#b.md#1',
+    )
+    // Without a view: the note and the block.
+    const bare = codec.encode(win('calendar', { path: 'p/c.md', index: 0 }))!
+    expect(codec.decode(bare)).toMatchObject({ key: 'calendar:p/c.md#0', props: { path: 'p/c.md', index: 0 } })
+    expect(codecTypes).toContain('calendar')
+    expect(windowRegistry.calendar).toBeDefined()
+  })
+})

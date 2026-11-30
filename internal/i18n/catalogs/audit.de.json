@@ -52,7 +52,11 @@
           "team_user_add": "Konto zu einem Team hinzugefügt",
           "team_user_remove": "Konto aus einem Team entfernt",
           "team_grant_set": "Freigabe an ein Team vergeben, im Team",
-          "team_grant_remove": "Freigabe eines Teams entfernt, im Team"
+          "team_grant_remove": "Freigabe eines Teams entfernt, im Team",
+          "calendar_feed_create": "Kalenderlink erstellt",
+          "calendar_feed_revoke": "Kalenderlink widerrufen",
+          "calendar_feed_read": "Kalender über einen Link gelesen",
+          "calendar_feed_denied": "Kalenderlink abgelehnt: Das Konto liest die Notiz nicht mehr"
         },
         "account": {
           "user_create": "Konto erstellt",

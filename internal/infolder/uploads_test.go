@@ -56,7 +56,9 @@ func (f *fixture) waitDone(t *testing.T, id string) Upload {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if u.State == UploadDone {
+		// finish records the upload done before it hands its batches to
+		// the sink: the upload is done when finish has returned.
+		if u.State == UploadDone && !f.finishing(id) {
 			return u
 		}
 		if u.State == UploadOpen && u.Error != "" {
@@ -67,6 +69,13 @@ func (f *fixture) waitDone(t *testing.T, id string) Upload {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// finishing says the completion of upload id still runs.
+func (f *fixture) finishing(id string) bool {
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	return f.s.finishing[id]
 }
 
 func (f *fixture) read(t *testing.T, rel string) string {

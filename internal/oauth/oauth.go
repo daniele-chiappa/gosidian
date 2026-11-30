@@ -26,7 +26,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -65,6 +64,13 @@ const (
 	maxCodes           = 1000
 	maxAccessEntries   = 20000
 	sweepEvery         = 256
+	// maxConsumedEntries bounds the refresh tokens rotated away, kept to
+	// tell a reuse (consumed). Each stays until its own expiry, 30 days by
+	// default, so a client that refreshes every hour keeps 720: the bound is
+	// about 70 such clients, and some 7 MB.
+	maxConsumedEntries = 50000
+	// maxClientName is the longest client name kept, in bytes.
+	maxClientName = 100
 )
 
 // Config tunes the server. Zero values take the defaults noted per field.
@@ -95,7 +101,6 @@ type Config struct {
 	// ClientIP extracts the peer address for rate limiting; nil uses
 	// RemoteAddr. main passes the API's trusted-proxy aware resolver.
 	ClientIP func(*http.Request) string
-	Logger   *slog.Logger
 }
 
 func (c Config) withDefaults() Config {
@@ -126,9 +131,6 @@ func (c Config) withDefaults() Config {
 	if c.ClientIP == nil {
 		c.ClientIP = remoteIP
 	}
-	if c.Logger == nil {
-		c.Logger = slog.Default()
-	}
 	return c
 }
 
@@ -138,7 +140,6 @@ func (c Config) withDefaults() Config {
 // consent.
 type Server struct {
 	cfg     Config
-	issuer  *url.URL
 	tokens  *auth.Store
 	audit   *audit.Log
 	clients *clientStore
@@ -152,8 +153,8 @@ type Server struct {
 	mu       sync.Mutex
 	pending  map[string]*pendingRequest
 	codes    map[string]*authCode
-	access   map[string]accessEntry     // sha256 hex of the access token
-	consumed map[string]consumedRefresh // sha256 hex of rotated refresh tokens
+	access   map[string]tokenRef // sha256 hex of the access token
+	consumed map[string]tokenRef // sha256 hex of rotated refresh tokens
 	issued   int
 }
 
@@ -175,7 +176,6 @@ func New(cfg Config, tokens *auth.Store, auditLog *audit.Log) (*Server, error) {
 	}
 	s := &Server{
 		cfg:      cfg,
-		issuer:   iss,
 		tokens:   tokens,
 		audit:    auditLog,
 		clients:  clients,
@@ -184,8 +184,8 @@ func New(cfg Config, tokens *auth.Store, auditLog *audit.Log) (*Server, error) {
 		now:      time.Now,
 		pending:  map[string]*pendingRequest{},
 		codes:    map[string]*authCode{},
-		access:   map[string]accessEntry{},
-		consumed: map[string]consumedRefresh{},
+		access:   map[string]tokenRef{},
+		consumed: map[string]tokenRef{},
 	}
 	return s, nil
 }

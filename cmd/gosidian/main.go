@@ -22,6 +22,7 @@ import (
 	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/gosidian/gosidian/internal/authz"
 	"github.com/gosidian/gosidian/internal/automation"
+	"github.com/gosidian/gosidian/internal/calfeed"
 	"github.com/gosidian/gosidian/internal/clock"
 	"github.com/gosidian/gosidian/internal/config"
 	"github.com/gosidian/gosidian/internal/fonts"
@@ -289,6 +290,15 @@ func main() {
 	wireAuthors(idx, auditLog, authors)
 	// The marks the pipelines put on notes (IMP-188), in the state dir; a
 	// note renamed or deleted takes them along.
+	// The calendar links (IMP-240, F3), off unless [calendar] feeds.
+	var calFeeds *calfeed.Store
+	if cfg.Calendar.Feeds {
+		if calFeeds, err = calfeed.Open(filepath.Join(sdir, "calendar-feeds.json")); err != nil {
+			log.Fatalf("calendar links: %v", err)
+		}
+		wireCalendarFeeds(calFeeds, auditLog)
+		log.Printf("calendar links: on (%s<secret>.ics, %d reads an hour per link)", apiv1.FeedPath, cfg.Calendar.FeedRequestsPerHour)
+	}
 	marksStore, err := marks.Open(filepath.Join(sdir, "marks.db"))
 	if err != nil {
 		log.Fatalf("marks: %v", err)
@@ -588,6 +598,9 @@ func main() {
 	mcpServer := mcpsrv.New(v, idx, tokenStore)
 	mcpServer.SetAuditLog(auditLog)
 	mcpServer.SetMarks(marksStore)
+	if calFeeds != nil {
+		mcpServer.SetCalendarLinks(calFeeds.Has)
+	}
 	mcpServer.SetWriteLimits(cfg.MCP.WritePerMinute, cfg.MCP.MaxNoteBytes)
 	mcpServer.SetPluginResultLimit(cfg.MCP.MaxPluginResult)
 	mcpServer.SetPluginToolTimeout(cfg.MCP.PluginToolTimeout)
@@ -767,7 +780,6 @@ func main() {
 			ClientsPath:          filepath.Join(hiddenDir, "oauth_clients.json"),
 			AllowedRedirectHosts: cfg.OAuth.AllowedRedirectHosts,
 			ClientIP:             apiv1.ClientIP,
-			Logger:               slog.Default(),
 		}, tokenStore, auditLog)
 		if err != nil {
 			log.Fatalf("oauth: %v", err)
@@ -853,14 +865,18 @@ func main() {
 		Plugins:    mcpServer.Plugins(),   // nil when [pipelines] is off
 		IN:         inFolders,
 		Marks:      marksStore,
-		Chat:       mcpServer.Chat(), // nil when [pipelines] is off: /chat answers 404
-		Cards:      mcpServer,        // a person's move of a board's card, by the board's rules (IMP-216)
+		// nil when [calendar] feeds is off: /cal/ answers 404.
+		CalendarFeeds:    calFeeds,
+		CalendarFeedRate: cfg.Calendar.FeedRequestsPerHour,
+		Chat:             mcpServer.Chat(), // nil when [pipelines] is off: /chat answers 404
+		Cards:            mcpServer,        // a person's move of a board's card, by the board's rules (IMP-216)
 	})
 	srv.MountAPIv1(apiRouter)
 	srv.SetVaultFileAuthorizer(apiRouter.VaultFileAuthorizer()) // ADR-022: attachments share the API auth
 	srv.SetHealthDetailsAuthorizer(apiRouter.HealthDetailsAuthorizer())
 	srv.SetINOpener(inFolders.Open)
 	srv.MountMCP(mcpServer.Handler("/mcp"))
+	srv.Mount(apiv1.FeedPath, apiRouter.CalendarFeedHandler())
 	srv.SetMCPToolCount(mcpServer.ToolCount)
 	if oauthSrv != nil {
 		srv.MountOAuth(oauthSrv.Paths(), oauthSrv.Handler())

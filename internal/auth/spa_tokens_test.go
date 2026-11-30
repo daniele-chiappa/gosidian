@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -218,5 +219,46 @@ func TestSpaTokenStore_Persistence(t *testing.T) {
 	}
 	if _, err := s2.Validate(plain); err != nil {
 		t.Errorf("token lost across reopens: %v", err)
+	}
+}
+
+// breakSave makes the next save of the file at path fail: the path becomes
+// a folder that is not empty, which a rename cannot replace, as root too.
+func breakSave(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A session whose save failed is not kept, and a refresh whose save failed
+// does not extend the session in memory: both answer an error.
+func TestSpaTokens_FailedSaveKeepsNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "spa_tokens.json")
+	s, _ := OpenSpaTokens(path)
+	s.SetTTL(time.Minute, time.Hour)
+	plain, tok, err := s.Create("u1", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	breakSave(t, path)
+	n := len(s.tokens)
+	if _, _, err := s.Create("u1", "test"); err == nil {
+		t.Fatal("a create whose save failed succeeded")
+	}
+	if len(s.tokens) != n {
+		t.Errorf("a session whose save failed is kept: %d records, want %d", len(s.tokens), n)
+	}
+	time.Sleep(10 * time.Millisecond)
+	if _, err := s.Refresh(plain); err == nil {
+		t.Fatal("a refresh whose save failed succeeded")
+	}
+	for _, r := range s.tokens {
+		if r.ID == tok.ID && !r.ExpiresAt.Equal(tok.ExpiresAt) {
+			t.Errorf("a refresh whose save failed extended the session to %v, from %v", r.ExpiresAt, tok.ExpiresAt)
+		}
 	}
 }

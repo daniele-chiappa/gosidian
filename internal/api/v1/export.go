@@ -138,13 +138,15 @@ func (r *Router) streamExport(w http.ResponseWriter, req *http.Request, user *Re
 		abs := filepath.Join(r.deps.Vault.Root, filepath.FromSlash(rel))
 		name := strings.TrimPrefix(rel, strip)
 		if format, ok := isExportNote(rel); ok {
+			// Read once: written as read, or with its references rewritten.
 			data, err := exportRead(abs)
 			if err != nil {
 				return err
 			}
 			if out, n := x.rewrite(name, string(data), format); n > 0 {
-				return addZipBytes(zw, name, info, []byte(out))
+				data = []byte(out)
 			}
+			return addZipBytes(zw, name, info, data)
 		}
 		return addZipFile(zw, abs, name, info)
 	})

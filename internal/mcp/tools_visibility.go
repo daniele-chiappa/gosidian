@@ -1,7 +1,12 @@
 package mcp
 
 import (
+	"slices"
+	"sync"
+
 	"github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/gosidian/gosidian/internal/auth"
 )
 
 // projectHidden reports whether the named project has HiddenFromMCP=true in
@@ -46,6 +51,30 @@ func (s *Server) hiddenProjects() []string {
 // argument. Reuses the package-level topLevelProject helper.
 func (s *Server) pathInHiddenProject(path string) bool {
 	return s.projectHidden(topLevelProject(path))
+}
+
+// hiddenPaths is pathInHiddenProject for the many paths of one call: the
+// projects hidden from MCP are read once, at the first path.
+func (s *Server) hiddenPaths() func(path string) bool {
+	hidden := sync.OnceValue(s.hiddenProjects)
+	return func(p string) bool { return inProjects(hidden(), p) }
+}
+
+// inProjects tells whether path lies in one of the projects named; a note
+// at the vault's root lies in none, as for projectHidden.
+func inProjects(names []string, path string) bool {
+	p := topLevelProject(path)
+	return p != "" && slices.Contains(names, p)
+}
+
+// projectArg is the project argument of a listing: within the token's
+// scope, refused when hidden from MCP; "" for every project.
+func (s *Server) projectArg(tok *auth.Token, req mcp.CallToolRequest) (string, *mcp.CallToolResult) {
+	project, err := scopedProject(tok, req.GetString("project", ""))
+	if err != nil {
+		return "", mcp.NewToolResultError(err.Error())
+	}
+	return project, s.rejectIfHidden(project)
 }
 
 // projectVisibility returns who may read the project (public | internal |

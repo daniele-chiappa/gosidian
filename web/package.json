@@ -33,6 +33,7 @@
     "pinia": "^2.2.0",
     "pinia-plugin-persistedstate": "^3.2.0",
     "plancia": "https://github.com/daniele-chiappa/plancia/releases/download/v0.7.0/plancia-0.7.0.tgz",
+    "plancia-calendar": "https://github.com/daniele-chiappa/plancia/releases/download/calendar-v0.3.0/plancia-calendar-0.3.0.tgz",
     "plancia-diagrams": "https://github.com/daniele-chiappa/plancia/releases/download/diagrams-v0.8.0/plancia-diagrams-0.8.0.tgz",
     "reka-ui": "^2.0.0",
     "vue": "^3.5.43",

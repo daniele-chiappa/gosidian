@@ -98,7 +98,7 @@ func noteMedia(host NoteReader, project, note string) (map[string]mediaText, err
 	out := map[string]mediaText{}
 	for _, p := range paths {
 		n, err := host.ReadNote(project, p)
-		if err != nil || !isMediaOf(n.Frontmatter, note) {
+		if err != nil || !isMediaOf(n, note) {
 			continue
 		}
 		img, _ := n.Frontmatter["media"].(string)

@@ -132,6 +132,7 @@ func (i *Index) RebuildAuthors(events []AuthorEvent) error {
 	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	defer i.changed()
 	tx, err := i.db.Begin()
 	if err != nil {
 		return err
@@ -161,6 +162,7 @@ func (i *Index) RebuildAuthors(events []AuthorEvent) error {
 func (i *Index) RecordAuthor(e AuthorEvent) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	defer i.changed()
 	sqlTx, err := i.db.Begin()
 	if err != nil {
 		return err

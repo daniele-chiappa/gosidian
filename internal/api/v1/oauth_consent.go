@@ -69,16 +69,13 @@ func (r *Router) handleOAuthRequest(w http.ResponseWriter, req *http.Request) {
 // visibleProjects lists the projects the principal may read, with the
 // flags the consent screen shows.
 func (r *Router) visibleProjects(req *http.Request) ([]oauthProjectView, error) {
-	projs, err := r.deps.Vault.Projects()
+	princ := principalFromContext(req)
+	projs, err := r.deps.Vault.ProjectsWhere(func(name string) bool { return r.canAccessProject(princ, name) })
 	if err != nil {
 		return nil, err
 	}
-	princ := principalFromContext(req)
 	out := make([]oauthProjectView, 0, len(projs))
 	for _, p := range projs {
-		if !r.canAccessProject(princ, p.Name) {
-			continue
-		}
 		vis := r.projectVisibility(p.Name)
 		out = append(out, oauthProjectView{Name: p.Name, Public: vis == projects.VisibilityPublic, Visibility: vis, NoteCount: p.NoteCount})
 	}

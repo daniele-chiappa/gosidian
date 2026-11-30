@@ -169,10 +169,10 @@ func browserFor(webDir, image string) (string, string, error) {
 // server's network, with the server's limits: the medians, in
 // milliseconds, of the first paint with content and of the load event.
 func spaLoad(s *server, image, webDir string) (fcp, load float64, err error) {
-	out, err := exec.Command("docker", "run", "--rm", "--cpus="+serverCPUs, "--memory="+serverMemory, "--ipc=host",
-		"--network", "container:"+s.name, "-e", "URL=http://127.0.0.1:8080/", "-e", fmt.Sprint("VISITS=", spaVisits),
-		"-e", "NODE_PATH=/web/node_modules", "-v", filepath.Join(webDir, "node_modules")+":/web/node_modules:ro",
-		image, "node", "-e", spaScript).Output()
+	out, err := exec.Command("docker", inSlot([]string{"run", "--rm", "--cpus=" + serverCPUs, "--memory=" + serverMemory, "--ipc=host",
+		"--network", "container:" + s.name, "-e", "URL=http://127.0.0.1:8080/", "-e", fmt.Sprint("VISITS=", spaVisits),
+		"-e", "NODE_PATH=/web/node_modules", "-v", filepath.Join(webDir, "node_modules") + ":/web/node_modules:ro",
+		image, "node", "-e", spaScript})...).Output()
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {

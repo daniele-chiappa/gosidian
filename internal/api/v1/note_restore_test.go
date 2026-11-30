@@ -76,7 +76,7 @@ func TestRestore_WritesTheVersionAndCommits(t *testing.T) {
 	if out.Commit == nil || out.Commit.SHA != h[0].SHA {
 		t.Errorf("commit = %+v, want the top of the history %s", out.Commit, h[0].SHA)
 	}
-	entries, _ := f.auditLog.Tail(1)
+	entries, _ := f.auditLog.TailFiltered(audit.TailOpts{Limit: 1})
 	if len(entries) != 1 || entries[0].Action != audit.ActionRestore || entries[0].Path != "p/a.md" || entries[0].To != old || entries[0].Actor != "owner" {
 		t.Errorf("audit = %+v", entries)
 	}
@@ -88,12 +88,12 @@ func TestRestore_SameVersion(t *testing.T) {
 	s := f.withGit(t)
 	f.commitNote(t, s, "p/a.md", "# A\n")
 	top := f.history(t, "p/a.md", f.bearer)[0].SHA
-	before, _ := f.auditLog.Tail(100)
+	before, _ := f.auditLog.TailFiltered(audit.TailOpts{Limit: 100})
 	code, out, raw := f.restore(t, "p/a.md", restoreJSON(top, ""), f.bearer)
 	if code != http.StatusOK || out.Restored || out.Commit != nil || out.Note.Content != "# A\n" {
 		t.Errorf("same = %d %s", code, raw)
 	}
-	if after, _ := f.auditLog.Tail(100); len(after) != len(before) {
+	if after, _ := f.auditLog.TailFiltered(audit.TailOpts{Limit: 100}); len(after) != len(before) {
 		t.Errorf("audit grew from %d to %d", len(before), len(after))
 	}
 	if n := len(f.history(t, "p/a.md", f.bearer)); n != 1 {

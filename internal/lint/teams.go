@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/gosidian/gosidian/internal/fleet"
-	"github.com/gosidian/gosidian/internal/parser"
 )
 
 // checkTeams reports the ```team blocks (IMP-195) that do not read as a
@@ -29,7 +28,7 @@ func checkTeams(_ context.Context, l *Linter, project string) ([]Issue, error) {
 	for _, n := range notes {
 		paths[n.Path] = true
 		content[n.Path] = n.Content
-		if noteHasType(parser.ParseFrontmatterFields(rawFrontmatter(n)), fleet.SkillType) {
+		if noteHasType(rawFrontmatter(n), fleet.SkillType) {
 			skills[n.Path] = true
 		}
 	}
@@ -60,12 +59,12 @@ func checkTeams(_ context.Context, l *Linter, project string) ([]Issue, error) {
 		if !strings.HasSuffix(strings.ToLower(n.Path), ".md") {
 			continue
 		}
-		if noteHasType(parser.ParseFrontmatterFields(rawFrontmatter(n)), fleet.ProfileType) {
+		if noteHasType(rawFrontmatter(n), fleet.ProfileType) {
 			issues = append(issues, profileIssues(n, hint)...)
 			continue
 		}
 		blocks := fleet.Find(n.Content)
-		if noteHasType(parser.ParseFrontmatterFields(rawFrontmatter(n)), fleet.TeamType) && len(blocks) != 1 {
+		if noteHasType(rawFrontmatter(n), fleet.TeamType) && len(blocks) != 1 {
 			issues = append(issues, Issue{
 				Severity: SeverityWarning, File: n.Path, Rule: "team-invalid",
 				Message: fmt.Sprintf("a note type: team holds one ```team block, this one %d", len(blocks)),

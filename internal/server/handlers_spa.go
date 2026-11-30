@@ -96,7 +96,7 @@ func (s *Server) handleSpaStatic(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(r2.URL.Path, "/")
 	if compressible(name) {
 		w.Header().Add("Vary", "Accept-Encoding")
-		if acceptsGzip(r) {
+		if apiv1.AcceptsGzip(r.Header.Get("Accept-Encoding")) {
 			// Whole, with its length: ServeContent leaves Content-Length
 			// out of an encoded body, and no browser asks a range of one.
 			if a := gzipped(sub, name); a.gz != nil {
@@ -121,23 +121,6 @@ var textAssets = map[string]bool{
 }
 
 func compressible(name string) bool { return textAssets[path.Ext(name)] }
-
-// acceptsGzip reads Accept-Encoding: gzip, or *, with a q above zero.
-func acceptsGzip(r *http.Request) bool {
-	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		coding, params, _ := strings.Cut(strings.TrimSpace(part), ";")
-		if coding = strings.ToLower(strings.TrimSpace(coding)); coding != "gzip" && coding != "*" {
-			continue
-		}
-		if q, ok := strings.CutPrefix(strings.ReplaceAll(params, " ", ""), "q="); ok {
-			if v, err := strconv.ParseFloat(q, 64); err == nil && v <= 0 {
-				continue
-			}
-		}
-		return true
-	}
-	return false
-}
 
 // gzipCache holds each text asset gzipped, made at its first request: the
 // embedded files do not change while the server runs, and only names in

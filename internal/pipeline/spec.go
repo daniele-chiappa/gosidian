@@ -15,6 +15,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/gosidian/gosidian/internal/automation"
+	"github.com/gosidian/gosidian/internal/fleet"
 	"github.com/gosidian/gosidian/internal/jobs"
 	"github.com/gosidian/gosidian/internal/views"
 )
@@ -63,12 +64,16 @@ const (
 	// TriggerIteration: the server closed an iteration of a board at its
 	// end, with its review (IMP-216 phase 2).
 	TriggerIteration = "iteration"
+	// TriggerCalendar: a reminder of an event of a calendar note came
+	// (IMP-240's reminders, P1): one run per reminder, in its minute
+	// (calendartrigger.go).
+	TriggerCalendar = "calendar"
 )
 
 // Triggers are the triggers a pipeline declares, in the order of the docs:
 // the web UI's editor offers them (GET /api/v1/pipeline-nodes, IMP-207).
 // TriggerPipeline is no trigger a pipeline declares.
-var Triggers = []string{TriggerManual, TriggerExternal, TriggerChat, TriggerIngest, TriggerSchedule, TriggerIN, TriggerCommit, TriggerRun, TriggerQueue, TriggerTask, TriggerIteration}
+var Triggers = []string{TriggerManual, TriggerExternal, TriggerChat, TriggerIngest, TriggerSchedule, TriggerCalendar, TriggerIN, TriggerCommit, TriggerRun, TriggerQueue, TriggerTask, TriggerIteration}
 
 // roleName is how a role of a team is named (fleet).
 var roleName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
@@ -143,6 +148,12 @@ type Trigger struct {
 	// Coordinator, for task: true takes only the tasks of the team's
 	// coordinator, false only the others'; unset, both.
 	Coordinator *bool `json:"coordinator,omitempty"`
+	// Calendars, for calendar, are the notes whose reminders it takes, as
+	// written ([[redazione/calendario]]); none: the notes type: calendar
+	// of the project. CalendarPaths are their vault paths, which FromNote
+	// sets knowing the project.
+	Calendars     []string `json:"calendars,omitempty"`
+	CalendarPaths []string `json:"-"`
 }
 
 // Retry says how often a failed node is tried again.
@@ -274,7 +285,8 @@ type rawSpec struct {
 		Roles     []string `yaml:"roles"`
 		Events    []string `yaml:"events"`
 		// Coordinator, for task (IMP-195 phase 1b).
-		Coordinator *bool `yaml:"coordinator"`
+		Coordinator *bool    `yaml:"coordinator"`
+		Calendars   []string `yaml:"calendars"`
 	} `yaml:"trigger"`
 	Nodes    yaml.Node `yaml:"nodes"`
 	Answer   string    `yaml:"answer"`
@@ -398,6 +410,19 @@ func Parse(src string, types Types) (*Spec, error) {
 			s.Trigger.Events = []string{EventReady}
 		}
 		s.Trigger.Coordinator = r.Trigger.Coordinator
+	case TriggerCalendar:
+		for _, c := range r.Trigger.Calendars {
+			c = strings.TrimSpace(c)
+			if c == "" || strings.Contains(c, "..") || strings.Contains(c, "{{") {
+				return nil, fmt.Errorf("trigger calendar: calendars %q is a calendar note of the project, a link to it ([[redazione/calendario]])", c)
+			}
+			if !slices.Contains(s.Trigger.Calendars, c) {
+				s.Trigger.Calendars = append(s.Trigger.Calendars, c)
+			}
+		}
+		if len(s.Trigger.Calendars) > MaxCalendars {
+			return nil, fmt.Errorf("trigger calendar: calendars names at most %d notes; none takes every note type: calendar of the project", MaxCalendars)
+		}
 	default:
 		return nil, fmt.Errorf("trigger on %q: it is %s or %s", s.Trigger.On, strings.Join(Triggers[:len(Triggers)-1], ", "), Triggers[len(Triggers)-1])
 	}
@@ -409,6 +434,9 @@ func Parse(src string, types Types) (*Spec, error) {
 	}
 	if s.Trigger.On != TriggerTask && (strings.TrimSpace(r.Trigger.Team) != "" || len(r.Trigger.Roles) > 0 || len(r.Trigger.Events) > 0 || r.Trigger.Coordinator != nil) {
 		return nil, fmt.Errorf("trigger %s: team, roles, events and coordinator are for the task trigger (the tasks of a team of agents)", s.Trigger.On)
+	}
+	if s.Trigger.On != TriggerCalendar && len(r.Trigger.Calendars) > 0 {
+		return nil, fmt.Errorf("trigger %s: calendars is for the calendar trigger (the reminders of calendar notes)", s.Trigger.On)
 	}
 	if r.Trigger.Take != nil && s.Trigger.On != TriggerIN {
 		return nil, fmt.Errorf("trigger %s: take is for the in trigger (take: false leaves the files' status alone)", s.Trigger.On)
@@ -687,5 +715,24 @@ func FromNote(path, project, title string, content []byte, types Types) Pipeline
 	default:
 		p.Spec, p.Err = Parse(src, types)
 	}
+	if p.Err == nil && p.Spec.Trigger.On == TriggerCalendar {
+		p.Spec.Trigger.CalendarPaths, p.Err = calendarPaths(p.Spec.Trigger.Calendars, project)
+	}
 	return p
+}
+
+// calendarPaths are the vault paths of the notes calendars names, each a
+// note of project: a pipeline reads its own project's notes only.
+func calendarPaths(calendars []string, project string) ([]string, error) {
+	var out []string
+	for _, c := range calendars {
+		p := fleet.LinkPath(c, project)
+		if !strings.HasPrefix(p, project+"/") {
+			return nil, fmt.Errorf("trigger calendar: %q is not a note of project %s, whose calendars only its pipelines read", c, project)
+		}
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }

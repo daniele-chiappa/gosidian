@@ -150,14 +150,9 @@ func (s *Server) tokenByID(id string) *auth.Token {
 	if s.openMode() {
 		return auth.AdminToken()
 	}
-	for _, t := range s.tokens.List() {
-		if t.ID == id {
-			if t.Expired() {
-				return nil
-			}
-			tt := t
-			return s.effectiveToken(&tt)
-		}
+	t, ok := s.tokens.ByID(id)
+	if !ok || t.Expired() {
+		return nil
 	}
-	return nil
+	return s.effectiveToken(t)
 }

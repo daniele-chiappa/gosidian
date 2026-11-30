@@ -154,9 +154,7 @@ func (r *Router) handleEvents(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
-	// Defense-in-depth headers don't hurt on SSE; CSP is irrelevant
-	// for non-HTML content but the rest cost nothing.
-	applySecurityHeaders(w)
+	// The defense-in-depth headers are on already: securityHeadersMW.
 	w.WriteHeader(http.StatusOK)
 
 	// Initial flush so the client's onopen fires immediately rather
@@ -244,6 +242,9 @@ func (r *Router) streamPrincipal(token string) (authz.Principal, bool) {
 // every member (BUG-112, S2-5): such a frame reaches the others without its
 // names. The web UI reloads on any tree or sidebar frame, payload unread.
 func (r *Router) streamData(p authz.Principal, ev events.Event) ([]byte, bool) {
+	if p.Role == webauth.RoleOwner {
+		return ev.Data, true // every frame, as it is
+	}
 	var ref struct {
 		Action  string `json:"action"`
 		Path    string `json:"path"`
@@ -252,10 +253,7 @@ func (r *Router) streamData(p authz.Principal, ev events.Event) ([]byte, bool) {
 	}
 	_ = json.Unmarshal(ev.Data, &ref)
 	if ref.Path == "" && ref.Project == "" && ref.To == "" {
-		return ev.Data, p.Role == webauth.RoleOwner
-	}
-	if p.Role == webauth.RoleOwner {
-		return ev.Data, true
+		return ev.Data, false
 	}
 	gone := false
 	for _, ps := range []struct{ project, path string }{

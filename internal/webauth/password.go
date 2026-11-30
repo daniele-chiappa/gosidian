@@ -37,25 +37,21 @@ func validatePassword(p string) error {
 // ErrAccountDisabled, or ErrNotLocalAccount for an LDAP account, which
 // the caller verifies with a bind instead.
 func (s *Store) CheckPassword(userID, password string) error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for i := range s.file.Users {
-		u := &s.file.Users[i]
-		if u.ID != userID {
-			continue
-		}
-		if !u.Enabled() {
-			return ErrAccountDisabled
-		}
-		if u.AuthSource == "ldap" {
-			return ErrNotLocalAccount
-		}
-		if bcrypt.CompareHashAndPassword([]byte(u.Hash), []byte(password)) != nil {
-			return ErrInvalidCredentials
-		}
-		return nil
+	// The hash is checked outside the lock, as verifyPassword does.
+	u, ok := s.UserByID(userID)
+	if !ok {
+		return ErrInvalidCredentials
 	}
-	return ErrInvalidCredentials
+	if !u.Enabled() {
+		return ErrAccountDisabled
+	}
+	if u.AuthSource == "ldap" {
+		return ErrNotLocalAccount
+	}
+	if bcrypt.CompareHashAndPassword([]byte(u.Hash), []byte(password)) != nil {
+		return ErrInvalidCredentials
+	}
+	return nil
 }
 
 // SetPassword replaces a local account's password. mustChange marks it

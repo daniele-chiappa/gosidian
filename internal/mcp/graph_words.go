@@ -40,10 +40,11 @@ func (s *Server) graphSummaries(tok *auth.Token, body []byte) []graphWords {
 			w.Text = pluginGraphWords(spec)
 		case s.index == nil:
 		default:
+			hidden := s.hiddenPaths()
 			o := linkgraph.Options{
 				Project: spec.Project, Tag: spec.Tag, Focus: spec.Focus, Depth: spec.Depth,
 				MinDegree: spec.MinDegree, Limit: spec.Limit,
-				Visible: func(p string) bool { return tok.AllowsPath(p) && !s.pathInHiddenProject(p) },
+				Visible: func(p string) bool { return tok.AllowsPath(p) && !hidden(p) },
 			}
 			if g, err := linkgraph.Build(s.index, o); err != nil {
 				w.Text = "The links could not be read: " + err.Error()

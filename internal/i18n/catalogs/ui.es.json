@@ -193,6 +193,7 @@
     "window_title": "Nueva nota · {name}",
     "root": "(raíz del vault)",
     "kind_diagram": "Diagrama",
+    "kind_calendar": "Calendario",
     "diagram_kind": "Tipo de diagrama",
     "err_exists": "{path} ya existe: elige otro nombre.",
     "kind_layout": "Maquetación",
@@ -672,6 +673,9 @@
       "launch": "Lanzamiento",
       "golive": "Puesta en marcha"
     }
+  },
+  "calendar": {
+    "window_title": "Calendario · {name}"
   },
   "views": {
     "no_rows": "No hay notas que coincidan.",

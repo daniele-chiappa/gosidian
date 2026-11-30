@@ -216,6 +216,25 @@ func TestDelete_WithoutTrash(t *testing.T) {
 	}
 }
 
+// A project sent to the trash takes its canvas out of the file tree's kept
+// list at once (IMP-249 point 2).
+func TestDelete_ToTheTrashForgetsItsCanvases(t *testing.T) {
+	f := newFixture(t)
+	f.note(t, "p/a.md")
+	if err := os.WriteFile(filepath.Join(f.v.Root, "p", "board.canvas"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := f.v.ListBasesAndCanvases(""); !slices.Equal(l, []string{"p/board.canvas"}) {
+		t.Fatalf("before: %v", l)
+	}
+	if _, err := Delete(f.v, f.idx, f.ps, f.tokens, f.bin(), "p"); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := f.v.ListBasesAndCanvases(""); len(l) != 0 {
+		t.Errorf("after the delete: %v", l)
+	}
+}
+
 // An older project restored after a later one with the same name trashed
 // notes and went to the trash too does not inherit those notes: it counts
 // as named at the restore (Since = now), so they stay the owner's.

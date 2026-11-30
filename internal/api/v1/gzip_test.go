@@ -23,6 +23,34 @@ func serveGzip(h http.HandlerFunc, accept string) *httptest.ResponseRecorder {
 
 func jsonOf(n int) string { return `{"text":"` + strings.Repeat("abc ", n/4) + `"}` }
 
+// The JSON answers and the web UI's files read Accept-Encoding with one
+// function since IMP-249: before, "*" compressed the files only, and
+// "gzip;q=0, *" compressed them against the header's own refusal.
+func TestAcceptsGzip(t *testing.T) {
+	for accept, want := range map[string]bool{
+		"": false, "gzip": true, "GZIP": true, "br, gzip;q=0.8": true, "gzip;q=0": false, "gzip; q=0.0": false,
+		"gzip;Q=0": false, "gzip;q=0.001": true, "gzip;q=abc": true, "gzip;level=1;q=0": false,
+		"*": true, "*;q=0": false, "deflate, br": false, "identity": false, "x-gzip": false,
+		"gzip;q=0, *": false, "*, gzip;q=0": false, "*;q=0, gzip": true, "br, *": true,
+		"gzip, deflate, br, zstd": true,
+	} {
+		if got := AcceptsGzip(accept); got != want {
+			t.Errorf("AcceptsGzip(%q) = %v, want %v", accept, got, want)
+		}
+	}
+}
+
+func TestGzipJSON_AStarTakesGzip(t *testing.T) {
+	big := jsonOf(gzipMinBytes * 2)
+	h := func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, big) }
+	if w := serveGzip(h, "*"); w.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("*: encoding %q", w.Header().Get("Content-Encoding"))
+	}
+	if w := serveGzip(h, "gzip;q=0, *"); w.Header().Get("Content-Encoding") != "" || w.Body.String() != big {
+		t.Fatalf("gzip;q=0, *: encoding %q, %d bytes", w.Header().Get("Content-Encoding"), w.Body.Len())
+	}
+}
+
 // A large JSON answer goes compressed to a browser that takes gzip
 // (IMP-225): the tree was 287 KB, 26 in gzip.
 func TestGzipJSON_CompressesALargeAnswer(t *testing.T) {
@@ -110,5 +138,28 @@ func TestGzipJSON_TheTree(t *testing.T) {
 	w := f.doAuthRecorder(http.MethodGet, "/api/v1/tree", "", map[string]string{"Accept-Encoding": "gzip"})
 	if w.code != http.StatusOK || w.headers.Get("Content-Encoding") != "gzip" {
 		t.Errorf("tree: %d, encoding %q, %d bytes", w.code, w.headers.Get("Content-Encoding"), len(w.body))
+	}
+}
+
+// The bytes sent are gzip's of the whole answer, however the handler cuts
+// its writes around gzipMinBytes.
+func TestGzipJSON_SameBytesAnyWrites(t *testing.T) {
+	body := []byte(`{"text":"` + strings.Repeat("lorem ipsum dolor ", gzipMinBytes/9) + `"}`)
+	var want bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&want, gzip.DefaultCompression)
+	zw.Write(body)
+	zw.Close()
+	for _, cuts := range [][]int{{len(body)}, {10, len(body)}, {gzipMinBytes - 1, gzipMinBytes, len(body)}, {100, 5000, gzipMinBytes + 3, len(body)}} {
+		w := serveGzip(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			from := 0
+			for _, to := range cuts {
+				w.Write(body[from:to])
+				from = to
+			}
+		}, "gzip")
+		if w.Header().Get("Content-Encoding") != "gzip" || !bytes.Equal(w.Body.Bytes(), want.Bytes()) {
+			t.Errorf("writes cut at %v: %d bytes, want gzip's %d", cuts, w.Body.Len(), want.Len())
+		}
 	}
 }

@@ -27,7 +27,7 @@ import (
 // Called from registerTools().
 func (s *Server) registerIngestTool() {
 	s.impl.AddTool(mcp.NewTool("memory_ingest",
-		mcp.WithDescription("Save a file into the vault with automatic routing: the ONE tool for \"store this file/report\". Give the file ONE way, cheapest first: `bridge_filename` (staged in the server's bridge dir), `source_path` (a server-side path inside an allowed upload root), `url` (the server fetches it, allowlisted prefixes only), `attachment` (vault path of a file already uploaded), or base64 `data` (small files only). A remote agent with a shell: pass `transfer:\"http\"` instead of a source to mint a single-use upload URL, then POST the bytes there (no bearer needed). Routing by extension: .csv → table note and image → media note where those formats are on, else a plain attachment; .md → the note itself (body read server-side, no tokens through the context), and .html too where html notes are on (else refused); anything else → plain attachment. `as` forces a kind. "+
+		mcp.WithDescription("Save a file into the vault with automatic routing: the ONE tool for \"store this file/report\". Give the file ONE way, cheapest first: `bridge_filename` (staged in the server's bridge dir), `source_path` (a server-side path inside an allowed upload root), `url` (the server fetches it, allowlisted prefixes only), `attachment` (vault path of a file already uploaded), or base64 `data` (small files only). A remote agent with a shell: pass `transfer:\"http\"` instead of a source to mint a single-use upload URL, then POST the bytes there (no bearer needed). Routing by extension: .csv → table note and image → media note where those formats are on, else a plain attachment; .md → the note itself (body read server-side, no tokens through the context), and .html too where html notes are on (else refused); .ics → events into a calendar note, new or existing; anything else → plain attachment. `as` forces a kind. "+
 			"`as: \"package\"` imports a whole folder or .zip in one call (staged in the bridge dir, a server folder or .zip in source_path, base64 zip data, or transfer:\"http\" for a .zip) under `dest`: .md/.html become notes keeping their paths inside the package (.html only where html notes are on, else left out), other accepted files attachments; relative links between its files become wikilinks, a note without frontmatter gets a title and the project's tag. All or nothing: a note already there stops it unless overwrite:true; dry_run:true shows the plan without writing. One write of the rate limit."),
 		mcp.WithString("project", mcp.Required(), mcp.Description("Vault project to store into.")),
 		mcp.WithString("bridge_filename", mcp.Description("Basename of a file you staged in the server's bridge dir (GOSIDIAN_MCP_BRIDGE_DIR), read and consumed server-side: near-zero tokens (co-located deploys).")),
@@ -37,9 +37,9 @@ func (s *Server) registerIngestTool() {
 		mcp.WithString("data", mcp.Description("Base64 content, ~1 token/char: for large files prefer bridge_filename/source_path. Requires filename.")),
 		mcp.WithString("transfer", mcp.Description("\"http\" (with NO source) mints a single-use upload ticket: the response carries the endpoint to POST the file to (multipart, field 'file', no Authorization header: the ticket is the credential, TTL ~5 min). On receipt the server runs this call's intent (as/note_path/title/caption/overwrite).")),
 		mcp.WithString("filename", mcp.Description("Original filename, whose extension routes and validates the file. Required with data; otherwise defaults to the source basename or the uploaded file's name.")),
-		mcp.WithString("as", mcp.Description("Force the kind instead of routing by extension: auto (default) | table | media | note | attachment | package (a folder or .zip imported whole under dest).")),
+		mcp.WithString("as", mcp.Description("Force the kind instead of routing by extension: auto (default) | table | media | note | calendar | attachment | package (a folder or .zip imported whole under dest).")),
 		mcp.WithString("dest", mcp.Description("as: package only: the vault folder it goes into, inside project (e.g. 'proj/docs/guide').")),
-		mcp.WithBoolean("dry_run", mcp.Description("as: package only: the plan (notes, attachments, files left out, notes that would need overwrite, unresolved links) without writing.")),
+		mcp.WithBoolean("dry_run", mcp.Description("A package or .ics: the plan (notes, attachments, files left out, notes that would need overwrite, unresolved links) without writing.")),
 		mcp.WithString("note_path", mcp.Description("Vault path of the table/media/note result (e.g. 'proj/report-2026-07.md'); derived from the filename/title when omitted.")),
 		mcp.WithString("title", mcp.Description("Table/media notes: the title, default the filename stem.")),
 		mcp.WithString("caption", mcp.Description("Table/media notes: markdown body describing the content, the searchable text. Strongly recommended.")),
@@ -93,6 +93,8 @@ func (s *Server) resolveIngestKind(as, ext string) (ingestKind, string, *mcp.Cal
 			return ingestAttachment, "media_notes is disabled on this instance, so the image was stored as a plain attachment. For first-class media notes, " + formatTurnOn("media_notes") + ".", nil
 		case isNoteExt:
 			return ingestNote, "", nil
+		case ext == ".ics":
+			return ingestCalendar, "", nil
 		case ext == "":
 			return "", "", mcp.NewToolResultError("cannot route: the source has no file extension (pass filename with an extension, or force a kind with as)")
 		default:
@@ -113,13 +115,18 @@ func (s *Server) resolveIngestKind(as, ext string) (ingestKind, string, *mcp.Cal
 			return "", "", mcp.NewToolResultErrorf("as:note requires a .md or .html source; got %q", ext)
 		}
 		return ingestNote, "", nil
+	case "calendar":
+		if ext != ".ics" {
+			return "", "", mcp.NewToolResultErrorf("as:calendar requires an .ics source; got %q", ext)
+		}
+		return ingestCalendar, "", nil
 	case "attachment":
 		if isNoteExt {
 			return "", "", mcp.NewToolResultErrorf("%q cannot be stored as a plain attachment; use as:note (or omit as)", ext)
 		}
 		return ingestAttachment, "", nil
 	default:
-		return "", "", mcp.NewToolResultError("as must be one of: auto, table, media, note, attachment")
+		return "", "", mcp.NewToolResultError("as must be one of: auto, table, media, note, calendar, attachment")
 	}
 }
 
@@ -237,6 +244,9 @@ func (s *Server) handleIngest(ctx context.Context, req mcp.CallToolRequest) (*mc
 
 	case ingestNote:
 		return s.ingestNoteFromSource(ctx, project, ext, fnForExt, req)
+
+	case ingestCalendar:
+		return s.ingestCalendarFromSource(ctx, project, fnForExt, req)
 
 	default: // ingestAttachment
 		if attachment != "" {
@@ -424,6 +434,9 @@ func (s *Server) ingestRaw(ctx context.Context, in ingestIntent, data []byte) (*
 
 	if kind == ingestNote {
 		return s.writeIngestedNote(ctx, in.Project, ext, in.Filename, in.NotePath, data, in.Overwrite, in.AllowShrink, in.IfMatch, "")
+	}
+	if kind == ingestCalendar {
+		return s.importCalendar(ctx, calendarIntent{Project: in.Project, NotePath: in.NotePath, Filename: in.Filename, Title: in.Title, DryRun: in.DryRun, IfMatch: in.IfMatch}, data)
 	}
 
 	// Every other kind starts with the bytes stored as an attachment

@@ -153,8 +153,8 @@ func (i *Index) GraphData(project string, includeCross bool) ([]GraphNode, []Gra
 		nodeRows, err = i.db.Query(`SELECT path, title, mtime FROM notes ORDER BY path`)
 	} else {
 		nodeRows, err = i.db.Query(
-			`SELECT path, title, mtime FROM notes WHERE path LIKE ? ORDER BY path`,
-			project+"/%",
+			`SELECT path, title, mtime FROM notes WHERE path LIKE ? ESCAPE '\' ORDER BY path`,
+			likeUnder(project),
 		)
 	}
 	if err != nil {

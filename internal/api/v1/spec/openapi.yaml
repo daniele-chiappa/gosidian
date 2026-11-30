@@ -92,9 +92,6 @@ components:
         details:
           type: object
           additionalProperties: true
-        trace_id:
-          type: string
-          description: Best-effort request id; empty in dev.
 
     Role:
       type: string
@@ -702,10 +699,57 @@ paths:
   /api/v1/notes:
     get:
       tags: [notes]
-      summary: List notes (Phase 1 follow-up).
+      summary: The notes the principal can read, by path.
+      description: >-
+        The filters combine: a note passes each one given. A folder is
+        matched by its exact name, a note under it at any depth. total
+        counts the notes that pass, before limit and offset.
+      parameters:
+        - in: query
+          name: tag
+          required: false
+          schema: {type: string}
+          description: A tag the note has, e.g. `type:plan`.
+        - in: query
+          name: project
+          required: false
+          schema: {type: string}
+          description: The top-level folder, e.g. `gosidian`.
+        - in: query
+          name: prefix
+          required: false
+          schema: {type: string}
+          description: A folder at any depth, e.g. `gosidian/plans`.
+        - in: query
+          name: limit
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 500, default: 100}
+        - in: query
+          name: offset
+          required: false
+          schema: {type: integer, minimum: 0, default: 0}
       responses:
-        "501":
-          $ref: "#/components/responses/NotImplemented"
+        "200":
+          description: A page of the notes.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        path: {type: string}
+                        title: {type: string}
+                  total: {type: integer}
+                  limit: {type: integer}
+                  offset: {type: integer}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          description: No index.
     post:
       tags: [notes]
       summary: Create a note (Phase 1 follow-up).
@@ -1047,6 +1091,85 @@ paths:
       responses:
         "501":
           $ref: "#/components/responses/NotImplemented"
+
+  /api/v1/calendar:
+    post:
+      tags: [notes]
+      summary: The times of a note's calendars in a range of days (IMP-240).
+      description: |
+        Body `{path, from, to, max?}` reads the note's ```calendar blocks;
+        `{yaml, line?, path?, from, to, max?}` reads one calendar not saved
+        yet, as the editor holds it, of the note at `path` (`this` to its
+        sources). `from` and `to` are days (YYYY-MM-DD, both included, at
+        most ten years apart). The server computes the times of the
+        repeated events (docs/calendars.md): the web UI computes no repeat
+        itself. The rows a calendar's `sources` bring come among them, read
+        with the reader's scope. `max` caps the times of each calendar
+        (default and at most 5000).
+      responses:
+        "200":
+          description: "`{calendars: [{line, title, timezone, times: [{event, id, title, start, end, all_day, place, link, text, tags, repeats, changed_from, row, source, field, end_field, movable}], truncated, problems: [{line, message}]}]}`; `start` and `end` are days for an event without hours (`end` its last day, included), RFC 3339 times with the calendar's offset otherwise. A row of a source has no `event`: `row` is its note, `source` the source's index, `field` and `end_field` the fields of its days, `movable` that the reader may change them, and then `date_value` and `end_value` their values as written."
+        "400":
+          description: The days are missing or wrong, or neither path nor yaml is given.
+        "404":
+          description: The note does not exist or the reader may not read it.
+
+  /api/v1/calendar/import:
+    post:
+      tags: [notes]
+      summary: An .ics file added to a calendar being edited (IMP-240, F3).
+      description: |
+        Body `{ics, yaml}`: the file's text and the calendar it goes into,
+        as the editor holds it (empty for a new one). Nothing is saved: the
+        answer is the calendar with the events added, which the editor
+        shows and saves as any change. An event with the title, first day
+        and hours of one the calendar has is not added again. What the
+        format does not say (participants, reminders, some rules) stays out
+        and is listed. At most 10 MiB of .ics.
+      responses:
+        "200":
+          description: "`{yaml, added, already, events, left_out: [{code, detail, message, count, events}], changed: [...]}`; `left_out` what stayed out, `changed` what came in otherwise than the file writes it (a zone, a time of its own)."
+        "400":
+          description: The file is not iCalendar, or the calendar does not read.
+        "413":
+          description: The file, or the calendar it would make, is too large.
+
+  /api/v1/calendar/feeds:
+    get:
+      tags: [notes]
+      summary: The account's calendar link of a note (IMP-240, F3).
+      description: |
+        `?path=` a note. A link gives the note's calendars as .ics at
+        `/cal/<secret>.ics`, read only, to a phone's calendar. The links are
+        off unless the admin turns them on (`[calendar] feeds`).
+      responses:
+        "200":
+          description: "`{enabled, feed: {id, created} | null}`; the address is not shown again."
+    post:
+      tags: [notes]
+      summary: A new calendar link of a note for the account, in place of its link.
+      description: |
+        Body `{path}`, a note with a calendar the account reads. The answer
+        has the link's address, `/cal/<secret>.ics`, once: the server keeps
+        only a hash of the secret. Each read checks again that the account
+        reads the note; a rename takes the link along, a delete closes it.
+      responses:
+        "201":
+          description: "`{id, created, url}`."
+        "400":
+          description: The note has no calendar.
+        "404":
+          description: The links are off, or the note does not exist or the account may not read it.
+    delete:
+      tags: [notes]
+      summary: A calendar link revoked, the account's own or, for the admin, any.
+      parameters:
+        - {name: id, in: query, required: true, schema: {type: string}}
+      responses:
+        "204":
+          description: Revoked.
+        "404":
+          description: The links are off, or there is no such link of the account.
 
   /api/v1/cut/collections:
     get:
@@ -1391,6 +1514,15 @@ paths:
       responses:
         "501":
           $ref: "#/components/responses/NotImplemented"
+
+  /api/v1/admin/calendar-feeds:
+    get:
+      tags: [admin]
+      summary: The calendar links of the instance (IMP-240, F3).
+      description: The admin revokes one with `DELETE /api/v1/calendar/feeds?id=`.
+      responses:
+        "200":
+          description: "`{enabled, feeds: [{id, path, user_id, username, created}]}`."
 
   /api/v1/admin/tokens:
     get:

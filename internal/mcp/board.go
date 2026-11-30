@@ -38,7 +38,7 @@ func (s *Server) fleetBoard(rel string) (fleet.Board, []byte, error) {
 	if err != nil {
 		return fleet.Board{}, nil, fmt.Errorf("board %s: no such note", rel)
 	}
-	if t := strings.TrimSpace(fmt.Sprint(parser.ParseFrontmatterFields(parser.FrontmatterRawForPath(rel, note.Content))["type"])); t != fleet.BoardType {
+	if !parser.HasType(parser.FrontmatterRawForPath(rel, note.Content), fleet.BoardType) {
 		return fleet.Board{}, nil, fmt.Errorf("%s is no board (type: board, with a ```board block: docs/board.md)", rel)
 	}
 	blocks := fleet.FindBoard(note.Content)

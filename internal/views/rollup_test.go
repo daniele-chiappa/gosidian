@@ -188,6 +188,39 @@ func TestRollups_OneSchemaLookupPerFolder(t *testing.T) {
 	}
 }
 
+// Rows whose rollup asks the same query once this is replaced share one
+// query (IMP-249 point 1): plans b and c implement IMP-1 alone, so imps and
+// imps_done ask 2 queries each for 3 rows, and the values stay the same.
+func TestRollups_OneQueryPerDistinctQuery(t *testing.T) {
+	idx := rollupIndex(t)
+	c := rollupContext(t, idx)
+	asked := map[string]int{}
+	q := func(o index.QueryOptions) ([]index.QueryHit, int, error) {
+		asked[strings.Join(o.Folders, ",")]++
+		return idx.Query(o)
+	}
+	r, err := compute("from: p/plans\nsort: path\ncolumns: [title, imps, imps_done]", c, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cellsOf(r, "imps"); got != "a=2 b=1 c=1" {
+		t.Errorf("imps: %s", got)
+	}
+	if got := cellsOf(r, "imps_done"); got != "a=0 b=0 c=0" {
+		t.Errorf("imps_done: %s", got)
+	}
+	if n := asked["p/docs/improvements"]; n != 4 {
+		t.Errorf("the rollups asked %d queries for 3 rows and 2 rollups, want 4 (b and c share theirs)", n)
+	}
+	// A memo lives for one table: a second read asks again.
+	if _, err := compute("from: p/plans\nsort: path\ncolumns: [title, imps]", c, q); err != nil {
+		t.Fatal(err)
+	}
+	if n := asked["p/docs/improvements"]; n != 6 {
+		t.Errorf("after a second table: %d queries, want 6", n)
+	}
+}
+
 // An inline =count(…) counts the rows of a database only, as a view does:
 // p/plans/README.md is in the folder but no plan (BUG-114, S4-10).
 func TestCountValue_DatabaseRows(t *testing.T) {

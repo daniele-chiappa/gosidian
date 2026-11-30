@@ -222,6 +222,9 @@ func printCheck(w io.Writer, ref *reference, doc any, res *result) int {
 	if ref.MaxLoad > 0 && res.Machine.LoadBefore > ref.MaxLoad {
 		fmt.Fprintf(&notes, "LOAD %.2f before the measure, above %.0f: its times may be off\n", res.Machine.LoadBefore, ref.MaxLoad)
 	}
+	if res.Machine.outsideQueue() {
+		notes.WriteString("SLOT none: measured outside the queue of the performance tests, which did not answer: another bench may have run alongside, a WORSE may be its load; mark these results or discard them, they do not move the reference\n")
+	}
 	if notes.Len() > 0 {
 		b.WriteString("\n" + notes.String())
 	}
@@ -248,9 +251,12 @@ func referenceCmd(args []string) error {
 	var docs []any
 	var from []string
 	for _, f := range fs.Args() {
-		doc, _, err := readResults(f)
+		doc, res, err := readResults(f)
 		if err != nil {
 			return err
+		}
+		if res.Machine.outsideQueue() {
+			return fmt.Errorf("reference: %s was measured outside the queue of the performance tests (slot none): measure again", f)
 		}
 		docs = append(docs, doc)
 		from = append(from, filepath.Base(f))

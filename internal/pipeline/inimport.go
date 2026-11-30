@@ -360,7 +360,7 @@ func (env *Env) syncMediaNotes(article, content string, images map[string]import
 		}
 		for _, p := range paths {
 			there[p] = true
-			if n, err := host.ReadNote(env.Project, p); err == nil && isMediaOf(n.Frontmatter, article) {
+			if n, err := host.ReadNote(env.Project, p); err == nil && isMediaOf(n, article) {
 				mine[p] = n
 			}
 		}

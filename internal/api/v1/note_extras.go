@@ -21,8 +21,7 @@ type backlinkView struct {
 
 // readBacklinks lists notes that link to the requested path. Empty
 // list returned (200 + items:[]) when the note exists but has no
-// inbound links — mirrors the HTMX partial which renders an empty
-// state in that case.
+// inbound links.
 func (r *Router) readBacklinks(w http.ResponseWriter, req *http.Request, notePath string) {
 	if r.deps.Index == nil {
 		WriteError(w, http.StatusServiceUnavailable, CodeServerUnavailable, "index not configured")
@@ -44,10 +43,11 @@ func (r *Router) readBacklinks(w http.ResponseWriter, req *http.Request, notePat
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
 		return
 	}
+	visible := r.visibleFn(p)
 	out := make([]backlinkView, 0, len(rows))
 	for _, b := range rows {
-		if !r.canSee(p, b.Path) {
-			continue // don't reveal inbound links from projects the guest can't see
+		if !visible(b.Path) {
+			continue // don't reveal inbound links from projects the reader can't see
 		}
 		out = append(out, backlinkView{Path: b.Path, Title: b.Title, Fields: b.Fields})
 	}
@@ -96,7 +96,7 @@ func (r *Router) readExcerpt(w http.ResponseWriter, req *http.Request, notePath 
 // firstNLines walks `s` and returns the slice up to and including the
 // nth newline, or the whole string when fewer lines exist. Frontmatter
 // blocks (--- ... ---) are skipped so the preview shows real content,
-// not YAML — matching the /api/note-excerpt v1.x partial.
+// not YAML.
 func firstNLines(s string, n int) string {
 	body := stripLeadingFrontmatter(s)
 	if n <= 0 {

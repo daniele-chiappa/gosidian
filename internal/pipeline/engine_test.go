@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -247,6 +248,16 @@ func newEngine(t *testing.T, cfg Config) (*Engine, *fakeHost) {
 	go func() { runner.Start(ctx); close(stopped) }()
 	t.Cleanup(func() { cancel(); <-stopped; st.Close() })
 	return e, host
+}
+
+// moveClock sets e's clock at at and returns what moves it: the runs a
+// tick started still read the clock when the test moves it for the next,
+// which replacing the clock with SetClock would race with.
+func moveClock(e *Engine, at time.Time) func(time.Time) {
+	var now atomic.Pointer[time.Time]
+	now.Store(&at)
+	e.SetClock(func() time.Time { return *now.Load() })
+	return func(at time.Time) { now.Store(&at) }
 }
 
 func pipelineNote(src string) string {
@@ -510,13 +521,13 @@ nodes: [{id: a, use: starlark, with: {code: "output = 1"}}]
 		t.Fatalf("trigger input %s", out)
 	}
 
-	e.SetClock(func() time.Time { return time.Date(2026, 10, 10, 9, 3, 0, 0, time.UTC) })
+	move := moveClock(e, time.Date(2026, 10, 10, 9, 3, 0, 0, time.UTC))
 	e.TickSchedules(10 * time.Minute)
 	e.TickSchedules(10 * time.Minute)
 	if runs, _ := e.Runner().Store().Runs(jobs.RunFilter{Ref: "p/pipelines/weekly.md"}); len(runs) != 1 {
 		t.Fatalf("%d schedule runs for one slot", len(runs))
 	}
-	e.SetClock(func() time.Time { return time.Date(2026, 10, 10, 11, 0, 0, 0, time.UTC) })
+	move(time.Date(2026, 10, 10, 11, 0, 0, 0, time.UTC))
 	e.TickSchedules(10 * time.Minute)
 	if runs, _ := e.Runner().Store().Runs(jobs.RunFilter{Ref: "p/pipelines/weekly.md"}); len(runs) != 1 {
 		t.Fatal("a slot two hours old ran late")

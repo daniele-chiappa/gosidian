@@ -149,8 +149,8 @@ func SetSPAShellHeaders(w http.ResponseWriter, nonce string) {
 }
 
 // securityHeadersMW wraps an http.Handler so every response passes
-// through applySecurityHeaders. Used in the v1 router middleware
-// stack after the JSON content-type middleware.
+// through applySecurityHeaders: the outermost of the v1 router's
+// middleware.
 func securityHeadersMW(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		applySecurityHeaders(w)

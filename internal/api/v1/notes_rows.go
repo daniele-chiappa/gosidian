@@ -222,13 +222,9 @@ func (r *Router) createRow(w http.ResponseWriter, req *http.Request, rel string)
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, "load probe: "+err.Error())
 		return
 	}
-	if err := r.writeAndIndex(clean, content); err != nil {
-		WriteError(w, http.StatusInternalServerError, CodeServerInternal, "write: "+err.Error())
-		return
-	}
-	note, err := r.deps.Vault.Load(clean)
+	note, err := r.writeAndIndex(clean, content)
 	if err != nil {
-		writeLoadError(w, err)
+		WriteError(w, http.StatusInternalServerError, CodeServerInternal, "write: "+err.Error())
 		return
 	}
 	r.auditNote(req, audit.ActionCreate, user, clean, "", int64(len(content)))
@@ -258,8 +254,8 @@ func buildRow(tpl []byte, schema *dbschema.Schema, name, title string, values ma
 		raw = parser.ExtractFrontmatterRaw(tpl)
 		fields := parser.ParseFrontmatterFields(raw)
 		for _, key := range placeholderKeys(raw) {
-			line := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(key) + `:[ \t]*(.*)$`).FindStringSubmatch(raw)
-			if rest := strings.TrimSpace(line[1]); rest == "" || strings.HasPrefix(rest, "[") {
+			line, _ := keyLine(raw, key)
+			if rest := strings.TrimSpace(line); rest == "" || strings.HasPrefix(rest, "[") {
 				items := parser.FrontmatterList(raw, key)
 				filled := make([]string, len(items))
 				for i, it := range items {

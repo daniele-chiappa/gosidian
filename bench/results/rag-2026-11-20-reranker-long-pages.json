@@ -1,0 +1,283 @@
+{
+  "format": "gosidian-rag-bench/1",
+  "id": "rag-2026-11-20-reranker-long-pages",
+  "kind": "rerank",
+  "date": "2026-11-20",
+  "title": "A reranker for long pages: bge-reranker-v2-m3 with a longer text, and Qwen3-Reranker-4B, on ViDoRe V3 and scope A",
+  "corpus": {
+    "label": "ViDoRe V3, and scope A",
+    "description": "the whole pages of ViDoRe V3's eight public corpora, questions in English and Italian; the paragraphs of scope A"
+  },
+  "questions": {
+    "vidore": {
+      "questions": 2009,
+      "how": "drawn at random (seed 200) from the 4,838 questions in English and Italian, all eight corpora; each with the 20 pages the cosine search found first (the reference run of 2026-10-20)"
+    },
+    "scope_a": {
+      "precise": 388,
+      "broad": 229,
+      "how": "the bench as it stood before its revision of 2026-11-20"
+    }
+  },
+  "hardware": {
+    "gpu_host": {
+      "gpu": "NVIDIA GeForce RTX 4060 Ti, 16 GB",
+      "cpu": "AMD Ryzen 7 5700G, 8 cores / 16 threads",
+      "ram_gb": 64,
+      "use": "every model: embeddings, rerankers, answers, judges, the OCR model"
+    },
+    "cpu_host": {
+      "cpu": "AMD Ryzen 7 5700G, 8 cores / 16 threads",
+      "ram_gb": 32,
+      "use": "gosidian, the plugins, Qdrant"
+    }
+  },
+  "software": {
+    "engines": {
+      "llama.cpp": "1e6f04a75 (llama-server --reranking), a temporary server per reranker",
+      "ollama": "0.40.3",
+      "qdrant": "1.19.1"
+    },
+    "database_plugin": "0.6.3",
+    "gosidian": "the code of v2.170.0"
+  },
+  "settings": {
+    "vidore": "the 20 whole pages of each question reordered by the reranker through llama-server's /v1/rerank, each page cut at max_chars; the scores of the reference run's formula (NDCG@10 with the dataset's graded relevance, recall@10, MRR@10)",
+    "rerankers": {
+      "bge-reranker-v2-m3": "GGUF Q8_0, -c 4096 for 4,000 characters (the preset), -c 8192 for 12,000",
+      "Qwen3-Reranker-4B": "GGUF Q8_0 (4.3 GB) converted with llama.cpp's script, -c 8192 on ViDoRe (10.6 GB of VRAM with -ub 8192), -c 4096 on scope A (8 GB with the embedding model beside it)"
+    },
+    "scope_a": "valuta-ricerca on paragrafi_2048, k 10, 20 candidates, max_chars 4000 for both"
+  },
+  "results": {
+    "vidore": [
+      {
+        "reranker": "none (cosine only)",
+        "max_chars": null,
+        "ndcg10": 52.8,
+        "recall10": 58.3,
+        "mrr10": 64.1,
+        "chosen": false
+      },
+      {
+        "reranker": "bge-reranker-v2-m3",
+        "max_chars": 4000,
+        "ndcg10": 52.6,
+        "recall10": 57.6,
+        "mrr10": 63.0,
+        "chosen": true
+      },
+      {
+        "reranker": "bge-reranker-v2-m3",
+        "max_chars": 12000,
+        "ndcg10": 53.5,
+        "recall10": 58.7,
+        "mrr10": 64.0,
+        "ms_median": 1173,
+        "ms_p95": 3003,
+        "chosen": false
+      },
+      {
+        "reranker": "Qwen3-Reranker-4B",
+        "max_chars": 12000,
+        "ndcg10": 60.1,
+        "recall10": 62.8,
+        "mrr10": 71.1,
+        "ms_median": 9354,
+        "ms_p95": 15893,
+        "chosen": false
+      }
+    ],
+    "vidore_by_corpus": [
+      {
+        "group": "computer_science",
+        "questions": 215,
+        "cosine": 71.0,
+        "bge4000": 70.0,
+        "bge12000": 70.3,
+        "qwen3": 76.0
+      },
+      {
+        "group": "energy",
+        "questions": 254,
+        "cosine": 58.4,
+        "bge4000": 60.3,
+        "bge12000": 60.6,
+        "qwen3": 68.6
+      },
+      {
+        "group": "finance_en",
+        "questions": 285,
+        "cosine": 53.1,
+        "bge4000": 52.1,
+        "bge12000": 56.9,
+        "qwen3": 62.3
+      },
+      {
+        "group": "finance_fr",
+        "questions": 285,
+        "cosine": 38.7,
+        "bge4000": 36.1,
+        "bge12000": 37.2,
+        "qwen3": 45.7
+      },
+      {
+        "group": "hr",
+        "questions": 125,
+        "cosine": 56.2,
+        "bge4000": 54.1,
+        "bge12000": 54.8,
+        "qwen3": 65.9
+      },
+      {
+        "group": "industrial",
+        "questions": 255,
+        "cosine": 39.0,
+        "bge4000": 41.0,
+        "bge12000": 40.9,
+        "qwen3": 50.4
+      },
+      {
+        "group": "pharmaceuticals",
+        "questions": 333,
+        "cosine": 61.2,
+        "bge4000": 61.6,
+        "bge12000": 61.6,
+        "qwen3": 64.9
+      },
+      {
+        "group": "physics",
+        "questions": 257,
+        "cosine": 48.9,
+        "bge4000": 48.1,
+        "bge12000": 48.1,
+        "qwen3": 52.4
+      }
+    ],
+    "vidore_by_language": [
+      {
+        "group": "English",
+        "questions": 980,
+        "cosine": 52.6,
+        "bge4000": 53.8,
+        "bge12000": 54.6,
+        "qwen3": 59.9
+      },
+      {
+        "group": "Italian",
+        "questions": 1029,
+        "cosine": 53.1,
+        "bge4000": 51.3,
+        "bge12000": 52.5,
+        "qwen3": 60.3
+      }
+    ],
+    "scope_a": [
+      {
+        "set": "precise",
+        "reranker": "bge-reranker-v2-m3",
+        "candidates": 20,
+        "chosen": true,
+        "doc1": 0.742,
+        "doc3": 0.876,
+        "doc10": 0.912,
+        "sec1": 0.628,
+        "sec3": 0.818,
+        "sec10": 0.863,
+        "mrr_doc": 0.811,
+        "mrr_sec": 0.724,
+        "ms": 127,
+        "questions": 388
+      },
+      {
+        "set": "precise",
+        "reranker": "Qwen3-Reranker-4B",
+        "candidates": 20,
+        "chosen": false,
+        "doc1": 0.755,
+        "doc3": 0.876,
+        "doc10": 0.912,
+        "sec1": 0.648,
+        "sec3": 0.807,
+        "sec10": 0.872,
+        "mrr_doc": 0.816,
+        "mrr_sec": 0.734,
+        "ms": 1293,
+        "questions": 388
+      },
+      {
+        "set": "broad",
+        "reranker": "bge-reranker-v2-m3",
+        "candidates": 20,
+        "chosen": true,
+        "doc1": 0.799,
+        "doc3": 0.943,
+        "doc10": 0.978,
+        "sec1": 0.606,
+        "sec3": 0.836,
+        "sec10": 0.947,
+        "mrr_doc": 0.871,
+        "mrr_sec": 0.73,
+        "ms": 145,
+        "questions": 229
+      },
+      {
+        "set": "broad",
+        "reranker": "Qwen3-Reranker-4B",
+        "candidates": 20,
+        "chosen": false,
+        "doc1": 0.817,
+        "doc3": 0.948,
+        "doc10": 0.987,
+        "sec1": 0.597,
+        "sec3": 0.845,
+        "sec10": 0.96,
+        "mrr_doc": 0.887,
+        "mrr_sec": 0.733,
+        "ms": 1567,
+        "questions": 229
+      }
+    ],
+    "scope_a_paired": [
+      {
+        "set": "precise",
+        "measure": "doc@1",
+        "only_bge": 19,
+        "only_qwen3": 24
+      },
+      {
+        "set": "precise",
+        "measure": "sec@1",
+        "only_bge": 22,
+        "only_qwen3": 29
+      },
+      {
+        "set": "broad",
+        "measure": "doc@1",
+        "only_bge": 16,
+        "only_qwen3": 20
+      },
+      {
+        "set": "broad",
+        "measure": "sec@1",
+        "only_bge": 27,
+        "only_qwen3": 25
+      }
+    ]
+  },
+  "notes": [
+    "bge-reranker-v2-m3 at 12,000 characters gains where pages are long (finance_en) and stays under the cosine in Italian",
+    "on scope A the paragraphs are short (150-360 tokens) and no text was cut; question by question the two rerankers put the right document first where the other does not about as often",
+    "part of the times on ViDoRe were measured with the OCR model's server running beside the reranker"
+  ],
+  "choice": {
+    "date": "2026-11-20",
+    "what": "bge-reranker-v2-m3 stays the default",
+    "why": "Qwen3-Reranker-4B gains 7.5 points of NDCG@10 on whole pages but ties with bge on the paragraphs of scope A, at ten times the time; it is an option for whoever indexes whole pages, not a default"
+  },
+  "sources": [
+    "the scripts rerank_pages.py and compare_rerank.py of the maintainers' lab, not in this repository",
+    "rag-2026-10-20-vidore-v3",
+    "rag-2026-10-15-reranker-a"
+  ]
+}

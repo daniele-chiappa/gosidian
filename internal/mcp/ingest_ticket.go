@@ -39,13 +39,13 @@ type ingestTicket struct {
 // agent where to POST the file.
 func (s *Server) mintIngestTicket(ctx context.Context, project, as string, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	switch as {
-	case "", "auto", "table", "media", "note", "attachment":
+	case "", "auto", "table", "media", "note", "calendar", "attachment":
 	case "package":
 		if _, errRes := s.packageDest(ctx, packageIntentOf(project, req)); errRes != nil {
 			return errRes, nil
 		}
 	default:
-		return mcp.NewToolResultError("as must be one of: auto, table, media, note, attachment, package"), nil
+		return mcp.NewToolResultError("as must be one of: auto, table, media, note, calendar, attachment, package"), nil
 	}
 	tok, errRes := s.authorizeWrite(ctx, project+"/ingest-probe.md")
 	if errRes != nil {

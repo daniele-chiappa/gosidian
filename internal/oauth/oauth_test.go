@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -373,7 +375,7 @@ func TestRefreshFailureKeepsTheToken(t *testing.T) {
 	later := time.Now().Add(time.Hour)
 	s.mu.Lock()
 	for i := len(s.access); i < maxAccessEntries; i++ {
-		s.access[fmt.Sprintf("filler-%d", i)] = accessEntry{tokenID: "x", exp: later}
+		s.access[fmt.Sprintf("filler-%d", i)] = tokenRef{tokenID: "x", exp: later}
 	}
 	s.mu.Unlock()
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {clientID}}
@@ -622,5 +624,43 @@ func TestRedirectRulesAndHelpers(t *testing.T) {
 	s, _ := newTestServer(t)
 	if !s.resourceMatches("HTTPS://NOTES.EXAMPLE.COM/mcp/") || s.resourceMatches(issuer+"/mcp?x=1") || s.resourceMatches(issuer) {
 		t.Error("resource matching")
+	}
+}
+
+// A fetch of a client's metadata leaves no connection open: each uses a
+// transport of its own, which nobody uses again, so a connection kept
+// alive stayed idle in it, with its goroutines, until the other side
+// closed it, one per new client_id an unauthenticated /authorize names.
+func TestCIMDFetchLeavesNoConnection(t *testing.T) {
+	var open atomic.Int64
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"client_id":"x"}`))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		switch st {
+		case http.StateNew:
+			open.Add(1)
+		case http.StateClosed, http.StateHijacked:
+			open.Add(-1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	for range 10 {
+		tr := cimdTransport()
+		tr.DialContext = (&net.Dialer{}).DialContext // the test server is on loopback
+		resp, err := (&http.Client{Transport: tr}).Get(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for open.Load() > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := open.Load(); n != 0 {
+		t.Errorf("%d connections left open by 10 fetches", n)
 	}
 }

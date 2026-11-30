@@ -103,6 +103,7 @@ func (r *Router) deleteFolder(w http.ResponseWriter, req *http.Request, dir stri
 	// commit after it (BUG-148).
 	defer r.deps.Vault.LockPath(clean)()
 	id, removed, err := r.deps.Trash.DiscardFolder(clean)
+	r.deps.Vault.ForgetBasesAndCanvases()
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, "trash: "+err.Error())
 		return

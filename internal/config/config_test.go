@@ -1130,3 +1130,24 @@ func TestAgents(t *testing.T) {
 		})
 	}
 }
+
+// The calendar links (IMP-240): off by default, a reader's cap a setting.
+func TestCalendarFeeds(t *testing.T) {
+	c := Default()
+	c.applyDefaults()
+	if c.Calendar.Feeds || c.Calendar.FeedRequestsPerHour != 60 {
+		t.Errorf("defaults %+v", c.Calendar)
+	}
+	t.Setenv("GOSIDIAN_CALENDAR_FEEDS", "true")
+	t.Setenv("GOSIDIAN_CALENDAR_FEED_REQUESTS_PER_HOUR", "240")
+	if err := c.ApplyEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Calendar.Feeds || c.Calendar.FeedRequestsPerHour != 240 {
+		t.Errorf("from the environment %+v", c.Calendar)
+	}
+	t.Setenv("GOSIDIAN_CALENDAR_FEED_REQUESTS_PER_HOUR", "0")
+	if err := Default().ApplyEnv(); err == nil {
+		t.Error("0 accepted")
+	}
+}

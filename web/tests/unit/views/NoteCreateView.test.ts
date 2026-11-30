@@ -203,3 +203,29 @@ describe('NoteCreateView, a name already taken (IMP-220, F-24)', () => {
     w.unmount()
   })
 })
+
+describe('NoteCreateView, a calendar (IMP-240, F2)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.mocked(createNote).mockReset()
+    apps.forType.mockReset().mockResolvedValue(null)
+  })
+
+  it('makes a note type: calendar with an empty block, and opens its window', async () => {
+    vi.mocked(createNote).mockResolvedValue(made('p/turni.md'))
+    const { w, openWindow } = mountForm()
+    await flushPromises()
+    await w.find('[data-kind-calendar]').trigger('click')
+    await w.find('input[type="text"]').setValue('turni')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    const [path, content] = vi.mocked(createNote).mock.calls[0]!
+    expect(path).toBe('p/turni.md')
+    expect(content).toContain('type: calendar')
+    expect(content).toMatch(/```calendar\ncalendar: 1\nevents: \[\]\n```\n$/)
+    expect(openWindow).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'calendar', key: 'calendar:p/turni.md#0', props: { path: 'p/turni.md', index: 0 } }),
+    )
+    w.unmount()
+  })
+})

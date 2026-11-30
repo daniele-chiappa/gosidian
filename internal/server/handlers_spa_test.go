@@ -180,24 +180,13 @@ func TestHandleSpaStatic_GzipToWhoTakesIt(t *testing.T) {
 		if a, b := plain.Header().Get("Content-Type"), gz.Header().Get("Content-Type"); a != b || a == "" {
 			t.Errorf("%s: Content-Type %q plain, %q gzipped", name, a, b)
 		}
-		if r := get(http.MethodGet, "gzip;q=0"); r.Header().Get("Content-Encoding") != "" {
-			t.Errorf("%s: gzipped for gzip;q=0", name)
+		for _, refuses := range []string{"gzip;q=0", "gzip;q=0, *"} {
+			if r := get(http.MethodGet, refuses); r.Header().Get("Content-Encoding") != "" {
+				t.Errorf("%s: gzipped for %s", name, refuses)
+			}
 		}
 		if r := get(http.MethodHead, "gzip"); r.Body.Len() != 0 || r.Header().Get("Content-Encoding") != "gzip" {
 			t.Errorf("%s HEAD: %d bytes, encoding %q", name, r.Body.Len(), r.Header().Get("Content-Encoding"))
-		}
-	}
-}
-
-func TestAcceptsGzip(t *testing.T) {
-	for accept, want := range map[string]bool{
-		"": false, "gzip": true, "GZIP": true, "br, gzip;q=0.8": true, "gzip;q=0": false, "gzip; q=0.0": false,
-		"*": true, "*;q=0": false, "deflate, br": false, "identity": false, "x-gzip": false,
-	} {
-		req := httptest.NewRequest(http.MethodGet, "/", nil)
-		req.Header.Set("Accept-Encoding", accept)
-		if got := acceptsGzip(req); got != want {
-			t.Errorf("acceptsGzip(%q) = %v, want %v", accept, got, want)
 		}
 	}
 }

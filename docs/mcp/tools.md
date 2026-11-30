@@ -1,13 +1,14 @@
 # MCP tool catalogue
 
-**81 tools** cover the full retrieval → write → workflow →
+**82 tools** cover the full retrieval → write → workflow →
 orchestration → self-check cycle for agent memory.
 
 Four belong to branches that are off by default, and `tools/list` shows
 them only while their branch is on, so a branch off costs an agent no
 schema: `memory_pipelines`, `memory_pipeline_run` and `memory_create_team`
 with the pipelines on (`[pipelines] enabled`), `memory_in_upload` to a
-token that may write in a project with an IN folder (`use_in`). In the
+token that may write in a project with an IN folder (`use_in`).
+`memory_calendar` shows to a token that can read a note `type: calendar`. In the
 same way `memory_create_table_note` and `memory_create_media_note` are
 listed only while `table_notes` and `media_notes` are on: off, they could
 only refuse, and `memory_ingest` stores a `.csv` or an image as an
@@ -403,6 +404,29 @@ write for scripts that hold a bearer but no MCP session (the Claude Code
 hooks in `contrib/claude-code/`); it runs the same pipeline as
 `memory_append`.
 
+## Calendars
+
+The events of a note's ```` ```calendar ```` blocks ([calendars](../calendars.md)):
+the server computes the days of the repeated ones, so that an agent never
+works a rule out by itself.
+
+- `memory_calendar(from?, to?, project?, notes?, limit?)` — the times of
+  the events from one day to another (default today and two weeks), in
+  order, from the notes `type: calendar` the token can read, or from the
+  notes named. Each time has its note and block line, title, `id`, `start`
+  and `end` (a day for an event without hours, its last day included;
+  otherwise RFC 3339 with the calendar's offset), `all_day`, `place`,
+  `link`, `text`, `tags`, `repeats`, `changed_from` (the day the rule
+  gave a time moved or changed) and `reminders` (when they go). A row of
+  a database that a calendar's sources bring has `row` (its note),
+  `source`, `field` and `end_field` instead of an event. The times are in
+  the order of the instants they start, a day without hours first. The
+  blocks that have problems list them.
+- `memory_get` of a note with calendars adds `calendars`: each block's
+  events in words, its problems and its next ten times.
+- A write that leaves a block with problems says them in the call's
+  notes; the lint rule `calendar-invalid` lists them until they are fixed.
+
 ## Page layouts
 
 A note and its design, built one block at a time ([page
@@ -623,3 +647,13 @@ All but `memory_create_team` are in the `core` profile.
 - **Cross-project** is opt-in — `memory_search projects=["a","b"]`
   and `memory_outlinks include_cross_project=true` — so default
   behaviour stays tightly scoped.
+- **One reading of a note's type**: the frontmatter's `type` when the
+  note has the key, a scalar or a list's items, whatever the case;
+  without the key, a tag `type:<x>`. `memory_query` reads it so, and so
+  do the bootstrap's skills, agents and active plans, `memory_skills`,
+  `memory_plans`, the handoffs, the insights, `memory_lint` and the
+  server's own checks of boards, tasks, iterations, teams, profiles,
+  pipelines and image and table notes. A note `type: doc` with the tag
+  `type:skill` is a doc for all of them. A database note keeps its
+  convention, `type: database` with the tag `type:index`: the tag alone
+  keeps it out of `unlinked-mentions`, as it does a note of type index.

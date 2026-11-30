@@ -9,7 +9,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
+	"github.com/gosidian/gosidian/internal/calendar"
 	"github.com/gosidian/gosidian/internal/diagram"
 	"github.com/gosidian/gosidian/internal/parser"
 	_ "modernc.org/sqlite"
@@ -40,6 +42,10 @@ type Index struct {
 	// searchText gives the text a note is searched by, when it is not the
 	// note's own (SetSearchText).
 	searchText func(path, body string) string
+	// gen counts the writes, memo keeps what Remember computed (memo.go).
+	gen    atomic.Uint64
+	memoMu sync.Mutex
+	memo   map[string]memoEntry
 }
 
 type NoteDoc struct {
@@ -108,8 +114,9 @@ const schemaVersion = 7
 // when the extraction output changes without a bump. Link resolution is not
 // covered: the boot scan runs ResolveAll every time. 11: a note with a valid
 // version is searched by that version's text (SetSearchText), the golden
-// corpus's rows the same.
-const ContentVersion = 11
+// corpus's rows the same. 12: the notes of a calendar's events are links
+// of the note (IMP-240).
+const ContentVersion = 12
 
 // migrate brings an index file to schemaVersion and reports whether it had
 // to. The index is a cache of the vault — the boot scan re-upserts every
@@ -329,6 +336,8 @@ func extractForPath(path, body string) (links []parser.WikiLinkRef, tags []strin
 	// The [[links]] of a diagram's nodes are links of the note (ADR-036),
 	// which the code fences hide from Extract.
 	links = append(links, diagram.LinksIn([]byte(body))...)
+	// And so are the notes of a calendar's events (IMP-240).
+	links = append(links, calendar.LinksIn([]byte(body))...)
 	// The FTS reads a link as its words, not its path (IMP-120).
 	return links, tags, title, parser.SearchText(parser.BodyAfterFrontmatter([]byte(body)))
 }
@@ -381,6 +390,7 @@ func (i *Index) Extract(n NoteDoc) Extracted {
 func (i *Index) UpsertMany(notes []Extracted) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	defer i.changed()
 
 	sqlTx, err := i.db.Begin()
 	if err != nil {
@@ -450,6 +460,7 @@ func (s Stamp) Holds(doc NoteDoc) bool {
 func (i *Index) Touch(path string, modTime, size int64) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	defer i.changed()
 	_, err := i.db.Exec(`UPDATE notes SET mtime = ?, size = ? WHERE path = ?`, modTime, size, path)
 	return err
 }
@@ -619,6 +630,7 @@ func (i *Index) BulkLoad(on bool) error {
 func (i *Index) upsertLocked(e Extracted, resolve bool) (int64, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	defer i.changed()
 
 	sqlTx, err := i.db.Begin()
 	if err != nil {
@@ -752,6 +764,7 @@ func upsertTx(tx prepTx, e Extracted, resolve bool) (int64, error) {
 func (i *Index) Delete(path string) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	defer i.changed()
 
 	sqlTx, err := i.db.Begin()
 	if err != nil {
@@ -795,6 +808,7 @@ func (i *Index) Resolve(target string) string {
 func (i *Index) ResolveLinksFor(noteID int64) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	defer i.changed()
 
 	rows, err := i.db.Query(`SELECT rowid, target FROM links WHERE src_id = ?`, noteID)
 	if err != nil {
@@ -915,6 +929,7 @@ func nullable(s string) any {
 
 // ResolveAll re-resolves every link in the index. Useful after bulk scan.
 func (i *Index) ResolveAll() error {
+	defer i.changed()
 	i.mu.Lock()
 	rows, err := i.db.Query(`SELECT DISTINCT src_id FROM links`)
 	i.mu.Unlock()

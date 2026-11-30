@@ -40,6 +40,7 @@ type Config struct {
 	Agents       AgentsConfig       `toml:"agents"`
 	Web          WebConfig          `toml:"web"`
 	IN           INConfig           `toml:"in"`
+	Calendar     CalendarConfig     `toml:"calendar"`
 
 	// totpWarning says why the configured TOTP mode was read otherwise
 	// (TOTPModeOf); "" when it was read as written.
@@ -369,6 +370,16 @@ type AutomationsConfig struct {
 	// Timezone is the IANA zone of the days and times of the rules
 	// ("Europe/Rome"); default the server's local zone.
 	Timezone string `toml:"timezone"`
+}
+
+// CalendarConfig is the calendar notes' (IMP-240): their secret links,
+// which give the calendars of a note as .ics to a phone's calendar
+// (/cal/<secret>.ics). Off by default: with it off there is no route and
+// no link is made.
+type CalendarConfig struct {
+	Feeds bool `toml:"feeds"`
+	// FeedRequestsPerHour is how often one link may be read; default 60.
+	FeedRequestsPerHour int `toml:"feed_requests_per_hour"`
 }
 
 // PipelinesConfig runs the pipelines of the vault (IMP-166/167, ADR-035):
@@ -978,6 +989,12 @@ func (c *Config) ApplyEnv() error {
 	if err := c.applyINEnv(); err != nil {
 		return err
 	}
+	if v := os.Getenv("GOSIDIAN_CALENDAR_FEEDS"); v != "" {
+		c.Calendar.Feeds = envBool(v)
+	}
+	if err := envPositiveInts(map[string]*int{"GOSIDIAN_CALENDAR_FEED_REQUESTS_PER_HOUR": &c.Calendar.FeedRequestsPerHour}); err != nil {
+		return err
+	}
 	if v := os.Getenv("GOSIDIAN_AUTOMATIONS_ENABLED"); v != "" {
 		c.Automations.Enabled = envBool(v)
 	}
@@ -1186,6 +1203,9 @@ func envBool(v string) bool {
 }
 
 func (c *Config) applyDefaults() {
+	if c.Calendar.FeedRequestsPerHour <= 0 {
+		c.Calendar.FeedRequestsPerHour = 60
+	}
 	if c.Git.Branch == "" {
 		c.Git.Branch = "main"
 	}

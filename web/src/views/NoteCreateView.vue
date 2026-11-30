@@ -40,7 +40,7 @@ const treeStore = useTreeStore()
 const store = useWindowsStore()
 const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
 
-type Kind = 'markdown' | 'image' | 'diagram' | 'layout'
+type Kind = 'markdown' | 'image' | 'diagram' | 'calendar' | 'layout'
 const kind = ref<Kind>('markdown')
 const canLayout = ref(false)
 onMounted(async () => {
@@ -146,6 +146,9 @@ async function submit() {
           )?.source ?? '')
         : diagramTemplate(choice as (typeof DIAGRAM_KINDS)[number], diagramWords.template.value)
       content = frontmatter([['type', 'diagram']]) + '```diagram\n' + yaml + '```\n'
+    } else if (kind.value === 'calendar') {
+      // An empty calendar (IMP-240): its events are added in its window.
+      content = frontmatter([['type', 'calendar']]) + '```calendar\ncalendar: 1\nevents: []\n```\n'
     } else if (kind.value === 'layout') {
       content = frontmatter([['type', 'layout'], ...layoutStart()])
     } else {
@@ -173,6 +176,15 @@ async function submit() {
         type: 'diagram',
         key: planciaKey('diagram', `${created.path}#0`),
         title: t('diagram.window_title', { name: created.title || created.path }),
+        props: { path: created.path, index: 0 },
+      })
+      return
+    }
+    if (kind.value === 'calendar') {
+      openWindow({
+        type: 'calendar',
+        key: planciaKey('calendar', `${created.path}#0`),
+        title: t('calendar.window_title', { name: base(created.path) }),
         props: { path: created.path, index: 0 },
       })
       return
@@ -236,6 +248,13 @@ async function submit() {
         :class="kind === 'diagram' ? 'bg-accent text-accent-fg' : 'hover:bg-surface-hover'"
         @click="kind = 'diagram'"
       >{{ t('note_create.kind_diagram') }}</button>
+      <button
+        type="button"
+        class="px-3"
+        data-kind-calendar
+        :class="kind === 'calendar' ? 'bg-accent text-accent-fg' : 'hover:bg-surface-hover'"
+        @click="kind = 'calendar'"
+      >{{ t('note_create.kind_calendar') }}</button>
       <button
         v-if="canLayout"
         type="button"

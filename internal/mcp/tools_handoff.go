@@ -242,13 +242,13 @@ func (s *Server) listHandoffs(tok *auth.Token, project, forAgent, statusFilter s
 // included, to show the pending ten (IMP-161, S3-11).
 func (s *Server) handoffCandidates(project, status string) ([]index.NoteRow, error) {
 	if status == "all" {
-		return s.index.NotesByTag("type:handoff")
+		return s.index.NotesOfType("handoff", "")
 	}
 	opts := index.QueryOptions{
 		Projects: []string{project},
 		Folders:  []string{project + "/handoffs/**"},
 		Where: []index.FieldCond{
-			{Field: "tags", Op: index.OpEq, Values: []string{"type:handoff"}},
+			{Field: "type", Op: index.OpEq, Values: []string{"handoff"}},
 			{Field: "status", Op: index.OpEq, Values: []string{status}},
 		},
 		Sort:  "path",
@@ -294,7 +294,7 @@ func (s *Server) handleClaimHandoff(ctx context.Context, req mcp.CallToolRequest
 		content: func(note *vault.Note) ([]byte, error) {
 			raw := parser.FrontmatterRawForPath(rel, note.Content)
 			fm := parser.ParseFrontmatterFields(raw)
-			if !isHandoffNote(fm, raw) {
+			if !isHandoffNote(raw) {
 				return nil, contentError("%q is not a handoff note (missing type: handoff)", rel)
 			}
 			switch status := fmString(fm, "status"); status {
@@ -360,7 +360,7 @@ func (s *Server) handleCompleteHandoff(ctx context.Context, req mcp.CallToolRequ
 		content: func(note *vault.Note) ([]byte, error) {
 			raw := parser.FrontmatterRawForPath(rel, note.Content)
 			fm := parser.ParseFrontmatterFields(raw)
-			if !isHandoffNote(fm, raw) {
+			if !isHandoffNote(raw) {
 				return nil, contentError("%q is not a handoff note (missing type: handoff)", rel)
 			}
 			if status := fmString(fm, "status"); status != "claimed" {
@@ -468,11 +468,11 @@ func fmString(fm map[string]any, key string) string {
 	return ""
 }
 
-// isHandoffNote accepts a note as a handoff when the frontmatter declares
-// `type: handoff` or the raw frontmatter carries the type:handoff tag (the
-// latter tolerates hand-authored notes with tags but no type field).
-func isHandoffNote(fm map[string]any, raw string) bool {
-	return fmString(fm, "type") == "handoff" || strings.Contains(raw, "type:handoff")
+// isHandoffNote accepts a note as a handoff by the index's rule
+// (parser.HasType, IMP-247): `type: handoff`, or without a type field the
+// type:handoff tag, which hand-authored notes often carry alone.
+func isHandoffNote(raw string) bool {
+	return parser.HasType(raw, "handoff")
 }
 
 // tokenIdentity is the server-stamped identity written into claimed_by /

@@ -30,7 +30,8 @@ func (s *Server) viewQuery(tok *auth.Token) views.QueryFunc {
 // with Offset steps by total, which stays the same from page to page.
 func (s *Server) scopedQuery(tok *auth.Token, o index.QueryOptions) ([]index.QueryHit, int, int, error) {
 	filter := buildProjectsFilter(nil, tok.ProjectList())
-	o.Exclude = append(o.Exclude, s.hiddenProjects()...)
+	hidden := s.hiddenProjects()
+	o.Exclude = append(o.Exclude, hidden...)
 	if filter.active {
 		o.Projects = append([]string{}, filter.allowed...)
 	}
@@ -40,7 +41,7 @@ func (s *Server) scopedQuery(tok *auth.Token, o index.QueryOptions) ([]index.Que
 	}
 	out := hits[:0]
 	for _, h := range hits {
-		if !tok.AllowsPath(h.Path) || !filter.matches(h.Path) || s.pathInHiddenProject(h.Path) {
+		if !tok.AllowsPath(h.Path) || !filter.matches(h.Path) || inProjects(hidden, h.Path) {
 			continue
 		}
 		out = append(out, h)
@@ -79,9 +80,9 @@ func (s *Server) viewContext(tok *auth.Token, rel string, content []byte) views.
 // viewLoad reads a note the token may read, for the embeds of a note
 // (![[note#Heading]]); false for any other.
 func (s *Server) viewLoad(tok *auth.Token) func(p string) ([]byte, bool) {
-	filter := buildProjectsFilter(nil, tok.ProjectList())
+	filter, hidden := buildProjectsFilter(nil, tok.ProjectList()), s.hiddenPaths()
 	return func(p string) ([]byte, bool) {
-		if !tok.AllowsPath(p) || !filter.matches(p) || s.pathInHiddenProject(p) {
+		if !tok.AllowsPath(p) || !filter.matches(p) || hidden(p) {
 			return nil, false
 		}
 		n, err := s.vault.Load(p)
@@ -96,6 +97,9 @@ func (s *Server) viewLoad(tok *auth.Token) func(p string) ([]byte, bool) {
 // without the text they include. "" when content includes none for the
 // token.
 func (s *Server) embedsHint(tok *auth.Token, rel string, content []byte, how string) string {
+	if !bytes.Contains(content, []byte("![[")) {
+		return "" // as CountEmbeds, without the context's frontmatter read
+	}
 	n := views.CountEmbeds(content, s.viewContext(tok, rel, content))
 	if n == 0 {
 		return ""
@@ -106,10 +110,10 @@ func (s *Server) embedsHint(tok *auth.Token, rel string, content []byte, how str
 // viewResolve resolves a link target of a view to a note the token may
 // read, "" otherwise.
 func (s *Server) viewResolve(tok *auth.Token) func(target string) string {
-	filter := buildProjectsFilter(nil, tok.ProjectList())
+	filter, hidden := buildProjectsFilter(nil, tok.ProjectList()), s.hiddenPaths()
 	return func(target string) string {
 		p := s.index.Resolve(target)
-		if p == "" || !tok.AllowsPath(p) || !filter.matches(p) || s.pathInHiddenProject(p) {
+		if p == "" || !tok.AllowsPath(p) || !filter.matches(p) || hidden(p) {
 			return ""
 		}
 		return p
@@ -144,7 +148,12 @@ func (s *Server) withRowViews(tok *auth.Token, rel string, note, content []byte)
 // database declares row views, which only render_views computes. "" when
 // it declares none.
 func (s *Server) rowViewsHint(tok *auth.Token, rel string, note []byte, how string) string {
-	schema := s.rowSchema(tok, rel, note)
+	return rowViewsHintOf(s.rowSchema(tok, rel, note), how)
+}
+
+// rowViewsHintOf is rowViewsHint for schema, the database of the row; ""
+// for nil.
+func rowViewsHintOf(schema *dbschema.Schema, how string) string {
 	if schema == nil {
 		return ""
 	}
@@ -156,10 +165,10 @@ func (s *Server) rowViewsHint(tok *auth.Token, rel string, note []byte, how stri
 // of a folder, when the token may read the database note: it orders the
 // columns of a board as the select's options.
 func (s *Server) viewSchema(tok *auth.Token) func(folder string) *dbschema.Schema {
-	filter := buildProjectsFilter(nil, tok.ProjectList())
+	filter, hidden := buildProjectsFilter(nil, tok.ProjectList()), s.hiddenPaths()
 	return func(folder string) *dbschema.Schema {
 		schema, err := dbschema.Covering(s.index, s.vault, folder+"/_")
-		if err != nil || schema == nil || !tok.AllowsPath(schema.Path) || !filter.matches(schema.Path) || s.pathInHiddenProject(schema.Path) {
+		if err != nil || schema == nil || !tok.AllowsPath(schema.Path) || !filter.matches(schema.Path) || hidden(schema.Path) {
 			return nil
 		}
 		return schema

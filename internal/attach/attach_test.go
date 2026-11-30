@@ -272,6 +272,8 @@ func TestVerifyMIME(t *testing.T) {
 		{"valid CSV (text/plain detected)", []byte("col1,col2\nvalue,42\n"), ".csv", false},
 		{"valid TXT", []byte("plain text content for testing\n"), ".txt", false},
 		{"valid JSON", []byte(`{"key":"value"}`), ".json", false},
+		{"valid ICS", []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n"), ".ics", false},
+		{"text-as-ICS spoof", []byte("not a calendar\n"), ".ics", true},
 
 		// Spoofs (caller lies about content)
 		{"JS-as-PNG spoof", []byte("alert('xss')\nfunction f(){}"), ".png", true},

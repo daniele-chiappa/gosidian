@@ -90,9 +90,9 @@ func (r *Router) handleGraph(w http.ResponseWriter, req *http.Request) {
 		Project: project, Tag: tag, Focus: focus, Depth: depth,
 		MinDegree: minDegree, Limit: limit, IncludeCross: includeCross,
 	}
-	// Per-role visibility: guests keep only nodes in public projects.
+	// Per-reader visibility: only the owner sees every project.
 	if !r.seesAllProjects(princ) {
-		opts.Visible = func(path string) bool { return r.canSee(princ, path) }
+		opts.Visible = r.visibleFn(princ)
 	}
 	g, err := linkgraph.Build(r.deps.Index, opts)
 	if err != nil {

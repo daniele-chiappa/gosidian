@@ -19,7 +19,6 @@ type ctxKey int
 const (
 	ctxKeyUser ctxKey = iota + 1
 	ctxKeyToken
-	ctxKeyTraceID
 )
 
 // anonymousUserID is the synthetic ID of the open-mode guest principal
@@ -30,9 +29,7 @@ const anonymousUserID = "anonymous"
 
 // RequestUser is the minimal projection of a webauth.User attached to
 // the request context after auth middleware succeeds. Handlers consume
-// this through UserFromContext. Locale is resolved from the SPA's
-// settings store (or the Accept-Language header) on a per-request basis;
-// it is not stored on webauth.User itself.
+// this through UserFromContext.
 type RequestUser struct {
 	ID         string
 	Username   string

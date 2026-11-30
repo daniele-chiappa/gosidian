@@ -126,8 +126,9 @@ func (r *Router) handleQuery(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	out := make([]queryNote, 0, len(hits))
+	visible := r.visibleFn(p)
 	for _, h := range hits {
-		if !r.canSee(p, h.Path) {
+		if !visible(h.Path) {
 			total--
 			continue
 		}

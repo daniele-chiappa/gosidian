@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/gosidian/gosidian/internal/chatbot"
-	"github.com/gosidian/gosidian/internal/parser"
 )
 
 // checkChats reports the ```chat blocks (IMP-191) that do not read as a
@@ -28,7 +27,7 @@ func checkChats(_ context.Context, l *Linter, project string) ([]Issue, error) {
 			continue
 		}
 		blocks := chatbot.Find(n.Content)
-		if noteHasType(parser.ParseFrontmatterFields(rawFrontmatter(n)), chatbot.NoteType) && len(blocks) != 1 {
+		if noteHasType(rawFrontmatter(n), chatbot.NoteType) && len(blocks) != 1 {
 			issues = append(issues, Issue{
 				Severity: SeverityWarning, File: n.Path, Rule: "chat-invalid",
 				Message: fmt.Sprintf("a note type: chat holds one ```chat block, this one %d", len(blocks)),

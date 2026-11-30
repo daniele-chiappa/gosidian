@@ -99,6 +99,7 @@ var AllowedExt = map[string]ExtInfo{
 	".pdf":  {MIME: "application/pdf", IsImage: false},
 	".csv":  {MIME: "text/csv", IsImage: false},
 	".json": {MIME: "application/json", IsImage: false},
+	".ics":  {MIME: "text/calendar", IsImage: false},
 	".txt":  {MIME: "text/plain", IsImage: false},
 	".zip":  {MIME: "application/zip", IsImage: false},
 	".docx": {MIME: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", IsImage: false},
@@ -153,6 +154,7 @@ func Check(data []byte, ext string) error {
 //     (also application/octet-stream as a tolerant fallback).
 //   - JSON: text/* prefix or application/json.
 //   - CSV / TXT: text/* prefix (DetectContentType conflates them).
+//   - ICS: text/*, starting with BEGIN:VCALENDAR.
 //
 // Returns the detected MIME on success, or an error describing the
 // mismatch when content does not match the declared extension.
@@ -214,6 +216,11 @@ func VerifyMIME(content []byte, declaredExt string) (string, error) {
 	case ".csv", ".txt":
 		if !strings.HasPrefix(detected, "text/") {
 			return "", mimeMismatch(declaredExt, "text/*", detected)
+		}
+	case ".ics":
+		head := strings.ToUpper(strings.TrimSpace(strings.TrimPrefix(string(probe), "\uFEFF")))
+		if !strings.HasPrefix(detected, "text/") || !strings.HasPrefix(head, "BEGIN:VCALENDAR") {
+			return "", mimeMismatch(declaredExt, "text/calendar (BEGIN:VCALENDAR)", detected)
 		}
 	default:
 		// AllowedExt would have rejected unknown extensions earlier.

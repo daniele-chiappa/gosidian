@@ -1,9 +1,12 @@
 package auth
 
 import (
+	"bytes"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -516,5 +519,99 @@ func TestStore_CreateRunWritePaths(t *testing.T) {
 	_, whole, err := s.CreateRun("run-1-b", "p", true, time.Minute, "r1", nil)
 	if err != nil || whole.WritePaths != nil || !whole.AllowsWrite("p/a.md") {
 		t.Errorf("unscoped run token = %+v, %v", whole, err)
+	}
+}
+
+// sameTick sets the file at path back to the time it had when before was
+// taken: another process's write landing in the same tick as the last one
+// the store saw, on a coarse clock.
+func sameTick(t *testing.T, path string, before os.FileInfo) {
+	t.Helper()
+	if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A token revoked by another process (the CLI) stops working even when the
+// file it wrote has the time of the one the server read: it is another
+// file, and the store reads it (statefile.Check).
+func TestStore_RevokedElsewhereInTheSameTick(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	s1, _ := Open(path)
+	plain, tok, err := s1.Create("x", nil, []string{ScopeRead}, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s1.Validate(plain); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.Stat(path)
+	s2, _ := Open(path)
+	if err := s2.Revoke(tok.ID); err != nil {
+		t.Fatal(err)
+	}
+	sameTick(t, path, before)
+	if _, err := s1.Validate(plain); err == nil {
+		t.Error("a token revoked elsewhere still validates")
+	}
+}
+
+// The same for a web session revoked elsewhere.
+func TestSpaTokens_RevokedElsewhereInTheSameTick(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "spa_tokens.json")
+	s1, _ := OpenSpaTokens(path)
+	plain, tok, err := s1.Create("u1", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s1.Validate(plain); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.Stat(path)
+	s2, _ := OpenSpaTokens(path)
+	if err := s2.RevokeByID(tok.ID); err != nil {
+		t.Fatal(err)
+	}
+	sameTick(t, path, before)
+	if _, err := s1.Validate(plain); err == nil {
+		t.Error("a session revoked elsewhere still validates")
+	}
+}
+
+// A tokens file that no longer parses (a hand edit gone wrong) leaves the
+// tokens read before in place, as it did, and says so once, not at every
+// request, which read and parsed it again each time.
+func TestStore_UnparsableFileSaidOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	s, _ := Open(path)
+	plain, _, err := s.Create("x", nil, []string{ScopeRead}, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A first use, whose last-used time is saved: the uses after it save
+	// nothing, and the broken file stays on disk.
+	if _, err := s.Validate(plain); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	if err := os.WriteFile(path+".new", []byte(`{"tokens": [`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := s.Validate(plain); err != nil {
+			t.Fatalf("the token read before is lost: %v", err)
+		}
+	}
+	if n := strings.Count(buf.String(), "tokens.json"); n != 1 {
+		t.Errorf("said %d times, want once: %q", n, buf.String())
+	}
+	if data, _ := os.ReadFile(path); string(data) != `{"tokens": [` {
+		t.Errorf("the broken file was written over: %q", data)
 	}
 }

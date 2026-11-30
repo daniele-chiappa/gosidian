@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -116,15 +117,53 @@ func TestPrintCheck_TheLinesTheNightlyQuotes(t *testing.T) {
 	}}
 	var doc any
 	json.Unmarshal([]byte(`{"start":{"cold_ms":[600]},"surface":{"bootstrap_bytes":24000}}`), &doc)
-	res := &result{Machine: machine{LoadBefore: 6.5}}
+	res := &result{Machine: machine{LoadBefore: 6.5, Slot: "none"}}
 	var out bytes.Buffer
 	if bad := printCheck(&out, ref, doc, res); bad != 2 {
 		t.Errorf("bad = %d, want 2 (the start worse, the large vault missing)", bad)
 	}
-	for _, line := range []string{"WORSE Start, cold (ms): 600, the reference 450, the limit 518", "MISSING Large vault: start, cold (ms)", "BETTER Bootstrap (bytes): 24000 against 25000", "LOAD 6.50 before the measure, above 4"} {
+	for _, line := range []string{"WORSE Start, cold (ms): 600, the reference 450, the limit 518", "MISSING Large vault: start, cold (ms)", "BETTER Bootstrap (bytes): 24000 against 25000", "LOAD 6.50 before the measure, above 4", "SLOT none: measured outside the queue"} {
 		if !strings.Contains(out.String(), line) {
 			t.Errorf("no %q in:\n%s", line, out.String())
 		}
+	}
+
+	// A measure that had its turn in the queue says nothing of it.
+	out.Reset()
+	printCheck(&out, ref, doc, &result{Machine: machine{Slot: "granted"}})
+	if strings.Contains(out.String(), "SLOT") {
+		t.Errorf("a SLOT line for a measure that had the slot:\n%s", out.String())
+	}
+}
+
+// Results measured outside the queue (PERF_SLOT=none) may hold another
+// bench's load: the reference does not move to them.
+func TestReference_RefusesResultsOutsideTheQueue(t *testing.T) {
+	dir := t.TempDir()
+	refPath := filepath.Join(dir, "reference.json")
+	ref := `{"schema":1,"set":"2026-10-29","why":"a test","checks":[{"name":"Start, cold (ms)","metric":"start.cold_ms","ref":450,"pct":15}]}`
+	if err := os.WriteFile(refPath, []byte(ref), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, slot string) string {
+		p := filepath.Join(dir, name)
+		data := `{"machine":{"slot":"` + slot + `"},"start":{"cold_ms":[400,410,420]}}`
+		if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	queued, outside := write("queued.json", "granted"), write("outside.json", "none")
+
+	err := referenceCmd([]string{"-ref", refPath, "-why", "a move", queued, outside})
+	if err == nil || !strings.Contains(err.Error(), "outside.json was measured outside the queue") {
+		t.Fatalf("err = %v, want the results outside the queue refused", err)
+	}
+	if data, _ := os.ReadFile(refPath); string(data) != ref {
+		t.Errorf("the reference was rewritten:\n%s", data)
+	}
+	if err := referenceCmd([]string{"-ref", refPath, "-why", "a move", queued}); err != nil {
+		t.Fatalf("results that had the slot: %v", err)
 	}
 }
 

@@ -114,9 +114,10 @@ type Task struct {
 	Iteration   string   `json:"iteration,omitempty"`
 }
 
-// IsTask says whether a note's raw frontmatter is a task's.
+// IsTask says whether a note's raw frontmatter is a task's, by the
+// index's rule (parser.HasType, IMP-247).
 func IsTask(raw string) bool {
-	return strings.TrimSpace(fmt.Sprint(parser.ParseFrontmatterFields(raw)["type"])) == TaskType
+	return parser.HasType(raw, TaskType)
 }
 
 // ReadTask reads the task of the note at p from its content.

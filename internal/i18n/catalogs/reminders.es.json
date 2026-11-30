@@ -1,0 +1,11 @@
+{
+  "now": "ahora",
+  "in_a_minute": "en un minuto",
+  "in_minutes": "en {n} minutos",
+  "today": "hoy",
+  "today_at": "hoy a las {time}",
+  "tomorrow": "mañana",
+  "tomorrow_at": "mañana a las {time}",
+  "in_days": "en {n} días",
+  "in_days_at": "en {n} días, a las {time}"
+}

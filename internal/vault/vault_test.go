@@ -621,6 +621,26 @@ func TestVault_ProjectNames(t *testing.T) {
 	}
 }
 
+// ProjectsWhere is Projects for the names kept, with the same counts and in
+// the same order, and asks keep about each project once.
+func TestVault_ProjectsWhere(t *testing.T) {
+	v := newTestVault(t)
+	write(t, v.Root, "loose.md", "# loose")
+	write(t, v.Root, "a/n.md", "# n")
+	write(t, v.Root, "b/n.md", "# n")
+	write(t, v.Root, "b/sub/m.md", "# m")
+	write(t, v.Root, "c/n.md", "# n")
+	all, _ := v.Projects()
+	asked := map[string]int{}
+	some, err := v.ProjectsWhere(func(name string) bool { asked[name]++; return name != "a" })
+	if err != nil || len(some) != 2 || some[0] != all[1] || some[1] != all[2] || some[0].NoteCount != 2 {
+		t.Errorf("ProjectsWhere = %+v, %v; Projects = %+v", some, err, all)
+	}
+	if len(asked) != 3 || asked["a"] != 1 || asked["b"] != 1 || asked["c"] != 1 {
+		t.Errorf("keep asked %v", asked)
+	}
+}
+
 // A walk skips what vanished under it and still fails on a missing root
 // (IMP-163).
 func TestSkipVanished(t *testing.T) {

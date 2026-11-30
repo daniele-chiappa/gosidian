@@ -193,6 +193,7 @@
     "window_title": "New note · {name}",
     "root": "(vault root)",
     "kind_diagram": "Diagram",
+    "kind_calendar": "Calendar",
     "diagram_kind": "Kind of diagram",
     "err_exists": "{path} already exists: choose another name.",
     "kind_layout": "Page layout",
@@ -672,6 +673,9 @@
       "launch": "Launch",
       "golive": "Go live"
     }
+  },
+  "calendar": {
+    "window_title": "Calendar · {name}"
   },
   "views": {
     "no_rows": "No matching notes.",

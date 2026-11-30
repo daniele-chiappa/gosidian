@@ -1,7 +1,6 @@
 package v1
 
 import (
-	"fmt"
 	"net/http"
 	"path"
 	"slices"
@@ -176,7 +175,7 @@ func (r *Router) officeView(clean string, note *vault.Note, eng officeEngine, lo
 		out.Now = eng.Now()
 	}
 	blocks := fleet.Find(note.Content)
-	if t := parser.ParseFrontmatterFields(parser.FrontmatterRawForPath(clean, note.Content))["type"]; strings.TrimSpace(fmt.Sprint(t)) != fleet.TeamType {
+	if !parser.HasType(parser.FrontmatterRawForPath(clean, note.Content), fleet.TeamType) {
 		out.Problems = append(out.Problems, fleet.Problem{Msg: "the note is not type: team"})
 	}
 	switch len(blocks) {
@@ -231,7 +230,7 @@ type officeEngine interface {
 	Now() time.Time
 }
 
-// officeNoteOf is the note at p for the map, with its frontmatter's type:
+// officeNoteOf is the note at p for the map, with its raw frontmatter:
 // missing when it is no note of project.
 func officeNoteOf(p, project string, load noteLoader) (officeAgent, string) {
 	a := officeAgent{Path: p, Title: strings.TrimSuffix(path.Base(p), ".md")}
@@ -241,8 +240,7 @@ func officeNoteOf(p, project string, load noteLoader) (officeAgent, string) {
 		return a, ""
 	}
 	a.Title = n.DisplayTitle()
-	typ, _ := parser.ParseFrontmatterFields(parser.ExtractFrontmatterRaw(n.Content))["type"].(string)
-	return a, strings.TrimSpace(typ)
+	return a, parser.ExtractFrontmatterRaw(n.Content)
 }
 
 // officeState fills the roles of out: each one's agent, open tasks, state
@@ -261,11 +259,11 @@ func (r *Router) officeState(out *officeTeam, team fleet.Team, eng officeEngine,
 			or.Notes = append(or.Notes, officeNote{officeAgent: a, Kind: "profile"})
 		}
 		for _, pn := range team.PromptNotes(ro) {
-			a, typ := officeNoteOf(pn.Path, project, load)
+			a, raw := officeNoteOf(pn.Path, project, load)
 			n := officeNote{officeAgent: a, Kind: "guide"}
 			switch {
 			case pn.Skill:
-				n.Kind, n.NotSkill = "skill", !a.Missing && typ != fleet.SkillType
+				n.Kind, n.NotSkill = "skill", !a.Missing && !parser.HasType(raw, fleet.SkillType)
 			case pn.Path == team.Guide:
 				n.Kind = "team_guide"
 			}

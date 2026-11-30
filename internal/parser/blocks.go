@@ -21,6 +21,10 @@ var blockFenceRe = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})\\s*([^`\\s]*)")
 // not a block. It lives here, not in views, so the index can find the
 // ```diagram blocks (views imports index).
 func FindFenced(body []byte, lang string) []FencedBlock {
+	// A block's info string is lang: without lang in body there is none.
+	if !bytes.Contains(body, []byte(lang)) {
+		return nil
+	}
 	var out []FencedBlock
 	var fence string // the open fence's marker, "" outside a fence
 	var cur *FencedBlock

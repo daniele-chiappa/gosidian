@@ -7,8 +7,8 @@
 // Lifecycle: every endpoint accepts and emits JSON. Errors travel in a
 // uniform envelope (see ErrorResponse) with stable string codes that
 // the SPA maps to localized messages. Auth is enforced by middleware
-// (auth.go) so handlers can assume a populated *RequestUser in the
-// request context.
+// (requireAuth, middleware.go) so handlers can assume a populated
+// *RequestUser in the request context.
 package v1
 
 import (
@@ -27,14 +27,11 @@ type ErrorResponse struct {
 	Error ErrorBody `json:"error"`
 }
 
-// ErrorBody carries the per-error fields. TraceID is best-effort; in
-// dev it's empty, in production it's populated by an upstream tracing
-// middleware.
+// ErrorBody carries the per-error fields.
 type ErrorBody struct {
 	Code    string         `json:"code"`
 	Message string         `json:"message"`
 	Details map[string]any `json:"details,omitempty"`
-	TraceID string         `json:"trace_id,omitempty"`
 }
 
 // Common error codes. Keep the list flat — proliferation of codes

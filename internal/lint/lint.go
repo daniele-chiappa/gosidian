@@ -105,6 +105,16 @@ type Linter struct {
 	// pipelineTypes are the node types pipeline-invalid accepts; nil means
 	// the base ones (WithPipelineTypes).
 	pipelineTypes pipeline.Types
+	// hasCalendarLink says a note has a calendar link (IMP-240), whose
+	// events need an id; nil for none (WithCalendarLinks).
+	hasCalendarLink func(path string) bool
+}
+
+// WithCalendarLinks tells calendar-invalid which notes have a calendar
+// link: their events without an id are issues. Returns the receiver.
+func (l *Linter) WithCalendarLinks(has func(path string) bool) *Linter {
+	l.hasCalendarLink = has
+	return l
 }
 
 // New wires a Linter against a live vault + index.

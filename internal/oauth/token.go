@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,7 +19,6 @@ type authCode struct {
 	Client        *Client
 	RedirectURI   string
 	CodeChallenge string
-	Resource      string
 	UserID        string
 	Username      string
 	Projects      []string
@@ -26,12 +26,9 @@ type authCode struct {
 	Expires       time.Time
 }
 
-type accessEntry struct {
-	tokenID string
-	exp     time.Time
-}
-
-type consumedRefresh struct {
+// tokenRef is what the server keeps of an access token or of a rotated
+// refresh token: its grant and until when it counts.
+type tokenRef struct {
 	tokenID string
 	exp     time.Time
 }
@@ -82,8 +79,8 @@ func (s *Server) exchangeCode(w http.ResponseWriter, r *http.Request, now time.T
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "code, code_verifier and client_id are required")
 		return
 	}
-	s.mu.Lock()
 	key := hashHex(code)
+	s.mu.Lock()
 	ac, ok := s.codes[key]
 	if ok {
 		delete(s.codes, key) // single use, whatever happens next
@@ -227,9 +224,18 @@ func (s *Server) issueTokens(grant *auth.Token, oldRefresh string, now time.Time
 		err = s.tokens.SetRefresh(grant.ID, hashHex(refresh), refreshExp)
 	} else {
 		// Consumed before the rotation, so a replay in between is a reuse;
-		// a rotation that fails for another reason puts it back.
+		// a rotation that fails for another reason puts it back. A grant
+		// with no refresh expiry gives the entry the new token's, or it
+		// would never go.
+		exp := grant.RefreshExpiresAt
+		if exp.IsZero() {
+			exp = refreshExp
+		}
 		s.mu.Lock()
-		s.consumed[oldRefresh] = consumedRefresh{tokenID: grant.ID, exp: grant.RefreshExpiresAt}
+		if len(s.consumed) >= maxConsumedEntries {
+			s.evictConsumedLocked(now)
+		}
+		s.consumed[oldRefresh] = tokenRef{tokenID: grant.ID, exp: exp}
 		s.mu.Unlock()
 		err = s.tokens.RotateRefresh(grant.ID, oldRefresh, hashHex(refresh), refreshExp)
 		if err != nil && !errors.Is(err, auth.ErrRefreshRotated) {
@@ -241,8 +247,9 @@ func (s *Server) issueTokens(grant *auth.Token, oldRefresh string, now time.Time
 	if err != nil {
 		return nil, err
 	}
+	key := hashHex(access)
 	s.mu.Lock()
-	s.access[hashHex(access)] = accessEntry{tokenID: grant.ID, exp: accessExp}
+	s.access[key] = tokenRef{tokenID: grant.ID, exp: accessExp}
 	s.mu.Unlock()
 	return &tokenResponse{
 		AccessToken:  access,
@@ -261,8 +268,9 @@ func (s *Server) Resolve(plaintext string) (*auth.Token, bool) {
 		return nil, false
 	}
 	now := s.now()
+	key := hashHex(plaintext)
 	s.mu.Lock()
-	e, ok := s.access[hashHex(plaintext)]
+	e, ok := s.access[key]
 	s.mu.Unlock()
 	if !ok || !now.Before(e.exp) {
 		return nil, false
@@ -302,8 +310,9 @@ func (s *Server) handleRevoke(w http.ResponseWriter, r *http.Request) {
 			s.auditWrite(audit.ActionOAuthRevoke, grant.OwnerUserID, grant.Name, grant.ID, grant.ClientID)
 		}
 	case strings.HasPrefix(tok, accessPrefix):
+		key := hashHex(tok)
 		s.mu.Lock()
-		delete(s.access, hashHex(tok))
+		delete(s.access, key)
 		s.mu.Unlock()
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -327,7 +336,35 @@ func (s *Server) sweepAccessLocked(now time.Time) {
 		}
 	}
 	for k, c := range s.consumed {
-		if !c.exp.IsZero() && !now.Before(c.exp) {
+		if !now.Before(c.exp) {
+			delete(s.consumed, k)
+		}
+	}
+}
+
+// evictConsumedLocked makes room in consumed at its bound: the expired
+// entries go and, if that leaves it full, the eighth closest to expiry with
+// any that expire with the last of them (a grant's tokens all expire with
+// the grant, so one grant's go together), whose reuse is then only refused,
+// not told. Unbounded, a grant refreshed at the token endpoint's rate from
+// many addresses grew it for 30 days. An eighth at a time, the sort runs
+// once in thousands of rotations.
+func (s *Server) evictConsumedLocked(now time.Time) {
+	exps := make([]time.Time, 0, len(s.consumed))
+	for k, c := range s.consumed {
+		if !now.Before(c.exp) {
+			delete(s.consumed, k)
+			continue
+		}
+		exps = append(exps, c.exp)
+	}
+	if len(s.consumed) < maxConsumedEntries {
+		return
+	}
+	slices.SortFunc(exps, time.Time.Compare)
+	cut := exps[len(exps)/8]
+	for k, c := range s.consumed {
+		if !c.exp.After(cut) {
 			delete(s.consumed, k)
 		}
 	}

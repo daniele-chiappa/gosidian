@@ -134,6 +134,11 @@ func Parse(src string, c Context) (*Spec, error) {
 	if err := yaml.Unmarshal([]byte(src), &r); err != nil {
 		return nil, fmt.Errorf("spec is not valid YAML: %w", err)
 	}
+	return parseRaw(r, c)
+}
+
+// parseRaw reads a view spec as unmarshalled.
+func parseRaw(r rawSpec, c Context) (*Spec, error) {
 	s := &Spec{Columns: r.Columns, As: strings.TrimSpace(r.As), GroupBy: strings.TrimSpace(r.GroupBy)}
 	switch f := r.From.(type) {
 	case string:

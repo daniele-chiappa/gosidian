@@ -58,13 +58,14 @@ func New(v *vault.Vault, idx *index.Index, cfg DigestConfig, logger *slog.Logger
 }
 
 // pending returns the insights with status:pending in the project
-// (type:insight ∩ status:pending), sorted by path for determinism.
+// (the notes of type insight, by the index's rule, ∩ status:pending),
+// sorted by path for determinism.
 func (d *Digester) pending() ([]index.NoteRow, error) {
 	pend, err := d.index.NotesByTagInProject("status:pending", d.cfg.Project)
 	if err != nil {
 		return nil, err
 	}
-	ins, err := d.index.NotesByTagInProject("type:insight", d.cfg.Project)
+	ins, err := d.index.NotesOfType("insight", d.cfg.Project)
 	if err != nil {
 		return nil, err
 	}

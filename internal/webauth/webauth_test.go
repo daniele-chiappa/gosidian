@@ -235,17 +235,14 @@ func TestStore_AddUserAndInvite(t *testing.T) {
 	}
 
 	// Member signup via invite.
-	member, err := s.AddUser("member1", "memberpass1", RoleMember)
+	member, err := s.RedeemInvite(inv.Token, "member1", "memberpass1")
 	if err != nil {
-		t.Fatalf("AddUser: %v", err)
+		t.Fatalf("RedeemInvite: %v", err)
 	}
 	if member.Role != RoleMember {
 		t.Errorf("member.Role = %q", member.Role)
 	}
-	if err := s.ClaimInvite(inv.Token, member.ID); err != nil {
-		t.Fatal(err)
-	}
-	// After claim, FindInvite must no longer return it as pending.
+	// After the signup, FindInvite must no longer return it as pending.
 	if s.FindInvite(inv.Token) != nil {
 		t.Errorf("claimed invite should not be pending")
 	}

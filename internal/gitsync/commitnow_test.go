@@ -279,4 +279,9 @@ func TestSync_CommitWritesPushes(t *testing.T) {
 			t.Fatalf("the remote has %q, want %s", out, head)
 		}
 	}
+	// git push goes on writing .git's logs once the remote has the commit:
+	// wait for its goroutine, which holds workMu, or the cleanup of the
+	// folder races it ("directory not empty").
+	s.workMu.Lock()
+	s.workMu.Unlock()
 }

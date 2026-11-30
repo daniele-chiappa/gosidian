@@ -65,8 +65,8 @@ func (s *Server) SetVaultFileAuthorizer(fn func(r *http.Request, rel string) int
 }
 
 // New wires the minimal HTTP surface for v2.0. Only the SPA shell,
-// Vite-fingerprinted assets, /healthz, /metrics, /vault-files/, and
-// /api/download-vault are registered up front; /api/v1/* and /mcp/*
+// Vite-fingerprinted assets, /healthz, /metrics and /vault-files/ are
+// registered up front; /api/v1/* and /mcp/*
 // arrive through MountAPIv1 / MountMCP after the dependencies are
 // built in cmd/gosidian/main.go.
 //
@@ -143,11 +143,17 @@ func (s *Server) MountOAuth(paths []string, handler http.Handler) {
 	}
 }
 
+// Mount wires a handler at a pattern of its own, outside /api and /mcp:
+// the calendar links' /cal/ (IMP-240).
+func (s *Server) Mount(pattern string, handler http.Handler) {
+	s.mux.Handle(pattern, handler)
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	rw := &statusRecorder{ResponseWriter: w, status: 200}
 	defer func() {
-		metrics.ObserveHTTP(r.Method, routeLabel(r.URL.Path), rw.status, started)
+		metrics.ObserveHTTP(methodLabel(r.Method), routeLabel(r.URL.Path), rw.status, started)
 	}()
 	w = rw
 	s.mux.ServeHTTP(w, r)
@@ -300,18 +306,36 @@ func (s *statusRecorder) Unwrap() http.ResponseWriter {
 // apiRouteFamilies are the first path segments under /api/v1/ that get
 // their own metrics label. Anything else collapses to "other": the label set
 // must stay fixed no matter what paths clients — authenticated or not —
-// choose to request.
+// choose to request. They are the router's, no more and no fewer
+// (TestRouteFamilies_TheRoutersOwn).
 var apiRouteFamilies = map[string]bool{
-	"admin": true, "attach": true, "auth-config": true, "command-palette": true,
-	"events": true, "graph": true, "health": true, "i18n": true, "insights": true,
-	"login": true, "logout": true, "me": true, "note-titles": true, "notes": true,
-	"preview": true, "projects": true, "query": true, "refresh": true, "search": true,
-	"settings": true, "signup": true, "tags": true, "totp": true, "trash": true,
-	"tree": true, "upload": true, "version": true,
+	"admin": true, "attach": true, "attachments": true, "auth-config": true, "calendar": true,
+	"chat": true, "command-palette": true, "cut": true, "events": true, "fleet": true,
+	"folders": true, "fonts": true, "graph": true, "health": true, "i18n": true,
+	"in": true, "insights": true, "layouts": true, "login": true, "logout": true,
+	"marks": true, "me": true, "note-titles": true, "notes": true, "oauth": true,
+	"pipeline-check": true, "pipeline-nodes": true, "pipelines": true, "plugins": true, "preview": true,
+	"projects": true, "query": true, "refresh": true, "run-files": true, "runs": true,
+	"search": true, "settings": true, "signup": true, "tags": true, "totp": true,
+	"trash": true, "tree": true, "upload": true, "version": true,
 }
 
 var apiAdminFamilies = map[string]bool{
-	"audit": true, "export.zip": true, "invites": true, "spa-tokens": true, "tokens": true, "users": true,
+	"audit": true, "calendar-feeds": true, "export.zip": true, "fonts": true, "invites": true,
+	"spa-tokens": true, "teams": true, "tokens": true, "users": true,
+}
+
+// methodLabel bounds the method label like routeLabel bounds the route:
+// Go's server accepts any token as a method, so one outside the standard
+// set counts as OTHER instead of minting a series per invented method
+// (IMP-249).
+func methodLabel(m string) string {
+	switch m {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+		return m
+	}
+	return "OTHER"
 }
 
 // routeLabel collapses URL paths into bounded label values so metrics
@@ -349,6 +373,9 @@ func routeLabel(p string) string {
 		return "/static/*"
 	case strings.HasPrefix(p, "/vault-files/"):
 		return "/vault-files/*"
+	case strings.HasPrefix(p, "/cal/"):
+		// The calendar links: the secret stays out of the label.
+		return "/cal/*"
 	}
 	// Everything else is served by the SPA fallback.
 	return "/*"

@@ -1,6 +1,7 @@
 /**
  * A piece of a rendered note: plain HTML, the place of a view, a diagram's
- * block, or a Mermaid block that may become one.
+ * block, or a Mermaid block that may become one, and the blocks other
+ * components draw (a pipeline, a graph, a bot's chat, a calendar).
  */
 export type Segment =
   | { kind: 'html'; html: string }
@@ -10,6 +11,21 @@ export type Segment =
   | PipelineSegment
   | GraphSegment
   | ChatSegment
+  | CalendarSegment
+
+/**
+ * A ```calendar block at the top level (IMP-240): drawn, with «Edit» for
+ * who may change the note it is written in. `origin` and `occurrence` as
+ * a diagram's.
+ */
+export interface CalendarSegment {
+  kind: 'calendar'
+  index: number
+  source: string
+  html: string
+  origin?: string | null
+  occurrence: number
+}
 
 /** The ```chat block of a bot's note (IMP-191). */
 export interface ChatSegment {
@@ -104,6 +120,11 @@ export function hasChat(html: string): boolean {
   return html.includes('language-chat')
 }
 
+/** Whether preview HTML may hold a calendar's block. */
+export function hasCalendar(html: string): boolean {
+  return html.includes('language-calendar')
+}
+
 /** Whether preview HTML may hold a Mermaid block. */
 export function hasMermaid(html: string): boolean {
   return html.includes('language-mermaid')
@@ -128,6 +149,7 @@ export function splitViews(html: string): Segment[] {
   let pipelines = 0
   let graphs = 0
   let chats = 0
+  let calendars = 0
   // Whether the last thing kept was a diagram's block: a twin follows it.
   let afterDiagram = false
   const flush = () => {
@@ -139,6 +161,7 @@ export function splitViews(html: string): Segment[] {
   let origin: string | null | undefined
   const seen = new Map<string, number>()
   const seenMermaid = new Map<string, number>()
+  const seenCalendar = new Map<string, number>()
   for (const node of Array.from(tpl.content.childNodes)) {
     if (node.nodeType === Node.TEXT_NODE && !(node.textContent ?? '').trim()) {
       buf += node.textContent ?? ''
@@ -192,6 +215,23 @@ export function splitViews(html: string): Segment[] {
     if (graphSrc !== null) {
       flush()
       out.push({ kind: 'graph', index: graphs++, source: graphSrc, html: (node as HTMLElement).outerHTML })
+      afterDiagram = false
+      continue
+    }
+    const calendarSrc = diagramSource(node, 'calendar')
+    if (calendarSrc !== null) {
+      flush()
+      const key = `${origin === undefined ? '' : `@${origin}`}\u0000${calendarSrc}`
+      const occurrence = seenCalendar.get(key) ?? 0
+      seenCalendar.set(key, occurrence + 1)
+      out.push({
+        kind: 'calendar',
+        index: calendars++,
+        source: calendarSrc,
+        html: (node as HTMLElement).outerHTML,
+        origin,
+        occurrence,
+      })
       afterDiagram = false
       continue
     }

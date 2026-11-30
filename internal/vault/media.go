@@ -92,11 +92,12 @@ func (v *Vault) MediaRefForNote(rel string, content []byte) (*MediaRef, string) 
 		return nil, ""
 	}
 	fields := parser.ParseFrontmatterFields(raw)
-	declared, _ := fields["type"].(string)
 	var kind string
 	var extOK func(ext string) (mime string, ok bool)
-	switch strings.ToLower(strings.TrimSpace(declared)) {
-	case "image":
+	// The type by the index's rule (parser.HasType, IMP-247): the field, or
+	// without one the tag.
+	switch {
+	case parser.HasType(raw, "image"):
 		if !v.mediaNotes {
 			return nil, ""
 		}
@@ -105,7 +106,7 @@ func (v *Vault) MediaRefForNote(rel string, content []byte) (*MediaRef, string) 
 			mime, isImage, err := attach.ValidateExt(ext)
 			return mime, err == nil && isImage
 		}
-	case "table":
+	case parser.HasType(raw, "table"):
 		if !v.tableNotes {
 			return nil, ""
 		}

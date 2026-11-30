@@ -25,6 +25,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/gosidian/gosidian/internal/initprompt"
 	"github.com/gosidian/gosidian/internal/parser"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -160,11 +161,11 @@ func (s *Server) handleInitAgent(ctx context.Context, req mcp.CallToolRequest) (
 // without anchor support. Read-only: the rendered files are returned for the
 // agent to materialise — the server never writes outside the vault. Reused by
 // the bootstrap reconciler (M2).
-func (s *Server) buildAgentAnchors(project string, profile initprompt.Profile, tok tokenScoped) ([]anchorRef, error) {
+func (s *Server) buildAgentAnchors(project string, profile initprompt.Profile, tok *auth.Token) ([]anchorRef, error) {
 	if !initprompt.SupportsAnchors(profile) {
 		return nil, nil
 	}
-	agents, err := s.filterByTagAndProject("type:agent", project, tok)
+	agents, err := s.filterByTypeAndProject("agent", project, tok)
 	if err != nil {
 		return nil, err
 	}

@@ -53,6 +53,13 @@ PLANCIA_DIAGRAMS_SRC=/path/to/plancia/diagrams/src npm run dev
 Only a note with a diagram loads it, with Vue Flow, dagre and, for a mind
 map or a fishbone, Mermaid (`src/components/domain/diagramView.ts`).
 
+The calendars (IMP-240) come from **plancia-calendar**, the `calendar/`
+folder of the same repository, released with `calendar-vX.Y.Z` tags, and
+`PLANCIA_CALENDAR_SRC` points at its sources the same way. Only a note
+with a calendar loads it (`src/components/domain/calendarView.ts`); the
+times it draws come from `POST /api/v1/calendar`, so the rules are
+worked out by the server alone.
+
 ## Layout
 
 - `src/api/`         typed wrappers around `/api/v1/*`

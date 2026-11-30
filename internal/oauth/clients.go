@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -290,9 +291,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = "MCP client"
 	}
-	if len(name) > 100 {
-		name = name[:100]
-	}
+	name = clipClientName(name)
 	id, err := randomToken(clientPrefix)
 	if err != nil {
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "entropy unavailable")
@@ -466,10 +465,18 @@ func parseCIMD(docURL string, body []byte) (*Client, error) {
 	if name == "" {
 		name = docURL
 	}
-	if len(name) > 100 {
-		name = name[:100]
-	}
+	name = clipClientName(name)
 	return &Client{ID: docURL, Name: name, RedirectURIs: doc.RedirectURIs, CIMD: true}, nil
+}
+
+// clipClientName cuts a client name longer than maxClientName bytes on a
+// whole character: cut on the byte, it could end inside one, and the
+// consent page and the audit showed a broken character.
+func clipClientName(name string) string {
+	if len(name) <= maxClientName {
+		return name
+	}
+	return strings.ToValidUTF8(name[:maxClientName], "")
 }
 
 // cacheTTL honours Cache-Control max-age within [cimdMinTTL, cimdMaxTTL].
@@ -499,34 +506,8 @@ func cacheTTL(h http.Header) time.Duration {
 // redirects, every resolved address checked before dialing, tight timeout
 // and body cap.
 func fetchCIMD(ctx context.Context, docURL string) ([]byte, http.Header, error) {
-	dialer := &net.Dialer{Timeout: cimdTimeout}
-	transport := &http.Transport{
-		Proxy: nil,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-			if err != nil {
-				return nil, err
-			}
-			if len(ips) == 0 {
-				return nil, errors.New("no address")
-			}
-			for _, ip := range ips {
-				if isDisallowedIP(ip.IP) {
-					return nil, fmt.Errorf("refusing to fetch client metadata from %s (%s)", host, ip.IP)
-				}
-			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
-		},
-		TLSHandshakeTimeout:    cimdTimeout,
-		ResponseHeaderTimeout:  cimdTimeout,
-		MaxResponseHeaderBytes: 8 << 10,
-	}
 	client := &http.Client{
-		Transport: transport,
+		Transport: cimdTransport(),
 		Timeout:   cimdTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("redirects are not followed")
@@ -554,6 +535,42 @@ func fetchCIMD(ctx context.Context, docURL string) ([]byte, http.Header, error) 
 		return nil, nil, errors.New("document larger than 64 KiB")
 	}
 	return body, resp.Header, nil
+}
+
+// cimdTransport is the transport of one fetchCIMD: every resolved address
+// checked before dialing, no proxy, tight timeouts.
+func cimdTransport() *http.Transport {
+	dialer := &net.Dialer{Timeout: cimdTimeout}
+	return &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, errors.New("no address")
+			}
+			for _, ip := range ips {
+				if isDisallowedIP(ip.IP) {
+					return nil, fmt.Errorf("refusing to fetch client metadata from %s (%s)", host, ip.IP)
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		},
+		TLSHandshakeTimeout:    cimdTimeout,
+		ResponseHeaderTimeout:  cimdTimeout,
+		MaxResponseHeaderBytes: 8 << 10,
+		// One request per transport: a connection kept alive stayed in the
+		// idle pool of a transport nobody used again, with its two
+		// goroutines, until the other side closed it: one per fetch of a
+		// new client_id, which an unauthenticated /authorize can ask for.
+		DisableKeepAlives: true,
+	}
 }
 
 // isDisallowedIP rejects loopback, private, link-local, multicast,
@@ -652,12 +669,7 @@ func redirectMatches(registered, presented string) bool {
 		ru.Path == pu.Path && ru.RawQuery == pu.RawQuery
 }
 
-// matchRedirect returns the registered URI that presented matches, if any.
-func (c *Client) matchRedirect(presented string) (string, bool) {
-	for _, reg := range c.RedirectURIs {
-		if redirectMatches(reg, presented) {
-			return reg, true
-		}
-	}
-	return "", false
+// matchRedirect reports whether presented matches a registered URI.
+func (c *Client) matchRedirect(presented string) bool {
+	return slices.ContainsFunc(c.RedirectURIs, func(reg string) bool { return redirectMatches(reg, presented) })
 }

@@ -42,7 +42,7 @@ func TestFolders_Export(t *testing.T) {
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Errorf("entries = %v, want %v (names from the folder, hidden files left out)", names, want)
 	}
-	entries, _ := f.auditLog.Tail(1)
+	entries, _ := f.auditLog.TailFiltered(audit.TailOpts{Limit: 1})
 	if len(entries) != 1 || entries[0].Action != audit.ActionExport || entries[0].Path != "Alpha/sub" {
 		t.Errorf("audit = %+v, want export of Alpha/sub", entries)
 	}
@@ -194,7 +194,7 @@ func TestFolders_DeleteAndRestore(t *testing.T) {
 	if rec := f.doAuthRecorder(http.MethodGet, "/api/v1/tree", "", nil); strings.Contains(rec.body, "Alpha/sub") || !strings.Contains(rec.body, "Alpha/keep.md") {
 		t.Errorf("tree after the delete: %s", rec.body)
 	}
-	entries, _ := f.auditLog.Tail(1)
+	entries, _ := f.auditLog.TailFiltered(audit.TailOpts{Limit: 1})
 	if len(entries) != 1 || entries[0].Action != audit.ActionDelete || entries[0].Path != "Alpha/sub" {
 		t.Errorf("audit = %+v, want delete of Alpha/sub", entries)
 	}
@@ -226,6 +226,35 @@ func TestFolders_DeleteAndRestore(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.vaultRoot, "Alpha/sub/b.md")); err == nil {
 		t.Error("the restore merged into the recreated folder")
+	}
+}
+
+// The tree's kept list of bases and canvases follows a folder to the trash
+// and back at once, with no watcher (IMP-249 point 2).
+func TestFolders_DeleteAndRestoreACanvas(t *testing.T) {
+	f := newNotesFixture(t)
+	f.router.deps.Trash = trash.New(f.vaultRoot, -1)
+	f.seedNote(t, "Alpha/keep.md", "# keep")
+	f.seedNote(t, "Alpha/sub/b.md", "# b")
+	f.writeRaw(t, "Alpha/sub/board.canvas", "{}")
+	tree := func() string {
+		return f.doAuthRecorder(http.MethodGet, "/api/v1/tree", "", nil).body
+	}
+	if !strings.Contains(tree(), "Alpha/sub/board.canvas") {
+		t.Fatal("the canvas is not in the tree")
+	}
+	if rec := f.doAuthRecorder(http.MethodDelete, "/api/v1/folders/Alpha/sub", "", nil); rec.code != http.StatusOK {
+		t.Fatalf("delete = %d %s", rec.code, rec.body)
+	}
+	if body := tree(); strings.Contains(body, "Alpha/sub") {
+		t.Errorf("tree after the delete: %s", body)
+	}
+	id := f.trashIDFor(t, "Alpha/sub", map[string]string{"Authorization": "Bearer " + f.bearer})
+	if rec := f.doAuthRecorder(http.MethodPost, "/api/v1/trash/"+url.PathEscape(id)+"/restore", "", nil); rec.code != http.StatusOK {
+		t.Fatalf("restore = %d %s", rec.code, rec.body)
+	}
+	if !strings.Contains(tree(), "Alpha/sub/board.canvas") {
+		t.Error("the restored canvas is not in the tree")
 	}
 }
 

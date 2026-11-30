@@ -112,12 +112,12 @@ func (h pipelineHost) Enabled(project string) bool {
 
 func (h pipelineHost) fromNote(rel string, content []byte) pipeline.Pipeline {
 	proj, _, _ := strings.Cut(rel, "/")
-	fm := parser.ParseFrontmatterFields(parser.FrontmatterRawForPath(rel, content))
-	title, _ := fm["title"].(string)
+	raw := parser.FrontmatterRawForPath(rel, content)
+	title, _ := parser.ParseFrontmatterFields(raw)["title"].(string)
 	if title == "" {
 		title = strings.TrimSuffix(path.Base(rel), ".md")
 	}
-	if t, _ := fm["type"].(string); t != pipeline.NoteType {
+	if !parser.HasType(raw, pipeline.NoteType) {
 		return pipeline.Pipeline{Path: rel, Project: proj, Title: title, Err: fmt.Errorf("%s is not a pipeline note (type: %s)", rel, pipeline.NoteType)}
 	}
 	p := pipeline.FromNote(rel, proj, title, content, h.types())

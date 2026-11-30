@@ -19,7 +19,6 @@ type pendingRequest struct {
 	RedirectURI   string
 	State         string
 	CodeChallenge string
-	Resource      string
 	Scopes        []string // requested, validated; may include offline_access
 	Created       time.Time
 	Expires       time.Time
@@ -65,7 +64,8 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		q = r.URL.Query()
 	}
 	now := s.now()
-	if !s.limiter.Allow("authorize:"+s.limitKey(r), now) {
+	from := s.limitKey(r)
+	if !s.limiter.Allow("authorize:"+from, now) {
 		writeAuthorizePage(w, http.StatusTooManyRequests, "invalid_request", "too many authorization requests from this address, retry later")
 		return
 	}
@@ -87,7 +87,7 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		}
 		redirectURI = client.RedirectURIs[0]
 	}
-	if _, ok := client.matchRedirect(redirectURI); !ok {
+	if !client.matchRedirect(redirectURI) {
 		writeAuthorizePage(w, http.StatusBadRequest, "invalid_request", "redirect_uri is not registered for this client")
 		return
 	}
@@ -141,8 +141,8 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	s.pending[id] = &pendingRequest{
 		ID: id, Client: client, RedirectURI: redirectURI, State: state,
-		CodeChallenge: challenge, Resource: resource, Scopes: scopes,
-		Created: now, Expires: now.Add(s.cfg.RequestTTL), From: s.limitKey(r),
+		CodeChallenge: challenge, Scopes: scopes,
+		Created: now, Expires: now.Add(s.cfg.RequestTTL), From: from,
 	}
 	s.mu.Unlock()
 	if !client.CIMD {
@@ -212,7 +212,7 @@ func (s *Server) Approve(id, userID, username string, projects, scopes []string)
 	}
 	s.codes[hashHex(code)] = &authCode{
 		Client: p.Client, RedirectURI: p.RedirectURI, CodeChallenge: p.CodeChallenge,
-		Resource: p.Resource, UserID: userID, Username: username,
+		UserID: userID, Username: username,
 		Projects: append([]string(nil), projects...), Scopes: granted,
 		Expires: now.Add(s.cfg.CodeTTL),
 	}
@@ -316,7 +316,7 @@ func grantedScopes(requested, decided []string) ([]string, error) {
 	}
 	var out []string
 	for _, sc := range []string{ScopeRead, ScopeWrite} {
-		if !req[sc] && !(sc == ScopeRead && len(requested) == 0) {
+		if !req[sc] {
 			continue
 		}
 		for _, d := range decided {

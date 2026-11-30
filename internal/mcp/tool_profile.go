@@ -140,7 +140,8 @@ func (s *Server) filterToolsByProfile(ctx context.Context, tools []mcp.Tool) []m
 // for tok (ADR-035, roadmap M2.2): a branch off costs no schema. The
 // pipelines' tools and memory_create_team, whose teams run as pipelines,
 // need [pipelines] on; memory_in_upload needs a project with use_in that
-// tok may write in. The creators of table and media notes need their
+// tok may write in; memory_calendar a note type: calendar tok may read
+// (IMP-240). The creators of table and media notes need their
 // format on (roadmap M1.3): off, they could only refuse, and memory_ingest
 // stores those files as attachments. Hidden, a tool is also "not found" on
 // tools/call.
@@ -150,6 +151,8 @@ func (s *Server) branchToolOff(tok *auth.Token, name string) bool {
 		return !s.pipelinesOn
 	case "memory_in_upload":
 		return !s.inWritable(tok)
+	case "memory_calendar":
+		return !s.calendarVisible(tok)
 	case "memory_create_table_note":
 		return !s.vault.TableNotesEnabled()
 	case "memory_create_media_note":

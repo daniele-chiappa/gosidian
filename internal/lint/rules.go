@@ -37,6 +37,7 @@ var allRules = []ruleSpec{
 	{name: "pipeline-invalid", defaultSeverity: SeverityWarning, fn: checkPipelines},
 	{name: "diagram-invalid", defaultSeverity: SeverityWarning, fn: checkDiagrams},
 	{name: "diagram-twin-stale", defaultSeverity: SeverityWarning, fn: checkDiagramTwins},
+	{name: "calendar-invalid", defaultSeverity: SeverityWarning, fn: checkCalendars},
 	{name: "graph-invalid", defaultSeverity: SeverityWarning, fn: checkGraphs},
 	{name: "chat-invalid", defaultSeverity: SeverityWarning, fn: checkChats},
 	{name: "team-invalid", defaultSeverity: SeverityWarning, fn: checkTeams},
@@ -208,7 +209,7 @@ func checkSkillOversize(_ context.Context, l *Linter, project string) ([]Issue, 
 		if len(n.Content) <= limit {
 			continue
 		}
-		if !noteHasType(parser.ParseFrontmatterFields(rawFrontmatter(n)), "skill") {
+		if !noteHasType(rawFrontmatter(n), "skill") {
 			continue
 		}
 		issues = append(issues, Issue{
@@ -224,20 +225,22 @@ func checkSkillOversize(_ context.Context, l *Linter, project string) ([]Issue, 
 	return issues, nil
 }
 
-// noteHasType reports whether a note's frontmatter declares type t, as the
-// type field or as a type:<t> tag.
-func noteHasType(fm map[string]any, t string) bool {
-	if v, ok := fm["type"].(string); ok && v == t {
-		return true
-	}
-	if tags, ok := fm["tags"].([]string); ok {
-		for _, tg := range tags {
-			if tg == "type:"+t {
-				return true
-			}
-		}
-	}
-	return false
+// noteHasType reports whether a note whose raw frontmatter is raw is of
+// type t, by the rule the index, the MCP tools and the server read a type
+// with (parser.HasType, IMP-247): the type field when there is one,
+// otherwise a type:<t> tag, whatever the case.
+func noteHasType(raw, t string) bool {
+	return parser.HasType(raw, t)
+}
+
+// indexTagged says the frontmatter carries the tag type:index. A database
+// note is type: database with that tag, by convention: the field says what
+// the note is, the tag that it indexes others, as the notes of type index
+// do (IMP-247).
+func indexTagged(raw string) bool {
+	return slices.ContainsFunc(parser.FrontmatterList(raw, "tags"), func(tag string) bool {
+		return strings.EqualFold(tag, "type:index")
+	})
 }
 
 // DefaultHotOversizeBytes is the hot-oversize threshold when the vault does
@@ -1119,7 +1122,7 @@ func checkUnlinkedMentions(ctx context.Context, l *Linter, project string) ([]Is
 
 	var issues []Issue
 	for _, n := range notes {
-		if templates[n.Path] || noteHasType(parser.ParseFrontmatterFields(rawFrontmatter(n)), "index") {
+		if raw := rawFrontmatter(n); templates[n.Path] || noteHasType(raw, "index") || indexTagged(raw) {
 			continue
 		}
 		// Resolve the set of note paths this note already links to.

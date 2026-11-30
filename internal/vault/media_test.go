@@ -168,3 +168,23 @@ func TestMediaRefForNote_TableNotes(t *testing.T) {
 		t.Fatalf("non-csv pointer: want (broken, table), got (%+v,%q)", ref, kind)
 	}
 }
+
+// The kind of a media note is its type by the index's rule (IMP-247): the
+// field whatever its case, the tag only without a field.
+func TestMediaRefForNote_TypeByTheIndexRule(t *testing.T) {
+	v := New(t.TempDir())
+	v.SetMediaNotes(true)
+	v.SetTableNotes(true)
+	write(t, v.Root, "proj/attachments/abc.png", "\x89PNG\r\n\x1a\nfake")
+	for _, c := range []struct {
+		meta, want string
+	}{
+		{"type: image", "image"}, {"type: Image", "image"}, {"tags: [proj, type:image]", "image"},
+		{"type: memory\ntags: [type:image]", ""}, {"tags: [proj, type:table]", "table"},
+	} {
+		content := "---\ntitle: x\n" + c.meta + "\nmedia: proj/attachments/abc.png\n---\n\nbody\n"
+		if _, kind := v.MediaRefForNote("proj/x.md", []byte(content)); kind != c.want {
+			t.Errorf("%q: kind %q, want %q", c.meta, kind, c.want)
+		}
+	}
+}

@@ -1,0 +1,168 @@
+{
+  "format": "gosidian-rag-bench/1",
+  "id": "rag-2026-11-20-reference-a",
+  "kind": "reference",
+  "date": "2026-11-20",
+  "title": "Reference configuration, scope A, on the bench revised on 2026-11-20",
+  "corpus": {
+    "label": "scope A",
+    "description": "the wiki of a management software (Italian, screenshots)",
+    "language": "it"
+  },
+  "questions": {
+    "precise": {
+      "approved": 390,
+      "with_document": 387,
+      "with_section": 357
+    },
+    "broad": {
+      "approved": 229
+    },
+    "revision": "on 2026-11-20, by hand: 27 precise questions that did not say which function they asked about now say it, 4 corrected (question or expected answer), 1 dropped",
+    "sample": "the 120 questions of the answers benchmark less the one dropped: 59 precise, 40 broad, 20 out of scope"
+  },
+  "hardware": {
+    "gpu_host": {
+      "gpu": "NVIDIA GeForce RTX 4060 Ti, 16 GB",
+      "cpu": "AMD Ryzen 7 5700G, 8 cores / 16 threads",
+      "ram_gb": 64
+    },
+    "cpu_host": {
+      "cpu": "AMD Ryzen 7 5700G, 8 cores / 16 threads",
+      "ram_gb": 32
+    }
+  },
+  "software": {
+    "gosidian": "the code of v2.170.0",
+    "plugins": {
+      "database": "0.6.3"
+    },
+    "engines": {
+      "ollama": "0.40.3",
+      "llama.cpp": "b11540 (llama-server --reranking)",
+      "qdrant": "1.19.1"
+    }
+  },
+  "config": [
+    {
+      "setting": "Configuration",
+      "value": "the reference of 2026-10-16, unchanged: section as context, images in place, k 5, 20 candidates for bge-reranker-v2-m3, gemma4:12b with 12,288 tokens"
+    },
+    {
+      "setting": "Collection",
+      "value": "the paragraphs at 2048 numbers, the active ones of 85,284 (the wiki imported again since, with its versions)"
+    },
+    {
+      "setting": "Versions",
+      "value": "the code of gosidian v2.170.0, database plugin 0.6.3; Ollama 0.40.3, llama.cpp b11540, Qdrant 1.19.1"
+    },
+    {
+      "setting": "Hardware",
+      "value": "as on 2026-10-16"
+    }
+  ],
+  "results": [
+    {
+      "measure": "Answers: score (2 judges, -10 to +10)",
+      "value": "8.40",
+      "note": "gemma4 8.51, qwen3 8.29; 119 questions"
+    },
+    {
+      "measure": "Answers: good / wrong / invented",
+      "value": "84% / 3% / 0%",
+      "note": "good: 7 or more; wrong: below 0"
+    },
+    {
+      "measure": "Answers: precise / broad / out of scope",
+      "value": "8.26 / 7.80 / 10",
+      "note": "out of scope: \"I don't know\" on all 20"
+    },
+    {
+      "measure": "Sources: expected document given / citations right",
+      "value": "97% / 80%",
+      "note": "precise and broad questions"
+    },
+    {
+      "measure": "Search, precise: doc@1 / doc@10 / sec@1 / MRR doc",
+      "value": "0.804 / 0.982 / 0.681 / 0.874",
+      "note": "387 questions, with the reranker"
+    },
+    {
+      "measure": "Search, broad: doc@1 / doc@10 / sec@1 / MRR doc",
+      "value": "0.799 / 0.978 / 0.606 / 0.871",
+      "note": "229 questions, with the reranker"
+    },
+    {
+      "measure": "Index recall@10 against exact search",
+      "value": "0.995 precise, 0.997 broad",
+      "note": "Qdrant, ef 128"
+    },
+    {
+      "measure": "Time per answer, one at a time",
+      "value": "4.6 s median (1.9-12.8)",
+      "note": "section context with the images in place, 10 questions"
+    },
+    {
+      "measure": "Time per step",
+      "value": "query embedding 46 ms, search about 1.6 ms, reranker 129 ms",
+      "note": "reranker in batches of 32 questions; the search through the index alone"
+    },
+    {
+      "measure": "VRAM",
+      "value": "14.5 of 16.4 GB",
+      "note": "answer model, query embedding and reranker loaded together"
+    }
+  ],
+  "against_before": [
+    {
+      "questions": "the same questions",
+      "count": 89,
+      "score_before": 8.43,
+      "score_now": 8.36,
+      "good_before": 0.85,
+      "good_now": 0.83,
+      "wrong_before": 0.01,
+      "wrong_now": 0.03
+    },
+    {
+      "questions": "the questions revised",
+      "count": 10,
+      "score_before": 2.95,
+      "score_now": 5.55,
+      "good_before": 0.4,
+      "good_now": 0.6,
+      "wrong_before": 0.3,
+      "wrong_now": 0.0
+    },
+    {
+      "questions": "out of scope",
+      "count": 20,
+      "score_before": 10.0,
+      "score_now": 10.0,
+      "good_before": 1.0,
+      "good_now": 1.0,
+      "wrong_before": 0.0,
+      "wrong_now": 0.0
+    },
+    {
+      "questions": "all",
+      "count": 119,
+      "score_before": 8.23,
+      "score_now": 8.4,
+      "good_before": 0.84,
+      "good_now": 0.84,
+      "wrong_before": 0.03,
+      "wrong_now": 0.03
+    }
+  ],
+  "notes": [
+    "on the questions that stayed the same the answers are as on 2026-10-16: over 2 points apart, 0 better, 2 worse, 87 the same",
+    "of the 10 questions revised in the sample, the one that gets worse (7.5 to 0) asks for a value shown only as an example in a screenshot: the bot now finds the right section and says it does not know",
+    "one answer of 119 reached max_tokens"
+  ],
+  "sources": [
+    "rag-2026-10-16-reference-a",
+    "rag-2026-10-16-answers-a (section + images)",
+    "rag-2026-10-15-search-a"
+  ]
+}

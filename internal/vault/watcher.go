@@ -41,18 +41,30 @@ func (v *Vault) Watch(ctx context.Context, idx *index.Index, onChange func(rel s
 		if _, err := v.Rel(relSlash); err != nil {
 			return
 		}
+		if isBaseOrCanvas(abs) {
+			// No note, kept in the file tree's list instead (IMP-249 point
+			// 2): the list goes, and the tree is told, which it was not.
+			v.files.forget()
+			if onChange != nil {
+				onChange(relSlash)
+			}
+			return
+		}
 		if !v.IsNoteFile(abs) {
 			// A folder moved or removed from outside sends one event, for
 			// itself: its notes stayed in the index until a restart
-			// (BUG-115, S5-15).
+			// (BUG-115, S5-15), and its bases and canvases stay in the
+			// tree's list.
 			if _, err := os.Lstat(abs); errors.Is(err, fs.ErrNotExist) {
+				changed := v.files.forgetUnder(relSlash)
 				if gone, err := idx.NotesByPrefix(relSlash); err == nil && len(gone) > 0 {
 					for _, n := range gone {
 						_ = idx.Delete(n.Path)
 					}
-					if onChange != nil {
-						onChange(relSlash)
-					}
+					changed = true
+				}
+				if changed && onChange != nil {
+					onChange(relSlash)
 				}
 			}
 			return
@@ -177,7 +189,8 @@ func (v *Vault) Watch(ctx context.Context, idx *index.Index, onChange func(rel s
 				if st, err := statDir(ev.Name); err == nil && st {
 					// Add the new dir to the watcher, then walk it once and
 					// schedule re-index for any .md files that already
-					// landed inside before the watch was active. fsnotify
+					// landed inside before the watch was active, and the
+					// bases and canvases for the tree's list. fsnotify
 					// otherwise loses those CREATE events on a subdir +
 					// file race.
 					_ = v.addRecursive(w, ev.Name)
@@ -191,7 +204,7 @@ func (v *Vault) Watch(ctx context.Context, idx *index.Index, onChange func(rel s
 							}
 							return nil
 						}
-						if !v.IsNoteFile(info.Name()) {
+						if !v.IsNoteFile(info.Name()) && !isBaseOrCanvas(info.Name()) {
 							return nil
 						}
 						schedule(p, 50*time.Millisecond)

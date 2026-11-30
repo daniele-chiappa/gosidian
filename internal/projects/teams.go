@@ -291,15 +291,9 @@ func (s *Store) TeamsCount(project string) int {
 	return n
 }
 
-// TeamLevelsFor lists the grants the account inherits on the project from
-// the teams it belongs to, by team name. Used by the authz layer.
-func (s *Store) TeamLevelsFor(userID, project string) []TeamGrant {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadForRead()
-	return s.teamLevelsForLocked(userID, project)
-}
-
+// teamLevelsForLocked lists the grants the account inherits on the project
+// from the teams it belongs to, by team name whatever its case. Caller
+// holds s.mu.
 func (s *Store) teamLevelsForLocked(userID, project string) []TeamGrant {
 	var out []TeamGrant
 	for _, t := range s.teams {
@@ -314,6 +308,10 @@ func (s *Store) teamLevelsForLocked(userID, project string) []TeamGrant {
 			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].TeamName) < strings.ToLower(out[j].TeamName) })
+	// Sorted only when there is something to sort: sort.Slice allocated on
+	// every access check, most of which find no team.
+	if len(out) > 1 {
+		sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].TeamName) < strings.ToLower(out[j].TeamName) })
+	}
 	return out
 }

@@ -181,7 +181,7 @@ func (r *Router) handleMeTokenItem(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	// A token that is not the caller's does not exist for them.
-	tok, found := r.findMCPToken(id)
+	tok, found := r.deps.Auth.MCPTokens.ByID(id)
 	if !found || tok.OwnerUserID != user.ID {
 		WriteError(w, http.StatusNotFound, CodeNotFound, "token not found")
 		return

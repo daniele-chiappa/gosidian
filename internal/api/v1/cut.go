@@ -391,8 +391,9 @@ func (n apiNotes) NotesIn(project, folder string) ([]string, error) {
 		return nil, err
 	}
 	var out []string
+	visible := n.r.visibleFn(n.p)
 	for _, row := range rows {
-		if path.Dir(row.Path) == folder && n.r.canSee(n.p, row.Path) {
+		if path.Dir(row.Path) == folder && visible(row.Path) {
 			out = append(out, row.Path)
 		}
 	}

@@ -1,6 +1,7 @@
 package views
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -85,6 +86,11 @@ func ComputeRollups(hits []index.QueryHit, fs []dbschema.Field, c Context, q Que
 			return sc
 		}
 	}
+	// One query per distinct query for the whole table: rows whose rollup,
+	// once this is replaced, asks the same (rows whose relation points at
+	// the same notes, a spec that does not read this) share its answer
+	// (IMP-249 point 1).
+	q = memoQuery(q)
 	for i := range hits {
 		h := &hits[i]
 		rc := c
@@ -105,6 +111,31 @@ func ComputeRollups(hits []index.QueryHit, fs []dbschema.Field, c Context, q Que
 		}
 	}
 	return nil
+}
+
+// memoQuery answers each distinct query of q once. The options, written by
+// encoding/json (a struct's fields in their order), are the key; the hits
+// it hands out again are only read.
+func memoQuery(q QueryFunc) QueryFunc {
+	type answer struct {
+		hits  []index.QueryHit
+		total int
+	}
+	seen := map[string]answer{}
+	return func(o index.QueryOptions) ([]index.QueryHit, int, error) {
+		key, err := json.Marshal(o)
+		if err != nil {
+			return q(o)
+		}
+		if a, ok := seen[string(key)]; ok {
+			return a.hits, a.total, nil
+		}
+		hits, total, err := q(o)
+		if err == nil {
+			seen[string(key)] = answer{hits, total}
+		}
+		return hits, total, err
+	}
 }
 
 // RollupValue computes one rollup for the row c.This describes, with q, the

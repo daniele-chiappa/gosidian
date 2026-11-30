@@ -46,15 +46,9 @@ func (s *Server) handleHubs(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	if errRes != nil {
 		return errRes, nil
 	}
-	// The project goes through scopedProject (parity with memory_list_tags).
-	project, err := scopedProject(tok, req.GetString("project", ""))
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	if project != "" {
-		if res := s.rejectIfHidden(project); res != nil {
-			return res, nil
-		}
+	project, errRes := s.projectArg(tok, req)
+	if errRes != nil {
+		return errRes, nil
 	}
 
 	limit := limitArg(ctx, req, 20, 100)
@@ -63,10 +57,10 @@ func (s *Server) handleHubs(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("hubs failed", err), nil
 	}
-	out := make([]hubEntry, 0, len(hubs))
+	out, hidden := make([]hubEntry, 0, len(hubs)), s.hiddenPaths()
 	for _, h := range hubs {
 		// Vault-wide ranking may surface notes the token cannot read; drop them.
-		if !tok.AllowsPath(h.Path) || s.pathInHiddenProject(h.Path) {
+		if !tok.AllowsPath(h.Path) || hidden(h.Path) {
 			continue
 		}
 		out = append(out, hubEntry{Path: h.Path, Title: h.Title, Degree: h.Degree})
@@ -102,8 +96,9 @@ func (s *Server) handlePath(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	}
 	// A path that crosses a note outside the caller's scope (or a hidden
 	// project) must not leak those paths: report it as unreachable instead.
+	hidden := s.hiddenPaths()
 	for _, p := range path {
-		if !tok.AllowsPath(p) || s.pathInHiddenProject(p) {
+		if !tok.AllowsPath(p) || hidden(p) {
 			path = nil
 			break
 		}

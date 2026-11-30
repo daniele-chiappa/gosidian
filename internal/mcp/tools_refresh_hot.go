@@ -127,8 +127,9 @@ func (s *Server) buildRecentEntries(project string, limit int) []recentEntry {
 		}
 	}
 
-	// Plans: type:plan + status:done, sorted by frontmatter `updated` desc.
-	plans, err := s.index.NotesByTag("type:plan")
+	// Plans (by the index's rule, IMP-247) with status: done, sorted by
+	// frontmatter `updated` desc.
+	plans, err := s.index.NotesOfType("plan", project)
 	if err == nil {
 		type donePlan struct {
 			path, title, updated string

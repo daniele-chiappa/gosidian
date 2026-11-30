@@ -21,12 +21,26 @@ const (
 
 // docker runs the docker CLI and returns its trimmed output.
 func docker(args ...string) (string, error) {
-	out, err := exec.Command("docker", args...).CombinedOutput()
+	out, err := exec.Command("docker", inSlot(args)...).CombinedOutput()
 	s := strings.TrimSpace(string(out))
 	if err != nil {
 		return s, fmt.Errorf("docker %s: %w: %.300s", strings.Join(args[:min(2, len(args))], " "), err, s)
 	}
 	return s, nil
+}
+
+// inSlot takes the containers the bench starts into its turn in the
+// queue of the performance tests (perf-slot). Their processes are
+// containerd-shim's children, not the bench's, so the queue's host finds
+// them by PERF_SLOT_TICKET in the environment of their first process and
+// gives them the test's cores: without it the measured server would run
+// on the cores the rest of the host shares. `-e NAME` without a value
+// copies the bench's own, and outside a slot sets nothing.
+func inSlot(args []string) []string {
+	if len(args) == 0 || (args[0] != "run" && args[0] != "create") {
+		return args
+	}
+	return append([]string{args[0], "-e", "PERF_SLOT_TICKET"}, args[1:]...)
 }
 
 // volume is a docker volume the bench owns and removes.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -237,6 +238,73 @@ func TestWatcher_OnChangeGetsThePath(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("no onChange")
 	}
+	cancel()
+	<-done
+}
+
+// The watcher drops the tree's list of bases and canvases and tells the
+// tree, for a canvas written on disk, a folder moved in with one and a
+// folder holding one moved out (IMP-249 point 2): the kept list never
+// waits for its age where the watcher sees the change.
+func TestWatcher_BasesAndCanvases(t *testing.T) {
+	v := newTestVault(t)
+	write(t, v.Root, "p/n.md", "# n")
+	write(t, v.Root, "p/old/a.canvas", "{}")
+	idx := openIndex(t)
+	if err := v.ScanInto(idx); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	got := make(chan string, 32)
+	done := make(chan error, 1)
+	go func() {
+		done <- v.Watch(ctx, idx, func(rel string) { got <- rel })
+	}()
+	time.Sleep(150 * time.Millisecond) // readiness, as above
+	list := func() []string {
+		all, err := v.ListBasesAndCanvases("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return all
+	}
+	// wait waits for onChange(rel), then for the list to be want.
+	wait := func(rel string, want ...string) {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case r := <-got:
+				if r != rel {
+					continue
+				}
+				if l := list(); !slices.Equal(l, want) {
+					t.Errorf("after %s: %v, want %v", rel, l, want)
+				}
+				return
+			case <-deadline:
+				t.Fatalf("no onChange(%s); the list is %v", rel, list())
+			}
+		}
+	}
+	if l := list(); !slices.Equal(l, []string{"p/old/a.canvas"}) {
+		t.Fatalf("before: %v", l)
+	}
+	write(t, v.Root, "p/b.base", "views: []\n")
+	wait("p/b.base", "p/b.base", "p/old/a.canvas")
+
+	staged := filepath.Join(t.TempDir(), "in")
+	write(t, staged, "c.canvas", "{}")
+	if err := os.Rename(staged, filepath.Join(v.Root, "p", "in")); err != nil {
+		t.Fatal(err)
+	}
+	wait("p/in/c.canvas", "p/b.base", "p/in/c.canvas", "p/old/a.canvas")
+
+	if err := os.Rename(filepath.Join(v.Root, "p", "old"), filepath.Join(t.TempDir(), "old")); err != nil {
+		t.Fatal(err)
+	}
+	wait("p/old", "p/b.base", "p/in/c.canvas")
 	cancel()
 	<-done
 }

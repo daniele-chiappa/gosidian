@@ -52,7 +52,11 @@
           "team_user_add": "account added to a team",
           "team_user_remove": "account removed from a team",
           "team_grant_set": "grant given to a team, from the team",
-          "team_grant_remove": "grant removed from a team, from the team"
+          "team_grant_remove": "grant removed from a team, from the team",
+          "calendar_feed_create": "calendar link made",
+          "calendar_feed_revoke": "calendar link revoked",
+          "calendar_feed_read": "calendar read through a link",
+          "calendar_feed_denied": "calendar link refused: the account no longer reads the note"
         },
         "account": {
           "user_create": "account created",

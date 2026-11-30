@@ -10,9 +10,8 @@
 //
 // Channel sizing: each subscriber has a buffered channel of fixed size.
 // On overflow the oldest event is dropped (drop-oldest policy) so a
-// slow subscriber cannot stall the publisher. Subscribers that fall
-// behind too often log a warning and are eventually disconnected by
-// their HTTP handler.
+// slow subscriber cannot stall the publisher; the subscriber stays
+// connected and misses that event.
 package events
 
 import (

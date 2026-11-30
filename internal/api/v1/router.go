@@ -3,9 +3,11 @@ package v1
 import (
 	"context"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/gosidian/gosidian/internal/audit"
+	"github.com/gosidian/gosidian/internal/calfeed"
 	"github.com/gosidian/gosidian/internal/chatbot"
 	"github.com/gosidian/gosidian/internal/fleet"
 	"github.com/gosidian/gosidian/internal/fonts"
@@ -66,6 +68,11 @@ type Deps struct {
 	// Chat is the bots' service (IMP-191), nil while the pipelines are
 	// off: /chat answers 404.
 	Chat *chatbot.Service
+	// CalendarFeeds is the calendar links of the notes (IMP-240), nil when
+	// [calendar] feeds is off; CalendarFeedRate how often one link may be
+	// read in an hour, 0 for DefaultFeedRequestsPerHour.
+	CalendarFeeds    *calfeed.Store
+	CalendarFeedRate int
 	// Cards moves the cards of boards (IMP-216): the MCP server, so that a
 	// person's move goes through the rules and the lock of an agent's. Nil
 	// edits a card's fields as any note's.
@@ -87,7 +94,8 @@ type Router struct {
 	deps *Deps
 	// web is the caps of the views, Deps.Web with its defaults.
 	web           WebLimits
-	mux           *http.ServeMux
+	mux           *routeMux
+	handler       http.Handler // mux in the common middleware, see NewRouter
 	loginLimiter  *loginLimiter
 	exportLimiter *ratelimit.Window // per account, see export.go
 	runLimiter    *ratelimit.Window // per run token and resume key, see pipelines.go
@@ -152,21 +160,15 @@ func NewRouter(deps *Deps) *Router {
 	r := &Router{
 		deps:          deps,
 		web:           deps.Web.withDefaults(),
-		mux:           http.NewServeMux(),
+		mux:           &routeMux{ServeMux: http.NewServeMux()},
 		loginLimiter:  newLoginLimiter(),
 		exportLimiter: ratelimit.New(exportWindow, exportMax),
 		runLimiter:    ratelimit.New(runTokenWindow, runRate),
 	}
 	r.registerPublic()
 	r.registerAuthed()
-	return r
-}
-
-// ServeHTTP implements http.Handler so the parent mux can mount the
-// router under any prefix without a wrapper.
-func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// Common middleware chain applied to every v1 endpoint, including
-	// the public ones. Order matters:
+	// the public ones, built once. Order matters:
 	//   securityHeadersMW → outermost so cheap defense-in-depth
 	//                       headers land on every response, even
 	//                       errors that short-circuit early.
@@ -177,8 +179,34 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	//   jsonHeaders      → Content-Type: application/json default.
 	//   gzipJSON         → a large JSON answer in gzip (IMP-225), inside
 	//                       jsonHeaders so a handler's own type wins.
-	h := securityHeadersMW(observe(originValidate(jsonHeaders(gzipJSON(r.mux)))))
-	h.ServeHTTP(w, req)
+	r.handler = securityHeadersMW(observe(originValidate(jsonHeaders(gzipJSON(r.mux)))))
+	return r
+}
+
+// ServeHTTP implements http.Handler so the parent mux can mount the
+// router under any prefix without a wrapper.
+func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	r.handler.ServeHTTP(w, req)
+}
+
+// Patterns are the paths the router serves, as registered: the server's
+// metrics check their route families against them (IMP-249).
+func (r *Router) Patterns() []string { return slices.Clone(r.mux.patterns) }
+
+// routeMux is the router's ServeMux, keeping the patterns it is given.
+type routeMux struct {
+	*http.ServeMux
+	patterns []string
+}
+
+func (m *routeMux) Handle(pattern string, h http.Handler) {
+	m.patterns = append(m.patterns, pattern)
+	m.ServeMux.Handle(pattern, h)
+}
+
+func (m *routeMux) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
+	m.patterns = append(m.patterns, pattern)
+	m.ServeMux.HandleFunc(pattern, h)
 }
 
 // registerPublic wires endpoints reachable without a Bearer token.
@@ -201,8 +229,7 @@ func (r *Router) registerPublic() {
 }
 
 // registerAuthed wires the rest of the API behind requireAuth (and
-// requireOwner where applicable). Each handler is a thin shell at this
-// stage; bodies arrive in subsequent phases.
+// requireOwner where applicable).
 func (r *Router) registerAuthed() {
 	authed := func(h http.HandlerFunc) http.Handler {
 		return r.deps.Auth.requireAuth(http.HandlerFunc(h))
@@ -231,6 +258,14 @@ func (r *Router) registerAuthed() {
 	r.mux.Handle("/api/v1/notes/", authed(r.handleNoteByPath))
 	r.mux.Handle("/api/v1/note-titles", authed(r.handleNoteTitles))
 	r.mux.Handle("/api/v1/preview", authed(r.handlePreview))
+	// The times of the calendars of a note, or of a calendar being edited
+	// (IMP-240).
+	r.mux.Handle("/api/v1/calendar", authed(r.handleCalendar))
+	// An .ics added to a calendar being edited, and the calendar links of a
+	// note (IMP-240, F3).
+	r.mux.Handle("/api/v1/calendar/import", authed(r.handleCalendarImport))
+	r.mux.Handle("/api/v1/calendar/feeds", authed(r.handleCalendarFeeds))
+	r.mux.Handle("/api/v1/admin/calendar-feeds", owner(r.handleAdminCalendarFeeds))
 	r.mux.Handle("/api/v1/cut/collections", authed(r.handleCutCollections))
 	r.mux.Handle("/api/v1/marks", authed(r.handleMarks))
 	// A team of agents as the office's map draws it (IMP-233).
@@ -307,8 +342,3 @@ func (r *Router) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"sse_subs": r.deps.Events.SubCount(),
 	})
 }
-
-// All handlers (auth, notes CRUD, preview, note-titles, projects,
-// tree, tags, search, settings, trash, admin/*, graph, upload, attach,
-// command-palette, history, events SSE, i18n, version) live in their
-// own files. notImplemented is kept around for any future stub.

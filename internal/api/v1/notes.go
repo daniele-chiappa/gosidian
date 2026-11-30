@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gosidian/gosidian/internal/audit"
 	"github.com/gosidian/gosidian/internal/index"
@@ -70,8 +71,7 @@ func (r *Router) handleNotes(w http.ResponseWriter, req *http.Request) {
 }
 
 // handleNoteByPath routes per-path operations: GET, PUT, DELETE plus
-// the read-only subroutes /backlinks, /excerpt, /history and /fields, and
-// PATCH /frontmatter. The path is
+// the subroutes of noteSubroutes and /history/{sha}. The path is
 // everything after `/api/v1/notes/` — empty falls back to the
 // list/create endpoint above so a misconfigured client doesn't 404 in
 // a confusing way.
@@ -98,9 +98,9 @@ func (r *Router) handleNoteByPath(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
-	// Subroute detection: the raw rel may end with /backlinks,
-	// /excerpt, /history. Strip + dispatch before path validation so
-	// the handler sees only the note path proper.
+	// Subroute detection: the raw rel may end with one of
+	// noteSubroutes. Strip + dispatch before path validation so the
+	// handler sees only the note path proper.
 	for _, sub := range noteSubroutes {
 		if suffix := "/" + sub; strings.HasSuffix(rel, suffix) {
 			notePath := strings.TrimSuffix(rel, suffix)
@@ -201,19 +201,19 @@ func (r *Router) dispatchNoteSubroute(w http.ResponseWriter, req *http.Request, 
 	}
 }
 
-// listNotes returns a paginated note summary slice. Filters are
-// composable: `?project=foo&prefix=foo/sub&tag=type:plan&limit=50&offset=0`.
-// Project narrows by top-level directory, prefix narrows further within
-// that, tag intersects via the index. limit defaults to 100 and is
-// capped at 500 so a misconfigured caller can't OOM the server.
+// listNotes returns a paginated note summary slice. The filters combine,
+// a note passes each one given (IMP-249; before, only the first counted):
+// `?tag=type:plan`, `?project=foo` (a top-level folder), `?prefix=foo/sub`
+// (a folder at any depth), with `&limit=50&offset=0`. limit defaults to
+// 100 and is capped at 500 so a misconfigured caller can't OOM the server.
 func (r *Router) listNotes(w http.ResponseWriter, req *http.Request) {
 	if r.deps.Index == nil {
 		WriteError(w, http.StatusServiceUnavailable, CodeServerUnavailable, "index not configured")
 		return
 	}
 	q := req.URL.Query()
-	project := strings.TrimSpace(q.Get("project"))
-	prefix := strings.TrimSpace(q.Get("prefix"))
+	project := strings.Trim(strings.TrimSpace(q.Get("project")), "/")
+	prefix := strings.Trim(strings.TrimSpace(q.Get("prefix")), "/")
 	tag := strings.TrimSpace(q.Get("tag"))
 	limit := limitParam(req, 100, 500)
 	offset, _ := strconv.Atoi(q.Get("offset"))
@@ -221,15 +221,17 @@ func (r *Router) listNotes(w http.ResponseWriter, req *http.Request) {
 		offset = 0
 	}
 
+	// The index narrows by what it can; the folders are checked again
+	// below, since its LIKE ignores ASCII case.
 	var rows []index.NoteRow
 	var err error
 	switch {
 	case tag != "":
-		rows, err = r.deps.Index.NotesByTag(tag)
-	case project != "":
-		rows, err = r.deps.Index.NotesByPrefix(project)
+		rows, err = r.deps.Index.NotesByTagInProject(tag, project)
 	case prefix != "":
 		rows, err = r.deps.Index.NotesByPrefix(prefix)
+	case project != "":
+		rows, err = r.deps.Index.NotesByPrefix(project)
 	default:
 		rows, err = r.deps.Index.AllNotes()
 	}
@@ -238,17 +240,19 @@ func (r *Router) listNotes(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// Per-role visibility: drop notes the principal can't see (guests →
-	// public-only) before paginating, so total/offset reflect the visible set.
+	// Per-reader visibility, with the folders: drop the notes left out
+	// before paginating, so total/offset reflect the visible set.
+	canSee := func(string) bool { return true }
 	if p := principalFromContext(req); !r.seesAllProjects(p) {
-		visible := rows[:0]
-		for _, n := range rows {
-			if r.canSee(p, n.Path) {
-				visible = append(visible, n)
-			}
-		}
-		rows = visible
+		canSee = r.visibleFn(p)
 	}
+	kept := rows[:0]
+	for _, n := range rows {
+		if inFolder(n.Path, project) && inFolder(n.Path, prefix) && canSee(n.Path) {
+			kept = append(kept, n)
+		}
+	}
+	rows = kept
 
 	// Manual pagination — the index helpers don't yet expose
 	// limit/offset natively. Cheap given list endpoints are <100ms
@@ -274,6 +278,12 @@ func (r *Router) listNotes(w http.ResponseWriter, req *http.Request) {
 		"limit":  limit,
 		"offset": offset,
 	})
+}
+
+// inFolder reports whether a vault path is under a folder, by its exact
+// name; an empty folder holds every path.
+func inFolder(p, folder string) bool {
+	return folder == "" || strings.HasPrefix(p, folder+"/")
 }
 
 // createNote handles POST /notes. The body carries path + content; we
@@ -319,11 +329,11 @@ func (r *Router) createNote(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	if err := r.writeAndIndex(clean, []byte(body.Content)); err != nil {
+	note, err := r.writeAndIndex(clean, []byte(body.Content))
+	if err != nil {
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, "write: "+err.Error())
 		return
 	}
-	note, _ := r.deps.Vault.Load(clean)
 	r.auditNote(req, audit.ActionCreate, user, clean, "", int64(len(body.Content)))
 	r.publishNoteEvent(events.TopicNote, clean, "create", note)
 	r.publishNoteEvent(events.TopicTree, clean, "create", note)
@@ -479,11 +489,11 @@ func (r *Router) updateNote(w http.ResponseWriter, req *http.Request, rel string
 		return
 	}
 
-	if err := r.writeAndIndex(rel, []byte(body.Content)); err != nil {
+	fresh, err := r.writeAndIndex(rel, []byte(body.Content))
+	if err != nil {
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, "write: "+err.Error())
 		return
 	}
-	fresh, _ := r.deps.Vault.Load(rel)
 	r.auditNote(req, audit.ActionUpdate, user, rel, "", int64(len(body.Content)))
 	r.publishNoteEvent(events.TopicNote, rel, "update", fresh)
 
@@ -541,21 +551,18 @@ func (r *Router) deleteNote(w http.ResponseWriter, req *http.Request, rel string
 
 // writeAndIndex mirrors the MCP helper of the same name in
 // internal/mcp/tools.go: persist the content first, then upsert the
-// index entry from the freshly loaded note. Keeping the two paths
-// behaviourally identical means an MCP write and an SPA write produce
-// the same ETag and the same indexed shape.
-func (r *Router) writeAndIndex(rel string, content []byte) error {
+// index entry from the freshly loaded note, which it returns. Keeping
+// the two paths behaviourally identical means an MCP write and an SPA
+// write produce the same ETag and the same indexed shape.
+func (r *Router) writeAndIndex(rel string, content []byte) (*vault.Note, error) {
 	if err := r.deps.Vault.Save(rel, content); err != nil {
-		return err
-	}
-	if r.deps.Index == nil {
-		return nil
+		return nil, err
 	}
 	note, err := r.deps.Vault.Load(rel)
-	if err != nil {
-		return err
+	if err != nil || r.deps.Index == nil {
+		return note, err
 	}
-	return r.deps.Index.Upsert(index.NoteDoc{
+	return note, r.deps.Index.Upsert(index.NoteDoc{
 		Path:    note.Path,
 		Title:   note.Title,
 		Body:    string(note.Content),
@@ -564,8 +571,8 @@ func (r *Router) writeAndIndex(rel string, content []byte) error {
 	})
 }
 
-// auditNote shapes an audit entry the same way the HTML and MCP paths
-// do, so SOC dashboards can grep across all three audiences.
+// auditNote shapes an audit entry the same way the MCP paths do, so SOC
+// dashboards can grep across both audiences.
 func (r *Router) auditNote(req *http.Request, action audit.Action, user *RequestUser, path, to string, size int64) {
 	if r.deps.Audit == nil {
 		return
@@ -658,22 +665,25 @@ func etagMatches(provided, current string) bool {
 }
 
 // excerptForConflict returns the first ~200 bytes of the current
-// content, byte-truncated, so the SPA's ConflictDialog can show a
-// peek without forcing another GET. Not for diffing — the SPA fires
-// a full GET when the user picks "manual merge".
+// content, so the SPA's ConflictDialog can show a peek without forcing
+// another GET. Not for diffing — the SPA fires a full GET when the user
+// picks "manual merge". It ends at the last newline in them, or, in a
+// text without one, before the character the 200th byte falls in: a cut
+// inside a UTF-8 character showed as � (IMP-249).
 func excerptForConflict(b []byte) string {
 	const max = 200
 	if len(b) <= max {
 		return string(b)
 	}
-	// Trim back to the previous newline to avoid splitting a UTF-8
-	// rune in the middle.
 	cut := max
 	for cut > 0 && b[cut-1] != '\n' {
 		cut--
 	}
 	if cut == 0 {
 		cut = max
+		for i := 0; i < utf8.UTFMax-1 && cut > 0 && !utf8.RuneStart(b[cut]); i++ {
+			cut--
+		}
 	}
 	return string(b[:cut]) + "…"
 }

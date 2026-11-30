@@ -25,7 +25,7 @@ func (r *Router) confirmPassword(w http.ResponseWriter, user *RequestUser, passw
 		return false
 	}
 	acct := accountLimiterKey(user.Username)
-	if r.loginLimiter != nil && !r.loginLimiter.allowed(acct) {
+	if !r.loginLimiter.allowed(acct) {
 		WriteError(w, http.StatusTooManyRequests, CodeRateLimit, "too many failed attempts; try again later")
 		return false
 	}
@@ -37,15 +37,11 @@ func (r *Router) confirmPassword(w http.ResponseWriter, user *RequestUser, passw
 		}
 	}
 	if err != nil {
-		if r.loginLimiter != nil {
-			r.loginLimiter.registerFail(acct)
-		}
+		r.loginLimiter.registerFail(acct)
 		WriteError(w, http.StatusForbidden, CodeAuthInvalidCredentials, "wrong password")
 		return false
 	}
-	if r.loginLimiter != nil {
-		r.loginLimiter.reset(acct)
-	}
+	r.loginLimiter.reset(acct)
 	return true
 }
 
@@ -65,13 +61,8 @@ func (r *Router) handleMePassword(w http.ResponseWriter, req *http.Request) {
 		WriteError(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed")
 		return
 	}
-	user := UserFromContext(req.Context())
-	if user == nil || r.deps.Auth == nil || r.deps.Auth.WebAuth == nil {
-		WriteError(w, http.StatusUnauthorized, CodeAuthTokenInvalid, "no user in context")
-		return
-	}
-	if user.isAnonymous() {
-		WriteError(w, http.StatusForbidden, CodeAuthForbidden, "anonymous session has no account to manage")
+	user, ok := r.accountUser(w, req)
+	if !ok {
 		return
 	}
 	var body mePasswordRequest

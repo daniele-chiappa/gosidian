@@ -63,21 +63,21 @@ func (r *Router) handleMeAccess(w http.ResponseWriter, req *http.Request) {
 // Shared by the self-service endpoint and the owner's per-user preview.
 func (r *Router) writeAccessView(w http.ResponseWriter, u webauth.User) {
 	p := authz.Principal{UserID: u.ID, Role: u.Role, Restricted: u.Restricted}
-	projs, err := r.deps.Vault.Projects()
+	names, err := r.deps.Vault.ProjectNames()
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
 		return
 	}
 	cfg := r.accessConfig()
-	out := make([]accessProjectView, 0, len(projs))
-	for _, proj := range projs {
-		lvl, via := p.Explain(proj.Name, cfg)
+	out := make([]accessProjectView, 0, len(names))
+	for _, name := range names {
+		lvl, via := p.Explain(name, cfg)
 		if lvl < authz.LevelRead {
 			continue
 		}
 		out = append(out, accessProjectView{
-			Name:       proj.Name,
-			Visibility: r.projectVisibility(proj.Name),
+			Name:       name,
+			Visibility: r.projectVisibility(name),
 			Level:      lvl.String(),
 			Via:        via,
 		})

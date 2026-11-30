@@ -13,12 +13,12 @@ func TestLog_NilSafe(t *testing.T) {
 	if err := l.Write(Entry{Action: ActionCreate, Path: "x.md"}); err != nil {
 		t.Errorf("nil write should be no-op: %v", err)
 	}
-	if rows, err := l.Tail(10); err != nil || rows != nil {
+	if rows, err := l.TailFiltered(TailOpts{Limit: 10}); err != nil || rows != nil {
 		t.Errorf("nil tail should return nil: %v %v", err, rows)
 	}
 }
 
-func TestLog_AppendAndTail(t *testing.T) {
+func TestLog_AppendAndTailFiltered(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "audit.jsonl")
 	l, err := Open(path)
 	if err != nil {
@@ -29,7 +29,7 @@ func TestLog_AppendAndTail(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rows, err := l.Tail(2)
+	rows, err := l.TailFiltered(TailOpts{Limit: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestLog_AppendAndTail(t *testing.T) {
 	}
 
 	// Tail with n larger than total returns everything
-	all, _ := l.Tail(100)
+	all, _ := l.TailFiltered(TailOpts{Limit: 100})
 	if len(all) != 4 {
 		t.Errorf("expected 4 entries, got %d", len(all))
 	}
@@ -53,7 +53,7 @@ func TestLog_PersistsAcrossOpens(t *testing.T) {
 	_ = l1.Write(Entry{Action: ActionDelete, Path: "x.md"})
 
 	l2, _ := Open(path)
-	rows, _ := l2.Tail(10)
+	rows, _ := l2.TailFiltered(TailOpts{Limit: 10})
 	if len(rows) != 1 || rows[0].Action != ActionDelete {
 		t.Errorf("rows = %+v", rows)
 	}

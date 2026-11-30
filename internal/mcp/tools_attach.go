@@ -327,14 +327,9 @@ func (s *Server) handleListAttachments(ctx context.Context, req mcp.CallToolRequ
 	if errRes != nil {
 		return errRes, nil
 	}
-	project, err := scopedProject(tok, req.GetString("project", ""))
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	if project != "" {
-		if res := s.rejectIfHidden(project); res != nil {
-			return res, nil
-		}
+	project, errRes := s.projectArg(tok, req)
+	if errRes != nil {
+		return errRes, nil
 	}
 
 	infos, err := s.vault.ListAttachments(project, allowedExtSet())

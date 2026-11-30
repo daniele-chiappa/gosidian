@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/gosidian/gosidian/internal/audit"
 	"github.com/gosidian/gosidian/internal/auth"
@@ -352,6 +353,64 @@ func TestNotes_ListPagination(t *testing.T) {
 	}
 }
 
+// The list's filters combine (IMP-249): before, ?tag= alone counted and
+// ?tag=type:plan&project=alpha gave the plans of every project.
+func TestNotes_ListFiltersCombine(t *testing.T) {
+	f := newNotesFixture(t)
+	plan := "---\ntags: [type:plan]\n---\n# p\n"
+	f.seedNote(t, "alpha/plans/p.md", plan)
+	f.seedNote(t, "alpha/plans/untagged.md", "# u\n")
+	f.seedNote(t, "alpha/sub/s.md", plan)
+	f.seedNote(t, "alphabet/plans/q.md", plan)
+	f.seedNote(t, "beta/plans/b.md", plan)
+	for query, want := range map[string][]string{
+		"tag=type:plan&project=alpha":                    {"alpha/plans/p.md", "alpha/sub/s.md"},
+		"tag=type:plan&prefix=alpha/sub":                 {"alpha/sub/s.md"},
+		"project=alpha&prefix=alpha/plans":               {"alpha/plans/p.md", "alpha/plans/untagged.md"},
+		"tag=type:plan&project=alpha&prefix=alpha/plans": {"alpha/plans/p.md"},
+		"project=beta&prefix=alpha":                      {},
+		"project=Alpha":                                  {},
+		"prefix=alpha/plans/":                            {"alpha/plans/p.md", "alpha/plans/untagged.md"},
+		"tag=type:plan":                                  {"alpha/plans/p.md", "alpha/sub/s.md", "alphabet/plans/q.md", "beta/plans/b.md"},
+	} {
+		w := f.doAuthRecorder(http.MethodGet, "/api/v1/notes?"+query, "", nil)
+		if w.code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", query, w.code, w.body)
+		}
+		var got struct {
+			Items []noteSummary `json:"items"`
+			Total int           `json:"total"`
+		}
+		if err := json.Unmarshal([]byte(w.body), &got); err != nil {
+			t.Fatal(err)
+		}
+		paths := []string{}
+		for _, n := range got.Items {
+			paths = append(paths, n.Path)
+		}
+		if strings.Join(paths, " ") != strings.Join(want, " ") || got.Total != len(want) {
+			t.Errorf("%s: %v (total %d), want %v", query, paths, got.Total, want)
+		}
+	}
+}
+
+// An excerpt with no newline in its first 200 bytes ends before the
+// character the 200th byte falls in, not inside it (IMP-249).
+func TestExcerptForConflict_WholeCharacters(t *testing.T) {
+	for name, c := range map[string]struct{ text, want string }{
+		"two bytes across 200":  {strings.Repeat("a", 199) + "é" + strings.Repeat("b", 50), strings.Repeat("a", 199) + "…"},
+		"four bytes across 200": {strings.Repeat("a", 198) + "🙂" + strings.Repeat("b", 50), strings.Repeat("a", 198) + "…"},
+		"one ending at 200":     {strings.Repeat("a", 198) + "é" + strings.Repeat("b", 50), strings.Repeat("a", 198) + "é…"},
+		"a newline first":       {"line one\n" + strings.Repeat("é", 150), "line one\n…"},
+		"short":                 {"héllo", "héllo"},
+	} {
+		got := excerptForConflict([]byte(c.text))
+		if got != c.want || !utf8.ValidString(got) {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}
+
 func TestPreview_RendersMarkdown(t *testing.T) {
 	f := newNotesFixture(t)
 	body := `{"markdown":"# Hello\n\nWorld"}`
@@ -563,5 +622,28 @@ func TestPreview_DiagramLinks(t *testing.T) {
 	w = f.doAuthRecorder(http.MethodPost, "/api/v1/preview", `{"markdown":"no diagrams"}`, nil)
 	if strings.Contains(w.body, "diagram_links") {
 		t.Errorf("a note without diagrams has diagram_links: %s", w.body)
+	}
+}
+
+// IMP-240: the notes of a calendar's events come back resolved with the
+// diagrams' links, and the block stays a code block of its language.
+func TestPreview_CalendarLinks(t *testing.T) {
+	f := newNotesFixture(t)
+	f.seedNote(t, "p/plans/a-plan.md", "---\ntitle: The plan\n---\n")
+	md := "# C\n\n```calendar\ncalendar: 1\nevents:\n  - {title: Review, date: 2026-11-23, note: \"[[p/plans/a-plan#Steps|the plan]]\"}\n  - {title: Away, date: 2026-11-24, note: \"[[nowhere]]\"}\n  - {title: Site, date: 2026-11-25, note: \"https://example.com\"}\n```\n"
+	req, _ := json.Marshal(map[string]string{"markdown": md})
+	w := f.doAuthRecorder(http.MethodPost, "/api/v1/preview", string(req), nil)
+	if w.code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.code, w.body)
+	}
+	var decoded previewResponse
+	if err := json.NewDecoder(strings.NewReader(w.body)).Decode(&decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.DiagramLinks) != 1 || decoded.DiagramLinks["p/plans/a-plan#Steps"] != "p/plans/a-plan.md" {
+		t.Errorf("diagram_links = %v", decoded.DiagramLinks)
+	}
+	if !strings.Contains(decoded.HTML, `<code class="language-calendar">`) {
+		t.Errorf("the block is not a code block of its language:\n%s", decoded.HTML)
 	}
 }

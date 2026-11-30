@@ -134,28 +134,15 @@ func truncatedFlag(have, cap int) bool {
 }
 
 // planInfoFromFrontmatter returns (isPlan, status) by parsing the note's
-// frontmatter. isPlan is true when the tags array contains "type:plan" or
-// when the scalar `type` equals "plan".
+// frontmatter. isPlan is the index's rule (parser.HasType, IMP-247): the
+// type field when there is one, otherwise a type:plan tag.
 func planInfoFromFrontmatter(path string, body []byte) (bool, string) {
 	raw := parser.FrontmatterRawForPath(path, body)
 	if raw == "" {
 		return false, ""
 	}
 	fm := parser.ParseFrontmatterFields(raw)
-	isPlan := false
-	if v, ok := fm["type"].(string); ok && v == "plan" {
-		isPlan = true
-	}
-	if !isPlan {
-		if tags, ok := fm["tags"].([]string); ok {
-			for _, tag := range tags {
-				if tag == "type:plan" {
-					isPlan = true
-					break
-				}
-			}
-		}
-	}
+	isPlan := parser.HasType(raw, "plan")
 	status := ""
 	if v, ok := fm["status"].(string); ok {
 		status = v

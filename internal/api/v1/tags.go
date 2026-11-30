@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gosidian/gosidian/internal/authz"
+	"github.com/gosidian/gosidian/internal/index"
 )
 
 type tagView struct {
@@ -26,7 +27,7 @@ func (r *Router) handleTags(w http.ResponseWriter, req *http.Request) {
 	}
 	project := strings.TrimSpace(req.URL.Query().Get("project"))
 	p := principalFromContext(req)
-	var rows []indexTagCount
+	var out []tagView
 	var err error
 	switch {
 	case project != "":
@@ -35,21 +36,14 @@ func (r *Router) handleTags(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		raw, e := r.deps.Index.TagsByProject(project)
-		err = e
-		for _, t := range raw {
-			rows = append(rows, indexTagCount{Tag: t.Tag, Count: t.Count})
-		}
+		out, err = tagViews(raw), e
 	default:
-		// Owner/member: full vault tag set. Guest: public projects only.
-		rows, err = r.visibleTags(p)
+		// The owner: the vault's tags; anyone else: the projects they read.
+		out, err = r.visibleTags(p)
 	}
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
 		return
-	}
-	out := make([]tagView, 0, len(rows))
-	for _, t := range rows {
-		out = append(out, tagView{Tag: t.Tag, Count: t.Count})
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"items": out, "total": len(out)})
 }
@@ -79,13 +73,13 @@ func (r *Router) handleTagByName(w http.ResponseWriter, req *http.Request) {
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
 		return
 	}
-	p := principalFromContext(req)
+	visible := r.visibleFn(principalFromContext(req))
 	out := make([]noteSummary, 0, len(rows))
 	for _, n := range rows {
 		if project != "" && !strings.HasPrefix(n.Path, project+"/") && n.Path != project {
 			continue
 		}
-		if !r.canSee(p, n.Path) {
+		if !visible(n.Path) {
 			continue
 		}
 		out = append(out, noteSummary{Path: n.Path, Title: n.Title})
@@ -93,38 +87,36 @@ func (r *Router) handleTagByName(w http.ResponseWriter, req *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]any{"items": out, "total": len(out)})
 }
 
-// indexTagCount mirrors index.TagCount field-for-field so the handler
-// can iterate without re-importing the type into the response shape.
-type indexTagCount struct {
-	Tag   string
-	Count int
+// tagViews is the wire shape of the index's tag counts, never nil.
+func tagViews(raw []index.TagCount) []tagView {
+	out := make([]tagView, 0, len(raw))
+	for _, t := range raw {
+		out = append(out, tagView{Tag: t.Tag, Count: t.Count})
+	}
+	return out
 }
 
 // visibleTags returns the tag counts the principal may see. The owner gets
 // the full vault tag set; everyone else gets tags aggregated over the
 // projects they may read, so private tags never leak through the tag list.
-func (r *Router) visibleTags(p authz.Principal) ([]indexTagCount, error) {
+func (r *Router) visibleTags(p authz.Principal) ([]tagView, error) {
 	if r.seesAllProjects(p) {
 		raw, err := r.deps.Index.Tags()
 		if err != nil {
 			return nil, err
 		}
-		out := make([]indexTagCount, 0, len(raw))
-		for _, t := range raw {
-			out = append(out, indexTagCount{Tag: t.Tag, Count: t.Count})
-		}
-		return out, nil
+		return tagViews(raw), nil
 	}
 	merged := map[string]int{}
-	projs, err := r.deps.Vault.Projects()
+	names, err := r.deps.Vault.ProjectNames()
 	if err != nil {
 		return nil, err
 	}
-	for _, proj := range projs {
-		if !r.canAccessProject(p, proj.Name) {
+	for _, name := range names {
+		if !r.canAccessProject(p, name) {
 			continue
 		}
-		raw, err := r.deps.Index.TagsByProject(proj.Name)
+		raw, err := r.deps.Index.TagsByProject(name)
 		if err != nil {
 			return nil, err
 		}
@@ -132,9 +124,9 @@ func (r *Router) visibleTags(p authz.Principal) ([]indexTagCount, error) {
 			merged[t.Tag] += t.Count
 		}
 	}
-	out := make([]indexTagCount, 0, len(merged))
+	out := make([]tagView, 0, len(merged))
 	for tag, c := range merged {
-		out = append(out, indexTagCount{Tag: tag, Count: c})
+		out = append(out, tagView{Tag: tag, Count: c})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Tag < out[j].Tag })
 	return out, nil

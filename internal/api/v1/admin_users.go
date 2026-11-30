@@ -89,7 +89,7 @@ func (r *Router) handleAdminUsers(w http.ResponseWriter, req *http.Request) {
 	switch req.Method {
 	case http.MethodGet:
 		users := r.deps.Auth.WebAuth.ListUsers()
-		projs, err := r.deps.Vault.Projects()
+		names, err := r.deps.Vault.ProjectNames()
 		if err != nil {
 			WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
 			return
@@ -101,8 +101,8 @@ func (r *Router) handleAdminUsers(w http.ResponseWriter, req *http.Request) {
 			if u.Role != webauth.RoleOwner {
 				readable, writable := 0, 0
 				princ := authz.Principal{UserID: u.ID, Role: u.Role, Restricted: u.Restricted}
-				for _, p := range projs {
-					switch lvl := r.levelOf(princ, p.Name); {
+				for _, name := range names {
+					switch lvl := r.levelOf(princ, name); {
 					case lvl >= authz.LevelWrite:
 						writable++
 						readable++
@@ -413,14 +413,7 @@ func (r *Router) updateUserRole(w http.ResponseWriter, req *http.Request, id str
 	}
 	if body.Role != nil {
 		if err := r.deps.Auth.WebAuth.SetRole(id, role); err != nil {
-			switch {
-			case strings.Contains(err.Error(), "not found"):
-				WriteError(w, http.StatusNotFound, CodeNotFound, err.Error())
-			case strings.Contains(err.Error(), "owner"):
-				WriteError(w, http.StatusForbidden, CodeAuthForbidden, err.Error())
-			default:
-				WriteError(w, http.StatusBadRequest, CodeValidationFormat, err.Error())
-			}
+			r.writeUserUpdateError(w, err)
 			return
 		}
 		if role == webauth.RoleGuest && r.deps.Auth.MCPTokens != nil {

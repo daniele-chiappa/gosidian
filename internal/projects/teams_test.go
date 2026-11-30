@@ -2,9 +2,17 @@ package projects
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+// teamLevels is teamLevelsForLocked under the store's lock.
+func teamLevels(s *Store, userID, project string) []TeamGrant {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.teamLevelsForLocked(userID, project)
+}
 
 func TestTeams_CRUDAndGrants(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "projects.json")
@@ -53,10 +61,10 @@ func TestTeams_CRUDAndGrants(t *testing.T) {
 	if tg := s.TeamGrantsOn("alpha"); len(tg) != 2 || tg[0].TeamName != "devs" || tg[1].Level != LevelRead {
 		t.Errorf("TeamGrantsOn = %+v", tg)
 	}
-	if lv := s.TeamLevelsFor("u1", "alpha"); len(lv) != 1 || lv[0].Level != LevelWrite || lv[0].TeamName != "devs" {
-		t.Errorf("TeamLevelsFor(u1) = %+v", lv)
+	if lv := teamLevels(s, "u1", "alpha"); len(lv) != 1 || lv[0].Level != LevelWrite || lv[0].TeamName != "devs" {
+		t.Errorf("teamLevels(u1) = %+v", lv)
 	}
-	if lv := s.TeamLevelsFor("u9", "alpha"); len(lv) != 0 {
+	if lv := teamLevels(s, "u9", "alpha"); len(lv) != 0 {
 		t.Errorf("stranger must inherit nothing: %+v", lv)
 	}
 
@@ -84,7 +92,7 @@ func TestTeams_CRUDAndGrants(t *testing.T) {
 	if err := s.RemoveTeamUser(devs.ID, "u1"); err != nil {
 		t.Fatal(err)
 	}
-	if lv := s.TeamLevelsFor("u1", "alpha"); len(lv) != 0 {
+	if lv := teamLevels(s, "u1", "alpha"); len(lv) != 0 {
 		t.Error("removed user must inherit nothing")
 	}
 	if err := s.RemoveTeamGrant(devs.ID, "alpha"); err != nil {
@@ -147,5 +155,32 @@ func TestAccessConfig_TeamGrants(t *testing.T) {
 	}
 	if cfg.Grants("u9", "p") != nil {
 		t.Error("stranger must have no sources")
+	}
+}
+
+// The direct grant comes first, then the teams by name whatever its case,
+// and a team without a grant on the project gives no source.
+func TestAccessConfig_GrantsOrder(t *testing.T) {
+	s, _ := Open(filepath.Join(t.TempDir(), "projects.json"))
+	for _, tg := range []struct{ name, level string }{{"devs", LevelWrite}, {"Beta", LevelRead}, {"alpha", LevelAdmin}, {"other", ""}} {
+		team, err := s.CreateTeam(tg.name, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = s.AddTeamUser(team.ID, "u1")
+		if tg.level != "" {
+			_ = s.SetTeamGrant(team.ID, "p", tg.level)
+		}
+	}
+	_ = s.SetMember("p", "u1", LevelRead)
+	var via []string
+	for _, g := range s.AccessConfig().Grants("u1", "p") {
+		via = append(via, g.Via)
+	}
+	if want := []string{"grant:read", "team:alpha:admin", "team:Beta:read", "team:devs:write"}; !slices.Equal(via, want) {
+		t.Errorf("sources = %v, want %v", via, want)
+	}
+	if src := s.AccessConfig().Grants("u1", "q"); src != nil {
+		t.Errorf("no grant on q: %+v", src)
 	}
 }

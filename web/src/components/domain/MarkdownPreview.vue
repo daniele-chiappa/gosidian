@@ -40,7 +40,10 @@
  * ```mermaid block stays its code, with «Convert to a diagram» for who may
  * change its note: the block becomes a ```diagram one, opened in the editor.
  * A pipeline note's ```pipeline block is drawn (IMP-169, F4), with «Edit»
- * opening the pipeline window.
+ * opening the pipeline window. A ```calendar block is drawn by
+ * CalendarBlock (plancia-calendar, IMP-240), its times from the server;
+ * the note of an event opens as a diagram's link does (`diagramLinks`
+ * holds the calendars' too), and «Edit» opens the calendar window.
  */
 import { computed, defineAsyncComponent, ref } from 'vue'
 import { isAxiosError } from 'axios'
@@ -55,7 +58,9 @@ import {
   hasPipeline,
   hasGraph,
   hasChat,
+  hasCalendar,
   splitViews,
+  type CalendarSegment,
   type DiagramSegment,
   type MermaidSegment,
   type PipelineSegment,
@@ -68,6 +73,8 @@ import DiagramBlock from './DiagramBlock.vue'
 import PipelineBlock from './PipelineBlock.vue'
 import GraphBlock from './GraphBlock.vue'
 import ChatBlock from './ChatBlock.vue'
+import CalendarBlock from './CalendarBlock.vue'
+import { findFencedBlocks, linkTarget } from './calendarBlocks'
 import { usePreviewLinks } from './usePreviewLinks'
 
 // A board is in few notes: its code loads with the first one (IMP-216).
@@ -103,6 +110,7 @@ const segments = computed(() =>
   hasPipeline(sanitized.value) ||
   hasGraph(sanitized.value) ||
   hasChat(sanitized.value) ||
+  hasCalendar(sanitized.value) ||
   (props.diagramsEditable && hasMermaid(sanitized.value))
     ? splitViews(sanitized.value)
     : null,
@@ -119,7 +127,7 @@ function viewAs(index: number, as: 'table' | 'board' | 'count'): ViewData | unde
 let access: ReturnType<typeof useAccessStore> | null = null
 
 /** Whether a diagram may be edited: its own note, or an embed's that resolved. */
-function canEditDiagram(s: DiagramSegment | MermaidSegment | PipelineSegment): boolean {
+function canEditDiagram(s: DiagramSegment | MermaidSegment | PipelineSegment | CalendarSegment): boolean {
   if (!props.diagramsEditable) return false
   const path = s.origin === undefined ? props.notePath : s.origin
   access ??= useAccessStore()
@@ -147,6 +155,38 @@ async function editDiagram(s: DiagramSegment) {
     title: i18n.global.t('diagram.window_title', { name: base(path) }),
     props: { path, index: hit.i },
   })
+}
+
+/**
+ * Opens a calendar in the calendar window: its block found in the text of
+ * the note it is written in, as a diagram's is.
+ */
+async function editCalendar(s: CalendarSegment) {
+  const path = s.origin === undefined ? props.notePath : s.origin
+  if (!path) return
+  const note = await getNote(path)
+  const same = (a: string) => a === s.source || a.trimEnd() === s.source.trimEnd()
+  const blocks = findFencedBlocks(note.content, 'calendar')
+    .map((b, i) => ({ b, i }))
+    .filter((x) => same(x.b.source))
+  const hit = blocks[s.occurrence] ?? blocks[0]
+  if (!hit) return
+  openWindow({
+    type: 'calendar',
+    key: planciaKey('calendar', `${path}#${hit.i}`),
+    title: i18n.global.t('calendar.window_title', { name: base(path) }),
+    props: { path, index: hit.i },
+  })
+}
+
+/** Opens the note of a calendar's event: a [[note]] as a diagram's link, an address in a tab. */
+function openCalendarLink(link: string) {
+  if (/^https?:\/\//i.test(link)) {
+    window.open(link, '_blank', 'noopener,noreferrer')
+    return
+  }
+  const target = linkTarget(link)
+  if (target) openDiagramLink({ target, kind: 'note' })
 }
 
 /** Opens a pipeline in the pipeline window: the note it is written in, its one block. */
@@ -240,6 +280,15 @@ function openDiagramLink(l: { target: string; kind: 'note' | 'url' }) {
       />
       <GraphBlock v-else-if="s.kind === 'graph'" :source="s.source" :note-path="notePath" />
       <ChatBlock v-else-if="s.kind === 'chat'" :source="s.source" :note-path="notePath" />
+      <CalendarBlock
+        v-else-if="s.kind === 'calendar'"
+        :source="s.source"
+        :editable="canEditDiagram(s)"
+        :note-path="(s.origin === undefined ? notePath : s.origin) ?? undefined"
+        @link="openCalendarLink"
+        @edit="editCalendar(s)"
+        @row="(p: string) => openNote(p, null)"
+      />
       <div v-else-if="s.kind === 'mermaid'" class="gosidian-mermaid" data-mermaid>
         <div class="contents" v-html="s.html" />
         <div v-if="canEditDiagram(s)" class="gosidian-mermaid__tools not-prose">

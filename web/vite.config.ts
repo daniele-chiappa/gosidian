@@ -58,6 +58,11 @@ const planciaSrc = process.env.PLANCIA_SRC ? resolve(process.env.PLANCIA_SRC) : 
 const diagramsSrc = process.env.PLANCIA_DIAGRAMS_SRC
   ? resolve(process.env.PLANCIA_DIAGRAMS_SRC)
   : ''
+// And for plancia-calendar (IMP-240): PLANCIA_CALENDAR_SRC at the src/
+// folder of the calendar/ package of a plancia checkout.
+const calendarSrc = process.env.PLANCIA_CALENDAR_SRC
+  ? resolve(process.env.PLANCIA_CALENDAR_SRC)
+  : ''
 
 // gosidian SPA Vite config.
 //
@@ -112,6 +117,12 @@ export default defineConfig({
             { find: /^plancia-diagrams\/style\.css$/, replacement: `${diagramsSrc}/style.css` },
           ]
         : []),
+      ...(calendarSrc
+        ? [
+            { find: /^plancia-calendar$/, replacement: `${calendarSrc}/index.ts` },
+            { find: /^plancia-calendar\/style\.css$/, replacement: `${calendarSrc}/style.css` },
+          ]
+        : []),
     ],
     // One Vue, Pinia and router: plancia's sources must not pick up the
     // copies in its own node_modules.
@@ -121,12 +132,12 @@ export default defineConfig({
     port: 5173,
     // The dev server serves only files under the workspace; plancia's
     // sources are outside it.
-    ...(planciaSrc || diagramsSrc
+    ...(planciaSrc || diagramsSrc || calendarSrc
       ? {
           fs: {
             allow: [
               searchForWorkspaceRoot(process.cwd()),
-              ...[planciaSrc, diagramsSrc].filter(Boolean),
+              ...[planciaSrc, diagramsSrc, calendarSrc].filter(Boolean),
             ],
           },
         }

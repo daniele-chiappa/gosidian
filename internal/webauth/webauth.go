@@ -1,7 +1,7 @@
 // Package webauth provides multi-user login for the gosidian web UI.
 //
 // Model (v1.4 onwards):
-//   - 1..N accounts stored as a JSON list in <vault>/.gosidian/auth.json with
+//   - 1..N accounts stored as a JSON list in auth.json, in the state dir, with
 //     bcrypt password hashes, optional TOTP secrets, and a role (owner |
 //     member). The first user ever provisioned becomes owner and is the
 //     only account allowed to manage users and invite new members.
@@ -11,8 +11,10 @@
 //   - Browser sessions are bearer tokens issued at login by internal/auth
 //     (SpaTokenStore); this package checks the credentials and holds the
 //     accounts those tokens point to.
-//   - If the auth file does not exist, authentication is disabled and the web
-//     UI is open (bootstrap / local-only mode).
+//   - With no account at all, the server creates the owner at the first
+//     start, with a one-time password (ProvisionInitialOwner, IMP-044): the
+//     web UI is never open without a sign-in, except for the read-only
+//     guest of open mode (BUG-018).
 //
 // Legacy single-user auth.json files (pre-v1.4) are migrated in-place on
 // Open(): the lone account becomes the owner, the invites list starts empty.
@@ -29,20 +31,42 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gosidian/gosidian/internal/statefile"
+	"github.com/pquerna/otp"
+	"github.com/pquerna/otp/hotp"
 	"github.com/pquerna/otp/totp"
 	"golang.org/x/crypto/bcrypt"
 )
 
-// hashCost is the bcrypt cost of new password and recovery-code hashes.
-// Verification reads the cost from the hash itself, so any cost verifies.
+// hashCost is the bcrypt cost of new password hashes. Verification reads the
+// cost from the hash itself, so any cost verifies.
 var hashCost = bcrypt.DefaultCost
+
+// compareHash is bcrypt's comparison of a password, or of a recovery code
+// minted before IMP-250, with its hash; a test counts its calls.
+var compareHash = bcrypt.CompareHashAndPassword
+
+// noAccountHash is what a login compares the password with when it has no
+// hash to compare it with: no account by that name, or an LDAP account with
+// LDAP off. It costs what an account's hash costs, so the answer takes as
+// long as a wrong password's and does not tell which names exist.
+var noAccountHash = sync.OnceValue(func() []byte {
+	h, _ := bcrypt.GenerateFromPassword([]byte("no account has this password"), hashCost)
+	return h
+})
+
+// noAccount spends a wrong password's time on password and answers like one.
+func noAccount(password string) error {
+	_ = compareHash(noAccountHash(), []byte(password))
+	return ErrInvalidCredentials
+}
 
 // SetHashCostForTests makes new hashes use bcrypt's minimum cost; call it
 // from TestMain. At the default cost the fixtures' accounts made the
@@ -178,8 +202,12 @@ type Store struct {
 
 	mu       sync.RWMutex
 	file     AccountsFile
-	mtime    time.Time // mtime observed at last (re)load; zero when file absent
-	totpMode string    // global TOTP policy: off|optional|required (set at startup)
+	stamp    statefile.Stamp // the file loaded or written; zero when absent
+	totpMode string          // global TOTP policy: off|optional|required (set at startup)
+	// totpLast is the last time step whose code each account used
+	// (UseTOTPCode). In memory: a code lives 90 seconds.
+	totpLast map[string]int64
+	now      func() time.Time // the TOTP checks' clock; nil is time.Now
 
 	// onUserDisabled, if set, is called after a user is disabled so callers
 	// can cascade side-effects (e.g. revoke MCP tokens owned by that user).
@@ -215,7 +243,7 @@ func (s *Store) SetOnUserDisabled(fn func(userID string)) {
 // v2 in memory and persisted back on the next mutation.
 func Open(path string) (*Store, error) {
 	s := &Store{path: path}
-	data, err := os.ReadFile(path)
+	data, stamp, err := statefile.Read(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return s, nil
@@ -230,25 +258,22 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	s.file = file
-	if st, err := os.Stat(path); err == nil {
-		s.mtime = st.ModTime()
-	}
+	s.stamp = stamp
 	return s, nil
 }
 
-// reloadIfStale re-reads the accounts file when its mtime (or existence)
-// diverges from the last-loaded snapshot. Cheap: 1 os.Stat on the hot path,
-// no I/O beyond that when the file is unchanged. Called from Enabled() (and
-// hence indirectly from every webauth-protected route) so that an external
-// `gosidian user setup` is visible to the server without a restart.
+// reloadIfStale re-reads the accounts file when it is no longer the one
+// loaded: another file, another time, or none (statefile.Check). Cheap: 1
+// os.Stat, no I/O beyond that when the file is unchanged. Called from
+// Enabled(), at the sign-in and at startup, so that an external `gosidian
+// user setup` is visible to the server without a restart; every mutator
+// reads the file first too (reloadLocked).
 func (s *Store) reloadIfStale() {
-	if st, err := os.Stat(s.path); err == nil {
-		s.mu.RLock()
-		current := s.mtime
-		s.mu.RUnlock()
-		if st.ModTime().Equal(current) {
-			return
-		}
+	s.mu.RLock()
+	stamp := s.stamp
+	s.mu.RUnlock()
+	if changed, gone := statefile.Check(s.path, stamp); !changed && !gone {
+		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -261,32 +286,35 @@ func (s *Store) reloadIfStale() {
 // was up (a password or a two-factor reset) was undone by the next change
 // the server saved (BUG-111, S1-4).
 func (s *Store) reloadLocked() {
-	st, err := os.Stat(s.path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) && (!s.mtime.IsZero() || len(s.file.Users) > 0) {
+	changed, gone := statefile.Check(s.path, s.stamp)
+	if gone {
+		if !s.stamp.IsZero() || len(s.file.Users) > 0 {
 			s.file = AccountsFile{}
-			s.mtime = time.Time{}
+			s.stamp = statefile.Stamp{}
 		}
 		return
 	}
-	if st.ModTime().Equal(s.mtime) {
+	if !changed {
 		return
 	}
-	data, err := os.ReadFile(s.path)
+	data, stamp, err := statefile.Read(s.path)
 	if err != nil {
 		return
 	}
 	if len(data) == 0 {
 		s.file = AccountsFile{}
-		s.mtime = st.ModTime()
+		s.stamp = stamp
 		return
 	}
 	file, perr := parseAccountsFile(data)
 	if perr != nil {
+		// Not read again until it changes: the accounts read before stay.
+		s.stamp = stamp
+		log.Printf("webauth: %s: %v; the accounts read before it stay, and the next change saved writes them over it", s.path, perr)
 		return
 	}
 	s.file = file
-	s.mtime = st.ModTime()
+	s.stamp = stamp
 }
 
 // parseAccountsFile handles both v2 (current) and legacy v1 shapes.
@@ -360,9 +388,8 @@ func (s *Store) Enabled() bool {
 	return len(s.file.Users) > 0
 }
 
-// Username returns the owner's username if any, otherwise an empty string.
-// Exposed for backward compatibility with handlers that used the old
-// single-user api; new code should resolve the account behind the request.
+// Username returns the owner's username if any, otherwise an empty string:
+// for the startup log and `gosidian user status`.
 func (s *Store) Username() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -372,8 +399,8 @@ func (s *Store) Username() string {
 	return ""
 }
 
-// TOTPEnabled reports whether the owner's account has a TOTP secret. Used by
-// the login template to decide whether to render the TOTP field.
+// TOTPEnabled reports whether the owner's account has a TOTP secret: for the
+// startup log and `gosidian user status`.
 func (s *Store) TOTPEnabled() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -534,8 +561,8 @@ var (
 )
 
 // Verify checks a local account's credentials. When TOTP is enabled on the
-// account, totpCode must be a valid TOTP for the current window or an unused
-// recovery code (consumed). Returns the matched user on success, an error
+// account, totpCode must be a valid TOTP for the current window, not used
+// before (UseTOTPCode), or an unused recovery code (consumed). Returns the matched user on success, an error
 // otherwise. Authenticate is the entry point that also covers LDAP.
 func (s *Store) Verify(username, password, totpCode string) (*User, error) {
 	u, err := s.verifyPassword(username, password)
@@ -549,29 +576,39 @@ func (s *Store) Verify(username, password, totpCode string) (*User, error) {
 }
 
 // verifyPassword is the first-factor stage for local accounts: finds the
-// enabled account and checks the bcrypt hash under the read lock. Returns a
-// copy of the user.
+// account, checks the bcrypt hash, then that the account is enabled.
+// Returns a copy of the user. The hash is checked on a copy taken under the
+// read lock, after it: held across bcrypt, the lock made a writer wait, and
+// every request reading an account behind it (sync.RWMutex blocks new
+// readers once a writer waits). Every answer costs one bcrypt comparison: a
+// name with no account, or a disabled one, answered at once, and the time
+// told the names apart; a disabled account is said only after the right
+// password.
 func (s *Store) verifyPassword(username, password string) (*User, error) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	if len(s.file.Users) == 0 {
+		s.mu.RUnlock()
 		return nil, errors.New("auth disabled")
 	}
+	var found *User
 	for i := range s.file.Users {
-		u := &s.file.Users[i]
-		if u.Username != username {
-			continue
+		if s.file.Users[i].Username == username {
+			cp := s.file.Users[i]
+			found = &cp
+			break
 		}
-		if !u.Enabled() {
-			return nil, ErrAccountDisabled
-		}
-		if err := bcrypt.CompareHashAndPassword([]byte(u.Hash), []byte(password)); err != nil {
-			return nil, ErrInvalidCredentials
-		}
-		cp := *u
-		return &cp, nil
 	}
-	return nil, ErrInvalidCredentials
+	s.mu.RUnlock()
+	if found == nil || found.Hash == "" {
+		return nil, noAccount(password)
+	}
+	if err := compareHash([]byte(found.Hash), []byte(password)); err != nil {
+		return nil, ErrInvalidCredentials
+	}
+	if !found.Enabled() {
+		return nil, ErrAccountDisabled
+	}
+	return found, nil
 }
 
 // secondFactor is the stage shared by local and LDAP logins. It is a no-op
@@ -587,7 +624,7 @@ func (s *Store) secondFactor(u *User, code string) (usedRecovery bool, err error
 	if !totpActive(mode, u) || u.TOTPSec == "" {
 		return false, nil
 	}
-	if totp.Validate(code, u.TOTPSec) {
+	if s.UseTOTPCode(u.ID, u.TOTPSec, code) {
 		return false, nil
 	}
 	norm := normalizeRecoveryCode(code)
@@ -667,13 +704,15 @@ func (s *Store) Authenticate(username, password, totpCode string, ldap LDAPAuthe
 	switch {
 	case found && existing.AuthSource == "ldap":
 		if ldap == nil {
+			return AuthResult{}, noAccount(password)
+		}
+		// The directory first, as for a name it does not know: a disabled
+		// account is said only after the right password.
+		if err := ldap.Authenticate(username, password); err != nil {
 			return AuthResult{}, ErrInvalidCredentials
 		}
 		if !existing.Enabled() {
 			return AuthResult{}, ErrAccountDisabled
-		}
-		if err := ldap.Authenticate(username, password); err != nil {
-			return AuthResult{}, ErrInvalidCredentials
 		}
 		u = existing
 
@@ -686,7 +725,7 @@ func (s *Store) Authenticate(username, password, totpCode string, ldap LDAPAuthe
 
 	default:
 		if ldap == nil {
-			return AuthResult{}, ErrInvalidCredentials
+			return AuthResult{}, noAccount(password)
 		}
 		if err := ldap.Authenticate(username, password); err != nil {
 			return AuthResult{}, ErrInvalidCredentials
@@ -740,8 +779,9 @@ func (s *Store) UserByID(id string) (*User, bool) {
 	return nil, false
 }
 
-// AddUser creates a new member user. Fails if username is already taken.
-// Password must be >= 8 chars. Used by signup via invite.
+// AddUser creates a user with role. Fails if username is already taken.
+// Password must be >= 8 chars. Used by `gosidian user add`; a signup
+// through an invite goes through RedeemInvite.
 func (s *Store) AddUser(username, password string, role Role) (*User, error) {
 	u, err := newLocalUser(username, password, role)
 	if err != nil {
@@ -858,6 +898,20 @@ func (s *Store) usernameTakenLocked(name string) bool {
 // SetRestricted toggles whether the account ignores project visibility and
 // sees only its grants. The owner is never restricted.
 func (s *Store) SetRestricted(id string, restricted bool) error {
+	return s.updateUser(id, func(u *User) (bool, error) {
+		if u.Role == RoleOwner {
+			return false, errors.New("the owner cannot be restricted")
+		}
+		changed := u.Restricted != restricted
+		u.Restricted = restricted
+		return changed, nil
+	})
+}
+
+// updateUser applies fn to the account id, read again from the file first
+// (BUG-111), and saves when fn says it changed it; "user %q not found"
+// when there is none.
+func (s *Store) updateUser(id string, fn func(u *User) (changed bool, err error)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadLocked()
@@ -865,13 +919,10 @@ func (s *Store) SetRestricted(id string, restricted bool) error {
 		if s.file.Users[i].ID != id {
 			continue
 		}
-		if s.file.Users[i].Role == RoleOwner {
-			return errors.New("the owner cannot be restricted")
+		changed, err := fn(&s.file.Users[i])
+		if err != nil || !changed {
+			return err
 		}
-		if s.file.Users[i].Restricted == restricted {
-			return nil
-		}
-		s.file.Users[i].Restricted = restricted
 		return s.saveLocked()
 	}
 	return fmt.Errorf("user %q not found", id)
@@ -880,23 +931,14 @@ func (s *Store) SetRestricted(id string, restricted bool) error {
 // SetCanCreateProjects grants or withdraws the capability of creating
 // projects. The owner always may.
 func (s *Store) SetCanCreateProjects(id string, can bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
-	for i := range s.file.Users {
-		if s.file.Users[i].ID != id {
-			continue
+	return s.updateUser(id, func(u *User) (bool, error) {
+		if u.Role == RoleOwner {
+			return false, errors.New("the owner always creates projects")
 		}
-		if s.file.Users[i].Role == RoleOwner {
-			return errors.New("the owner always creates projects")
-		}
-		if s.file.Users[i].NoCreateProjects == !can {
-			return nil
-		}
-		s.file.Users[i].NoCreateProjects = !can
-		return s.saveLocked()
-	}
-	return fmt.Errorf("user %q not found", id)
+		changed := u.NoCreateProjects != !can
+		u.NoCreateProjects = !can
+		return changed, nil
+	})
 }
 
 // DisableUser marks the user as disabled and invokes the cascade hook. An
@@ -947,23 +989,14 @@ func (s *Store) SetRole(id string, role Role) error {
 	if role != RoleMember && role != RoleGuest {
 		return fmt.Errorf("role must be member or guest, got %q", role)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
-	for i := range s.file.Users {
-		if s.file.Users[i].ID != id {
-			continue
+	return s.updateUser(id, func(u *User) (bool, error) {
+		if u.Role == RoleOwner {
+			return false, errors.New("cannot change the owner's role")
 		}
-		if s.file.Users[i].Role == RoleOwner {
-			return errors.New("cannot change the owner's role")
-		}
-		if s.file.Users[i].Role == role {
-			return nil
-		}
-		s.file.Users[i].Role = role
-		return s.saveLocked()
-	}
-	return fmt.Errorf("user %q not found", id)
+		changed := u.Role != role
+		u.Role = role
+		return changed, nil
+	})
 }
 
 // totpActive reports whether TOTP is enforced for u under the global mode. A
@@ -1036,9 +1069,52 @@ func (s *Store) GenerateTOTPSecret(username, issuer string) (secret, uri string,
 }
 
 // ValidateTOTPCode reports whether code is valid for secret right now. Used by
-// the enrolment confirm step before the secret is persisted.
+// the enrolment confirm step before the secret is persisted; once it is,
+// UseTOTPCode marks the code used.
 func ValidateTOTPCode(secret, code string) bool {
 	return totp.Validate(code, secret)
+}
+
+// totpPeriod is the life of a TOTP code, in seconds.
+const totpPeriod = 30
+
+// UseTOTPCode reports whether code is a TOTP code of secret now, from the
+// time step before to the one after (the skew of totp.Validate, about 90
+// seconds in all), of a step later than the last one the account used: it
+// becomes the last one. A code is so good once (RFC 6238 §5.2): one seen
+// over a shoulder, or in a log, opened a session for the rest of its 90
+// seconds. The login and the recovery codes' renewal share an account's
+// steps, and the code that confirmed the secret at the enrolment is used.
+func (s *Store) UseTOTPCode(userID, secret, code string) bool {
+	now := time.Now
+	if s.now != nil {
+		now = s.now
+	}
+	step := now().Unix() / totpPeriod
+	opts := hotp.ValidateOpts{Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	last, used := s.totpLast[userID]
+	if used && last > step+1 {
+		// A step past the window: used while the clock ran ahead, it would
+		// refuse every code until the clock got there again.
+		used = false
+	}
+	// From the latest step: a code two steps share (one in a million) is
+	// the later one, or it would be taken again as that one.
+	for c := step + 1; c >= step-1; c-- {
+		if used && c <= last {
+			continue
+		}
+		if ok, _ := hotp.ValidateCustom(code, uint64(c), secret, opts); ok {
+			if s.totpLast == nil {
+				s.totpLast = map[string]int64{}
+			}
+			s.totpLast[userID] = c
+			return true
+		}
+	}
+	return false
 }
 
 // SetTOTPPolicy sets a user's per-user TOTP override: "" (inherit), "enabled"
@@ -1049,16 +1125,10 @@ func (s *Store) SetTOTPPolicy(userID, policy string) error {
 	default:
 		return fmt.Errorf("unknown totp policy %q", policy)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
-	for i := range s.file.Users {
-		if s.file.Users[i].ID == userID {
-			s.file.Users[i].TOTPPolicy = policy
-			return s.saveLocked()
-		}
-	}
-	return fmt.Errorf("user %q not found", userID)
+	return s.updateUser(userID, func(u *User) (bool, error) {
+		u.TOTPPolicy = policy
+		return true, nil
+	})
 }
 
 // TOTPRequired reports whether u must keep a TOTP secret enrolled (cannot
@@ -1104,11 +1174,12 @@ func (s *Store) CreateInvite(creatorID string, ttl time.Duration) (Invite, error
 	if _, err := rand.Read(buf); err != nil {
 		return Invite{}, err
 	}
+	now := time.Now().UTC()
 	inv := Invite{
 		Token:     "inv_" + base64.RawURLEncoding.EncodeToString(buf),
 		CreatedBy: creatorID,
-		CreatedAt: time.Now().UTC(),
-		ExpiresAt: time.Now().UTC().Add(ttl),
+		CreatedAt: now,
+		ExpiresAt: now.Add(ttl),
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1190,27 +1261,6 @@ func (s *Store) RedeemInvite(token, username, password string) (*User, error) {
 	return &cp, nil
 }
 
-// ClaimInvite atomically marks the invite as consumed by consumerID. Returns
-// an error if the invite is unknown or no longer pending.
-func (s *Store) ClaimInvite(token, consumerID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
-	for i := range s.file.Invites {
-		if s.file.Invites[i].Token != token {
-			continue
-		}
-		if !s.file.Invites[i].Pending() {
-			return errors.New("invite already consumed or expired")
-		}
-		now := time.Now().UTC()
-		s.file.Invites[i].ConsumedBy = consumerID
-		s.file.Invites[i].ConsumedAt = &now
-		return s.saveLocked()
-	}
-	return errors.New("invite not found")
-}
-
 // RevokeInvite deletes an invite (owner action). Consumed invites are still
 // deletable as a housekeeping operation.
 func (s *Store) RevokeInvite(token string) error {
@@ -1238,25 +1288,17 @@ func (s *Store) ListInvites() []Invite {
 
 // saveLocked writes the accounts JSON to disk. Caller must hold s.mu.Lock().
 func (s *Store) saveLocked() error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
-		return err
-	}
 	s.file.Version = accountsVersion
 	data, err := json.MarshalIndent(s.file, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	// The stamp of our own write, so reloadIfStale doesn't re-read it.
+	stamp, err := statefile.Write(s.path, data, 0o600)
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		return err
-	}
-	// Record the fresh mtime so reloadIfStale doesn't re-read our own write.
-	if st, err := os.Stat(s.path); err == nil {
-		s.mtime = st.ModTime()
-	}
+	s.stamp = stamp
 	return nil
 }
 

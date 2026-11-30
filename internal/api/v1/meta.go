@@ -91,8 +91,8 @@ func (r *Router) handleVersion(w http.ResponseWriter, req *http.Request) {
 
 // handleI18nCatalog serves the raw JSON catalog for the requested
 // language. The SPA loads it directly into vue-i18n. Parameter `lang`
-// defaults to "en" when missing or unknown — the SPA's fallback chain
-// then takes over.
+// defaults to "en" when missing; a language without catalogs is a 404,
+// and the SPA's fallback chain takes over.
 //
 // Scope handling: the on-disk catalogs are split by scope
 // (`ui.<lang>.json`, `errors.<lang>.json`). A client can request a

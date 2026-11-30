@@ -7,7 +7,6 @@ package mcp
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path"
 	"sort"
@@ -15,12 +14,14 @@ import (
 	"time"
 
 	"github.com/gosidian/gosidian/internal/attach"
+	"github.com/gosidian/gosidian/internal/auth"
+	"github.com/gosidian/gosidian/internal/calendar"
 	"github.com/gosidian/gosidian/internal/diagram"
+	"github.com/gosidian/gosidian/internal/index"
 	"github.com/gosidian/gosidian/internal/initprompt"
 	"github.com/gosidian/gosidian/internal/lint"
 	"github.com/gosidian/gosidian/internal/parser"
 	"github.com/gosidian/gosidian/internal/uploadquota"
-	"github.com/gosidian/gosidian/internal/vault"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -160,6 +161,27 @@ type bootstrapCapabilities struct {
 	Pipelines bool `json:"pipelines,omitempty"`
 	// Diagrams is the diagram format the server reads (ADR-036).
 	Diagrams bootstrapDiagrams `json:"diagrams"`
+	// Calendars is the calendar format the server reads (IMP-240).
+	Calendars bootstrapCalendars `json:"calendars"`
+}
+
+// bootstrapCalendars tells an agent how a calendar is written: a
+// ```calendar block of YAML in a note, or a note type: calendar holding
+// one, and where its times come from.
+type bootstrapCalendars struct {
+	Format   int    `json:"format"`
+	Block    string `json:"block"`
+	NoteType string `json:"note_type"`
+	Example  string `json:"example"`
+	Times    string `json:"times"`
+}
+
+func calendarCapability() bootstrapCalendars {
+	return bootstrapCalendars{
+		Format: calendar.Version, Block: "```" + calendar.Lang, NoteType: calendar.NoteType,
+		Example: "events: [{title: Course, id: course, date: 2026-11-23, time: 18:00-19:30, repeat: {every: 2 weeks, on: [mon, thu]}, skip: [2026-12-24], remind: 1d}]",
+		Times:   "memory_calendar gives the repeats' days: never work them out",
+	}
 }
 
 // bootstrapDiagrams tells an agent how a diagram is written: a ```diagram
@@ -226,39 +248,36 @@ type bootstrapAttachCapability struct {
 // attach allowlist. Extensions are sorted (dot-less) for stable output. A
 // read-only caller gets the download hint only.
 func (s *Server) buildCapabilities(readOnly bool) bootstrapCapabilities {
+	c := bootstrapCapabilities{
+		HTMLNotes:  s.vault.HTMLNotesEnabled(),
+		MediaNotes: s.vault.MediaNotesEnabled(),
+		TableNotes: s.vault.TableNotesEnabled(),
+		Diagrams:   diagramCapability(),
+		Calendars:  calendarCapability(),
+	}
 	if readOnly {
-		return bootstrapCapabilities{
-			HTMLNotes:   s.vault.HTMLNotesEnabled(),
-			MediaNotes:  s.vault.MediaNotesEnabled(),
-			TableNotes:  s.vault.TableNotesEnabled(),
-			Attachments: bootstrapReadAttachCapability{DownloadEndpointHint: downloadEndpointHint},
-			Diagrams:    diagramCapability(),
-		}
+		c.Attachments = bootstrapReadAttachCapability{DownloadEndpointHint: downloadEndpointHint}
+		return c
 	}
 	exts := make([]string, 0, len(attach.AllowedExt))
 	for ext := range attach.AllowedExt {
 		exts = append(exts, strings.TrimPrefix(ext, "."))
 	}
 	sort.Strings(exts)
-	return bootstrapCapabilities{
-		HTMLNotes:  s.vault.HTMLNotesEnabled(),
-		MediaNotes: s.vault.MediaNotesEnabled(),
-		TableNotes: s.vault.TableNotesEnabled(),
-		Diagrams:   diagramCapability(),
-		Attachments: bootstrapAttachCapability{
-			MaxMiB:               int(attach.MaxBytes() >> 20),
-			Extensions:           exts,
-			UploadEndpointHint:   "save a file with memory_ingest (routed by extension; sources: bridge_filename, source_path, url, or transfer:\"http\" for a single-use upload ticket), or POST it multipart (field 'file', bearer) to your MCP URL + /upload (drop a trailing /sse): the bytes skip the context",
-			DownloadEndpointHint: downloadEndpointHint,
-			AppendEndpointHint:   "a script with a bearer but no MCP session (e.g. a Claude Code hook) appends to a note by POSTing the markdown to your MCP URL + /append?path=<vault path> (bearer, write scope; optional If-Match header with the ETag from /download), as memory_append: same locks, limits, audit, events; a missing note is created",
-			Tools:                []string{"memory_ingest", "memory_upload_attachment", "memory_upload_resource"},
-			BridgeDir:            s.bridgeDir,
-			AllowedUploadRoots:   s.allowedUploadRoots,
-			IngestURLEnabled:     len(s.ingestURLAllow) > 0,
-			QuotaBytes:           s.uploadQuota.Max(),
-			QuotaWindow:          quotaWindow(s.uploadQuota),
-		},
+	c.Attachments = bootstrapAttachCapability{
+		MaxMiB:               int(attach.MaxBytes() >> 20),
+		Extensions:           exts,
+		UploadEndpointHint:   "save a file with memory_ingest (routed by extension; sources: bridge_filename, source_path, url, or transfer:\"http\" for a single-use upload ticket), or POST it multipart (field 'file', bearer) to your MCP URL + /upload (drop a trailing /sse): the bytes skip the context",
+		DownloadEndpointHint: downloadEndpointHint,
+		AppendEndpointHint:   "a script with a bearer but no MCP session (e.g. a Claude Code hook) appends to a note by POSTing the markdown to your MCP URL + /append?path=<vault path> (bearer, write scope; optional If-Match header with the ETag from /download), as memory_append: same locks, limits, audit, events; a missing note is created",
+		Tools:                []string{"memory_ingest", "memory_upload_attachment", "memory_upload_resource"},
+		BridgeDir:            s.bridgeDir,
+		AllowedUploadRoots:   s.allowedUploadRoots,
+		IngestURLEnabled:     len(s.ingestURLAllow) > 0,
+		QuotaBytes:           s.uploadQuota.Max(),
+		QuotaWindow:          quotaWindow(s.uploadQuota),
 	}
+	return c
 }
 
 // projectCapabilities is buildCapabilities with what depends on the
@@ -307,9 +326,12 @@ var conventionFiles = []struct {
 
 // agentFileCandidates lists the agent-native instruction file names gosidian
 // recognises, in priority order. AGENTS.md is the generic cross-agent default
-// (ADR-010); CLAUDE.md / .cursor/rules.mdc / CONVENTIONS.md are detected for
-// agent-specific harnesses. gosidian no longer assumes a single name.
-var agentFileCandidates = []string{"AGENTS.md", "CLAUDE.md", ".cursor/rules.mdc", "CONVENTIONS.md"}
+// (ADR-010); CLAUDE.md / CONVENTIONS.md are detected for agent-specific
+// harnesses. gosidian no longer assumes a single name. Cursor's
+// .cursor/rules.mdc is not among them: it is no note, and it sits in a
+// hidden folder, which the vault refuses (ADR-020), so it was never found
+// (IMP-248); an agent's own file lives in its working directory anyway.
+var agentFileCandidates = []string{"AGENTS.md", "CLAUDE.md", "CONVENTIONS.md"}
 
 // anchorReconcileDirective tells the agent how to apply the desired anchor set
 // against its cwd. The server is cwd-blind: it only computes the desired files
@@ -457,8 +479,8 @@ func (s *Server) handleBootstrap(ctx context.Context, req mcp.CallToolRequest) (
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("active_plans lookup failed", err), nil
 	}
-	// Intersect with type:plan — only plans count as "active plans" here.
-	active = s.intersectWithTag(active, "type:plan")
+	// Intersect with the plans — only plans count as "active plans" here.
+	active = s.intersectWithType(active, "plan", project)
 	payload["active_plans"] = active
 
 	// pending_handoffs: the project's handoffs waiting to be claimed, the
@@ -473,21 +495,21 @@ func (s *Server) handleBootstrap(ctx context.Context, req mcp.CallToolRequest) (
 		payload["pending_handoffs"] = bootstrapPendingHandoffs{Count: len(pend), Handoffs: shown}
 	}
 
-	skills, err := s.filterByTagAndProject("type:skill", project, tok)
+	skills, err := s.filterByTypeAndProject("skill", project, tok)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("skills lookup failed", err), nil
 	}
-	skillRefs := s.mergeGlobals(skills, "type:skill", project, tok)
+	skillRefs := s.mergeGlobals(skills, "skill", project, tok)
 	for i := range skillRefs {
 		skillRefs[i].Bundle = s.skillBundleOf(skillRefs[i].Path)
 	}
 	payload["available_skills"] = skillRefs
 
-	agents, err := s.filterByTagAndProject("type:agent", project, tok)
+	agents, err := s.filterByTypeAndProject("agent", project, tok)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("agents lookup failed", err), nil
 	}
-	payload["available_agents"] = s.mergeGlobals(agents, "type:agent", project, tok)
+	payload["available_agents"] = s.mergeGlobals(agents, "agent", project, tok)
 
 	// anchors: local agent-anchor materialisation set (plan 20260630). Gated by
 	// the master switch + the project's use_anchors flag + profile capability.
@@ -538,7 +560,7 @@ func (s *Server) handleBootstrap(ctx context.Context, req mcp.CallToolRequest) (
 	}
 	payload["recent_notes"] = recentOut
 
-	projNotes, err := s.index.NotesByPrefix(project)
+	projStats, err := s.index.FolderStats(project, 0)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("notes count failed", err), nil
 	}
@@ -554,7 +576,7 @@ func (s *Server) handleBootstrap(ctx context.Context, req mcp.CallToolRequest) (
 		top = append(top, bootstrapTagCount{Tag: t.Tag, Count: t.Count})
 	}
 	payload["stats"] = bootstrapStats{
-		NotesCount: len(projNotes),
+		NotesCount: projStats.Notes,
 		TopTags:    top,
 	}
 
@@ -631,11 +653,8 @@ func (s *Server) handleBootstrap(ctx context.Context, req mcp.CallToolRequest) (
 	// rather than failing the whole bootstrap.
 	if s.selfImproveEnabled {
 		insProject := s.selfImproveProject
-		if insProject == "" {
-			insProject = "insights"
-		}
 		if pending, perr := s.filterByTagAndProject("status:pending", insProject, tok); perr == nil {
-			pending = s.intersectWithTag(pending, "type:insight")
+			pending = s.intersectWithType(pending, "insight", insProject)
 			notes := pending
 			if len(notes) > 10 {
 				notes = notes[:10]
@@ -657,16 +676,13 @@ func (s *Server) handleBootstrap(ctx context.Context, req mcp.CallToolRequest) (
 }
 
 // loadBootstrapFile reads one convention file into a bootstrapFile, including
-// its etag. A missing file is not an error — it returns {Present: false}.
-// Any other error (permission denied, index mismatch) also surfaces as absent
-// so the tool never fails the whole call on a single missing file.
+// its etag. A file that does not read, missing or for any other reason,
+// surfaces as absent ({Present: false}): the tool never fails the whole
+// call on a single file.
 func (s *Server) loadBootstrapFile(rel string) bootstrapFile {
 	note, err := s.vault.Load(rel)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) || isNoteNotFound(err) {
-			return bootstrapFile{Present: false}
-		}
-		return bootstrapFile{Present: false}
+		return bootstrapFile{}
 	}
 	return bootstrapFile{
 		Present: true,
@@ -709,12 +725,30 @@ func (s *Server) detectAgentFile(project string) (bootstrapFile, string) {
 }
 
 // filterByTagAndProject returns note refs tagged with `tag`, restricted to
-// paths under `<project>/` and allowed by the caller's token scope.
-func (s *Server) filterByTagAndProject(tag, project string, tok tokenScoped) ([]noteRef, error) {
-	notes, err := s.index.NotesByTag(tag)
+// paths under `<project>/` and allowed by the caller's token scope. The
+// index's project filter folds ASCII case: the prefix test keeps the
+// project's own notes.
+func (s *Server) filterByTagAndProject(tag, project string, tok *auth.Token) ([]noteRef, error) {
+	notes, err := s.index.NotesByTagInProject(tag, project)
 	if err != nil {
 		return nil, err
 	}
+	return refsOf(notes, project, tok), nil
+}
+
+// filterByTypeAndProject is filterByTagAndProject for the notes of type t,
+// by the index's rule (parser.HasType): the type field, or without one a
+// type:<t> tag (IMP-247).
+func (s *Server) filterByTypeAndProject(t, project string, tok *auth.Token) ([]noteRef, error) {
+	notes, err := s.index.NotesOfType(t, project)
+	if err != nil {
+		return nil, err
+	}
+	return refsOf(notes, project, tok), nil
+}
+
+// refsOf is the refs of the notes under `<project>/` the token may read.
+func refsOf(notes []index.NoteRow, project string, tok *auth.Token) []noteRef {
 	out := make([]noteRef, 0)
 	prefix := project + "/"
 	for _, n := range notes {
@@ -726,14 +760,14 @@ func (s *Server) filterByTagAndProject(tag, project string, tok tokenScoped) ([]
 		}
 		out = append(out, noteRef{Path: n.Path, Title: n.Title})
 	}
-	return out, nil
+	return out
 }
 
-// intersectWithTag returns the subset of `candidates` whose path also carries
-// the given tag. Used to intersect `status:in-progress` with `type:plan`
-// without a second full scan: the candidate list is already small.
-func (s *Server) intersectWithTag(candidates []noteRef, tag string) []noteRef {
-	tagged, err := s.index.NotesByTag(tag)
+// intersectWithType returns the subset of `candidates`, notes of project,
+// that are of type t by the index's rule. Used to intersect
+// `status:in-progress` with the plans.
+func (s *Server) intersectWithType(candidates []noteRef, t, project string) []noteRef {
+	tagged, err := s.index.NotesOfType(t, project)
 	if err != nil {
 		return candidates
 	}
@@ -756,8 +790,9 @@ func (s *Server) intersectWithTag(candidates []noteRef, tag string) []noteRef {
 // token; global-private entries only with tokens that can read that project
 // (admin / scoped to it). Deduplication is local-overrides-global by title: a
 // local entry shadows a global one with the same title. Each entry carries its
-// source (local | global | global-private).
-func (s *Server) mergeGlobals(local []noteRef, tag, project string, tok tokenScoped) []noteRef {
+// source (local | global | global-private). The entries are the notes of
+// type t, by the index's rule.
+func (s *Server) mergeGlobals(local []noteRef, t, project string, tok *auth.Token) []noteRef {
 	if !s.globalEnabled || s.projects == nil || !s.projects.UsesGlobals(project) {
 		return local
 	}
@@ -775,7 +810,7 @@ func (s *Server) mergeGlobals(local []noteRef, tag, project string, tok tokenSco
 		if applyScope && !tok.AllowsPath(globalProject+"/") {
 			return
 		}
-		rows, err := s.index.NotesByTagInProject(tag, globalProject)
+		rows, err := s.index.NotesOfType(t, globalProject)
 		if err != nil {
 			return
 		}
@@ -798,21 +833,3 @@ func (s *Server) mergeGlobals(local []noteRef, tag, project string, tok tokenSco
 	add(s.globalPrivate, "global-private", true) // gated: admin / owner-scoped only
 	return out
 }
-
-// tokenScoped is a narrow subset of *auth.Token, declared locally so helpers
-// don't depend on the concrete type and tests can stub if needed.
-type tokenScoped interface {
-	AllowsPath(path string) bool
-}
-
-// isNoteNotFound checks for the "file does not exist" condition coming from
-// vault.Load when the underlying os.Stat returns ENOENT.
-func isNoteNotFound(err error) bool {
-	if err == nil {
-		return false
-	}
-	return errors.Is(err, os.ErrNotExist)
-}
-
-// compile-time check: vault.Note is what Load returns.
-var _ = func() *vault.Note { return nil }

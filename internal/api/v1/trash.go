@@ -160,13 +160,13 @@ func (r *Router) restoreTrash(w http.ResponseWriter, req *http.Request, id strin
 	}
 	defer r.deps.Vault.LockPath(e.OriginPath)() // until the record (BUG-148)
 	restored, _, err := r.deps.Trash.Restore(id)
+	r.deps.Vault.ForgetBasesAndCanvases()
 	if err != nil {
 		WriteError(w, http.StatusBadRequest, CodeValidationFormat, err.Error())
 		return
 	}
 	// Reindex what came back. Trash returns vault-relative paths so
-	// we can Load + Upsert directly, mirroring the v1.x HTML restore
-	// handler.
+	// we can Load + Upsert directly.
 	if r.deps.Index != nil {
 		for _, p := range restored {
 			note, lerr := r.deps.Vault.Load(p)

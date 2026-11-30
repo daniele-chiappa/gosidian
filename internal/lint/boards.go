@@ -8,7 +8,6 @@ import (
 
 	"github.com/gosidian/gosidian/internal/dbschema"
 	"github.com/gosidian/gosidian/internal/fleet"
-	"github.com/gosidian/gosidian/internal/parser"
 )
 
 // checkBoards reports the ```board blocks (IMP-216) that do not read as a
@@ -39,9 +38,9 @@ func checkBoards(_ context.Context, l *Linter, project string) ([]Issue, error) 
 		if !strings.HasSuffix(strings.ToLower(n.Path), ".md") {
 			continue
 		}
-		fm := parser.ParseFrontmatterFields(rawFrontmatter(n))
+		raw := rawFrontmatter(n)
 		blocks := fleet.FindBoard(n.Content)
-		isBoard := noteHasType(fm, fleet.BoardType)
+		isBoard := noteHasType(raw, fleet.BoardType)
 		if isBoard && len(blocks) != 1 {
 			add(n.Path, 0, fmt.Sprintf("a note type: board holds one ```board block, this one %d", len(blocks)), hint)
 		}
@@ -62,12 +61,12 @@ func checkBoards(_ context.Context, l *Linter, project string) ([]Issue, error) 
 		if isBoard && !readable {
 			boards[n.Path] = nil
 		}
-		if noteHasType(fm, fleet.TaskType) {
+		if noteHasType(raw, fleet.TaskType) {
 			if t := fleet.ReadTask(n.Path, n.Content); t.Board != "" {
 				cards = append(cards, t)
 			}
 		}
-		if noteHasType(fm, fleet.IterationType) {
+		if noteHasType(raw, fleet.IterationType) {
 			its = append(its, fleet.ReadIteration(n.Path, n.Content))
 		}
 		if n.Path == project+"/"+fleet.Database {

@@ -77,6 +77,11 @@ func TestOAuthConsent_ViewApproveExchange(t *testing.T) {
 	if view.ClientName != "Claude" || view.RedirectHost != "claude.ai" || !view.CanWrite || !view.IsOwner || len(view.Projects) != 2 {
 		t.Fatalf("view: %+v", view)
 	}
+	for _, p := range view.Projects {
+		if p.NoteCount != 1 {
+			t.Errorf("view: project %s with %d notes, want 1", p.Name, p.NoteCount)
+		}
+	}
 
 	w = f.doAuthRecorder(http.MethodPost, "/api/v1/oauth/requests/"+reqID+"/approve", `{"projects":["alpha"],"scopes":["read","write"]}`, nil)
 	if w.code != http.StatusOK {

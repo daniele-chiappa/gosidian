@@ -22,12 +22,6 @@ type searchHit struct {
 // `<mark>` highlight tags the index returns — the SPA emphasizes
 // matches client-side via the same query terms, so the wire payload
 // stays plain text.
-//
-// `?include_outline=true` and `?include_frontmatter=true` are
-// accepted but currently ignored — they're documented in the OpenAPI
-// for parity with the MCP `memory_search` tool, and the enrichment
-// layer arrives in Phase 1.3 along with the rest of admin/discovery
-// endpoints.
 func (r *Router) handleSearch(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodGet {
 		WriteError(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed")
@@ -60,8 +54,9 @@ func (r *Router) handleSearch(w http.ResponseWriter, req *http.Request) {
 	// canSee repeats the query's filter as defence in depth.
 	out := make([]searchHit, 0, len(hits))
 	partial := 0
+	visible := r.visibleFn(p)
 	for _, h := range hits {
-		if !r.canSee(p, h.Path) {
+		if !visible(h.Path) {
 			continue
 		}
 		out = append(out, searchHit{

@@ -12,7 +12,8 @@ import (
 
 // ListNotes makes the fake a NoteLister: the notes under the folder (or
 // directly in it), by path, a page of them, with the fields asked as the
-// index keeps them, as text. It keeps the last query.
+// index keeps them, as text. Of the conditions it takes eq alone (the
+// calendar trigger's type: calendar). It keeps the last query.
 func (h *fakeHost) ListNotes(project string, q NoteQuery) ([]NoteRow, int, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -23,6 +24,9 @@ func (h *fakeHost) ListNotes(project string, q NoteQuery) ([]NoteRow, int, error
 			continue
 		}
 		if !q.Recursive && strings.Contains(strings.TrimPrefix(p, q.Folder+"/"), "/") {
+			continue
+		}
+		if !fakeWhere(q.Where, parser.ParseFrontmatterFields(parser.ExtractFrontmatterRaw([]byte(h.notes[p])))) {
 			continue
 		}
 		paths = append(paths, p)
@@ -46,6 +50,20 @@ func (h *fakeHost) ListNotes(project string, q NoteQuery) ([]NoteRow, int, error
 		rows = append(rows, row)
 	}
 	return rows, total, nil
+}
+
+// fakeWhere says fm passes the eq conditions of where.
+func fakeWhere(where any, fm map[string]any) bool {
+	list, _ := where.([]any)
+	for _, c := range list {
+		m, _ := c.(map[string]any)
+		if op, _ := m["op"].(string); op == "eq" {
+			if field, _ := m["field"].(string); fm[field] != m["value"] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // note.list resolves its folder inside the project, sorts by path by

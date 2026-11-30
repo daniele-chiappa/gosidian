@@ -96,8 +96,9 @@ func (r *Router) handlePipelines(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	seen := ps[:0]
+	visible := r.visibleFn(p)
 	for _, pl := range ps {
-		if r.canSee(p, pl.Path) {
+		if visible(pl.Path) {
 			seen = append(seen, pl)
 		}
 	}

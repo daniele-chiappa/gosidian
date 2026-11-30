@@ -246,6 +246,7 @@ func (v *Vault) RenameProjectRewriting(idx *index.Index, from, to string, referr
 	if err := os.Rename(fromAbs, toAbs); err != nil {
 		return nil, err
 	}
+	v.ForgetBasesAndCanvases()
 
 	// The references first, so the project's notes are indexed rewritten.
 	var rewritten, outside []string

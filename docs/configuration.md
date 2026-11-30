@@ -67,6 +67,8 @@ Settings come from four sources, in decreasing precedence:
 | `GOSIDIAN_AUTOMATIONS_ENABLED` | `automations.enabled` | `true` (the rules of database notes, [automations](vault/databases.md#automations); a rule acts only where a database note declares it) |
 | `GOSIDIAN_AUTOMATIONS_INTERVAL` | `automations.interval` | `5m` (how often the rules run) |
 | `GOSIDIAN_AUTOMATIONS_TIMEZONE` | `automations.timezone` | empty (the server's zone, `TZ`; an IANA zone such as `Europe/Rome` for the days and times of the rules) |
+| `GOSIDIAN_CALENDAR_FEEDS` | `calendar.feeds` | `false` (no [calendar links](calendars.md#calendar-links): `/cal/` answers 404 and none can be made; the links made stay in `calendar-feeds.json` of the state dir, their secrets as hashes) |
+| `GOSIDIAN_CALENDAR_FEED_REQUESTS_PER_HOUR` | `calendar.feed_requests_per_hour` | `60` (reads of one link in an hour; past them it answers 429) |
 | `GOSIDIAN_PIPELINES_ENABLED` | `pipelines.enabled` | `false` (the server runs no [pipelines](pipelines.md); when on, only the projects with `use_pipelines` run theirs) |
 | `GOSIDIAN_PIPELINES_WORKERS` | `pipelines.workers` | `2` (steps run at once) |
 | `GOSIDIAN_PIPELINES_INTERACTIVE_WORKERS` | `pipelines.interactive_workers` | `1` (workers on top of `workers` that run only the steps of [interactive runs](pipelines.md#interactive-runs), a chat's messages, which the others also take first; `0`: none of their own) |

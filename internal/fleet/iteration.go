@@ -55,9 +55,10 @@ func ReadIteration(p string, content []byte) Iteration {
 		Goal: str("goal"), Start: str("start"), End: str("end"), Reviewed: str(KeyReviewed), Retro: str(KeyRetro)}
 }
 
-// IsIteration says whether a note's raw frontmatter is an iteration's.
+// IsIteration says whether a note's raw frontmatter is an iteration's, by
+// the index's rule (parser.HasType, IMP-247).
 func IsIteration(raw string) bool {
-	return strings.TrimSpace(fmt.Sprint(parser.ParseFrontmatterFields(raw)["type"])) == IterationType
+	return parser.HasType(raw, IterationType)
 }
 
 // Span is the time of it in loc: from its first day's midnight to the

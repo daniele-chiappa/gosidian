@@ -48,13 +48,8 @@ func (r *Router) handleTOTPEnroll(w http.ResponseWriter, req *http.Request) {
 		WriteError(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed")
 		return
 	}
-	user := UserFromContext(req.Context())
-	if user == nil || r.deps.Auth == nil || r.deps.Auth.WebAuth == nil {
-		WriteError(w, http.StatusUnauthorized, CodeAuthTokenInvalid, "no user in context")
-		return
-	}
-	if user.isAnonymous() {
-		WriteError(w, http.StatusForbidden, CodeAuthForbidden, "anonymous session has no account to manage")
+	user, ok := r.accountUser(w, req)
+	if !ok {
 		return
 	}
 	if full, ok := r.deps.Auth.WebAuth.UserByID(user.ID); ok && full.TOTPSec != "" {
@@ -96,13 +91,8 @@ func (r *Router) handleTOTPConfirm(w http.ResponseWriter, req *http.Request) {
 		WriteError(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed")
 		return
 	}
-	user := UserFromContext(req.Context())
-	if user == nil || r.deps.Auth == nil || r.deps.Auth.WebAuth == nil {
-		WriteError(w, http.StatusUnauthorized, CodeAuthTokenInvalid, "no user in context")
-		return
-	}
-	if user.isAnonymous() {
-		WriteError(w, http.StatusForbidden, CodeAuthForbidden, "anonymous session has no account to manage")
+	user, ok := r.accountUser(w, req)
+	if !ok {
 		return
 	}
 	var body totpConfirmRequest
@@ -127,6 +117,9 @@ func (r *Router) handleTOTPConfirm(w http.ResponseWriter, req *http.Request) {
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
 		return
 	}
+	// The code that confirmed the secret is used: it does not open a session
+	// for the rest of its 90 seconds.
+	r.deps.Auth.WebAuth.UseTOTPCode(user.ID, body.Secret, body.Code)
 	if r.deps.Audit != nil {
 		_ = r.deps.Audit.Write(audit.Entry{Source: audit.SourceHTTP, Actor: user.Username, UserID: user.ID, Action: audit.ActionTOTPEnroll, Path: user.ID})
 	}
@@ -147,13 +140,8 @@ func (r *Router) handleTOTPRecoveryCodes(w http.ResponseWriter, req *http.Reques
 		WriteError(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed")
 		return
 	}
-	user := UserFromContext(req.Context())
-	if user == nil || r.deps.Auth == nil || r.deps.Auth.WebAuth == nil {
-		WriteError(w, http.StatusUnauthorized, CodeAuthTokenInvalid, "no user in context")
-		return
-	}
-	if user.isAnonymous() {
-		WriteError(w, http.StatusForbidden, CodeAuthForbidden, "anonymous session has no account to manage")
+	user, ok := r.accountUser(w, req)
+	if !ok {
 		return
 	}
 	var body totpRecoveryRequest
@@ -171,20 +159,16 @@ func (r *Router) handleTOTPRecoveryCodes(w http.ResponseWriter, req *http.Reques
 		return
 	}
 	acct := accountLimiterKey(user.Username)
-	if r.loginLimiter != nil && !r.loginLimiter.allowed(acct) {
+	if !r.loginLimiter.allowed(acct) {
 		WriteError(w, http.StatusTooManyRequests, CodeRateLimit, "too many failed two-factor attempts; try again later")
 		return
 	}
-	if !webauth.ValidateTOTPCode(full.TOTPSec, body.Code) {
-		if r.loginLimiter != nil {
-			r.loginLimiter.registerFail(acct)
-		}
+	if !r.deps.Auth.WebAuth.UseTOTPCode(user.ID, full.TOTPSec, body.Code) {
+		r.loginLimiter.registerFail(acct)
 		WriteError(w, http.StatusBadRequest, CodeValidationFormat, "invalid code")
 		return
 	}
-	if r.loginLimiter != nil {
-		r.loginLimiter.reset(acct)
-	}
+	r.loginLimiter.reset(acct)
 	codes, err := r.deps.Auth.WebAuth.GenerateRecoveryCodes(user.ID)
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
@@ -209,13 +193,8 @@ func (r *Router) handleTOTPDisenroll(w http.ResponseWriter, req *http.Request) {
 		WriteError(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed")
 		return
 	}
-	user := UserFromContext(req.Context())
-	if user == nil || r.deps.Auth == nil || r.deps.Auth.WebAuth == nil {
-		WriteError(w, http.StatusUnauthorized, CodeAuthTokenInvalid, "no user in context")
-		return
-	}
-	if user.isAnonymous() {
-		WriteError(w, http.StatusForbidden, CodeAuthForbidden, "anonymous session has no account to manage")
+	user, ok := r.accountUser(w, req)
+	if !ok {
 		return
 	}
 	// Re-load the full account: RequestUser carries only id/username/role, but

@@ -3,16 +3,18 @@
 //
 // Format: one JSON object per line, fields:
 //   - ts:        RFC3339 timestamp
-//   - source:    "http" or "mcp"
+//   - source:    "http", "mcp", "automation" or "pipeline"
 //   - token:     token id (8 hex), empty for HTTP requests without auth
 //   - actor:     e.g. http remote IP or token name (best-effort)
-//   - action:    create / update / append / delete / rename / create_project /
-//     delete_project / rename_project
+//   - user_id:   the web account's id, for a web request
+//   - action:    one of Actions (create, update, delete, rename, the
+//     project, session, token and OAuth operations…)
 //   - path:      vault-relative path (or project name for project ops)
 //   - to:        target path/name for rename (omitted otherwise)
-//   - size:      content size in bytes after the operation (omitted for delete)
+//   - size:      the content's size in bytes, or a count, by action
+//     (omitted when zero)
 //
-// File: <vault>/.gosidian/audit.jsonl. Always opened with O_APPEND so multiple
+// File: audit.jsonl in the state dir. Always opened with O_APPEND so multiple
 // writers (HTTP + MCP) interleave safely; an additional Mutex serializes our
 // own writes for atomicity at the line level.
 package audit
@@ -21,7 +23,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -94,7 +95,8 @@ const (
 	ActionProjectFlagsUpdate Action = "project_flags_update"
 	// v1.13: git-sync runtime token rotated/cleared from /settings. Path is
 	// always the masked token value ("••••XXXX" or "(non impostato)"); the
-	// plaintext is never written to the audit log.
+	// plaintext is never written to the audit log. Nothing writes them
+	// since v2.0; they stay so that the lines from before keep their names.
 	ActionGitTokenSet   Action = "git_token_set"
 	ActionGitTokenUnset Action = "git_token_unset"
 	// v2.0: SPA browser-session token lifecycle from /api/v1/login,
@@ -176,6 +178,14 @@ const (
 	ActionTeamUserRemove  Action = "team_user_remove"
 	ActionTeamGrantSet    Action = "team_grant_set"
 	ActionTeamGrantRemove Action = "team_grant_remove"
+
+	// The calendar links of a note (IMP-240): Path is the note, To the
+	// link's id. A link made or revoked; read by a calendar, Size the bytes
+	// it got; refused because its account may no longer read the note.
+	ActionCalendarFeedCreate Action = "calendar_feed_create"
+	ActionCalendarFeedRevoke Action = "calendar_feed_revoke"
+	ActionCalendarFeedRead   Action = "calendar_feed_read"
+	ActionCalendarFeedDenied Action = "calendar_feed_denied"
 )
 
 // Actions are all the actions the server writes, which the web UI names
@@ -202,6 +212,7 @@ var Actions = []Action{
 	ActionProjectMemberSet, ActionProjectMemberRemove, ActionProjectTeamSet, ActionProjectTeamRemove,
 	ActionTeamCreate, ActionTeamUpdate, ActionTeamDelete, ActionTeamUserAdd, ActionTeamUserRemove,
 	ActionTeamGrantSet, ActionTeamGrantRemove,
+	ActionCalendarFeedCreate, ActionCalendarFeedRevoke, ActionCalendarFeedRead, ActionCalendarFeedDenied,
 }
 
 // Entry is the on-disk shape. Keep field names short; this file may grow.
@@ -321,6 +332,21 @@ func (l *Log) write(e Entry) (err error) {
 	return nil
 }
 
+// read returns the whole log, nil when there is none. The read holds the
+// lock every write takes, so no line is half written in it; the callers
+// decode it after, without the lock: decoding every line of a log that
+// never rotates held each audited write behind the admin's audit page
+// (and memory_audit_tail) for as long as it took.
+func (l *Log) read() ([]byte, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	data, err := os.ReadFile(l.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return data, err
+}
+
 // TailOpts defines the filters for TailFiltered. All fields are optional. An
 // empty TailOpts equals "give me the newest Limit entries".
 type TailOpts struct {
@@ -330,13 +356,13 @@ type TailOpts struct {
 	UserID     string    // exact match on entry.UserID (webauth user id).
 	Action     Action    // exact match on entry.Action.
 	PathPrefix string    // entry.Path must start with this string (vault-relative); "<p>/" also matches the bare project row "<p>".
-	Source     Source    // exact match on entry.Source ("http" or "mcp").
+	Source     Source    // exact match on entry.Source ("http", "mcp", "automation", "pipeline").
 	Limit      int       // max entries to return: 50 when <=0, at most 500.
 }
 
 // TailFiltered reads the log and returns entries matching the filters. The
 // scan walks forward but only keeps the tail (most recent Limit matches), so
-// result order is oldest→newest (same as Tail). Designed to be called from
+// result order is oldest→newest; a line that does not parse is skipped. Designed to be called from
 // the memory_audit_tail MCP tool so agents can introspect their own activity.
 func (l *Log) TailFiltered(opts TailOpts) ([]Entry, error) {
 	if l == nil {
@@ -347,13 +373,8 @@ func (l *Log) TailFiltered(opts TailOpts) ([]Entry, error) {
 		limit = 50
 	}
 	limit = min(limit, 500)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	data, err := os.ReadFile(l.path)
+	data, err := l.read()
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
 		return nil, err
 	}
 	// Linear scan forward, decode each JSON line, apply filters, keep the
@@ -397,13 +418,8 @@ func (l *Log) Page(opts TailOpts, offset int, newestFirst bool) ([]Entry, int, e
 	}
 	limit = min(limit, 500)
 	offset = max(offset, 0)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	data, err := os.ReadFile(l.path)
+	data, err := l.read()
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, 0, nil
-		}
 		return nil, 0, err
 	}
 	type span struct{ start, end int }
@@ -471,57 +487,4 @@ func matchesOpts(e Entry, opts TailOpts) bool {
 		}
 	}
 	return true
-}
-
-// Tail reads the last n entries from the log, newest last (i.e. file order).
-// Returns fewer than n if the log is shorter. Suitable for the /audit page.
-func (l *Log) Tail(n int) ([]Entry, error) {
-	if l == nil {
-		return nil, nil
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	data, err := os.ReadFile(l.path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	// Split lines from the end backwards. Cheap because audit logs are small
-	// for personal use; if it ever grows, switch to a reverse line scanner.
-	var lines [][]byte
-	start := 0
-	for i := 0; i < len(data); i++ {
-		if data[i] == '\n' {
-			line := data[start:i]
-			if len(line) > 0 {
-				lines = append(lines, line)
-			}
-			start = i + 1
-		}
-	}
-	if start < len(data) {
-		lines = append(lines, data[start:])
-	}
-	if n > 0 && len(lines) > n {
-		lines = lines[len(lines)-n:]
-	}
-	out := make([]Entry, 0, len(lines))
-	for _, line := range lines {
-		var e Entry
-		if err := json.Unmarshal(line, &e); err != nil {
-			return out, fmt.Errorf("parse: %w", err)
-		}
-		out = append(out, e)
-	}
-	return out, nil
-}
-
-// Path exposes the file location for templates / health output.
-func (l *Log) Path() string {
-	if l == nil {
-		return ""
-	}
-	return l.path
 }

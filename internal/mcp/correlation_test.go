@@ -57,8 +57,9 @@ func TestHTTPContext_CorrelationFollowsSession(t *testing.T) {
 	}
 }
 
-// The one-waiter guard of memory_wait_changes keys on the correlation id: two
-// messages of the same session, each with its own context, must collide.
+// The one-waiter guard of memory_wait_changes keys on the token and the
+// session's hash: two messages of the same session, each with its own
+// context, must collide.
 func TestMCP_WaitChangesGuardKeyedOnSession(t *testing.T) {
 	s, _, _ := newTestServer(t)
 	s.SetEvents(events.New(events.HubOptions{}))

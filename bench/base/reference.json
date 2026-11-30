@@ -79,7 +79,7 @@
     {
       "name": "tools/list, full (bytes)",
       "metric": "surface.tools_list_bytes_full",
-      "ref": 81690
+      "ref": 81754
     },
     {
       "name": "tools/list, core (bytes)",
@@ -89,7 +89,7 @@
     {
       "name": "Bootstrap of the project (bytes)",
       "metric": "surface.bootstrap_bytes",
-      "ref": 21586
+      "ref": 21894
     },
     {
       "name": "Start, cold (ms)",
@@ -242,7 +242,7 @@
     {
       "name": "Web UI, first load (bytes sent)",
       "metric": "spa.bytes",
-      "ref": 153885,
+      "ref": 153951,
       "target": 200000
     },
     {
@@ -278,13 +278,13 @@
     {
       "name": "Image (bytes)",
       "metric": "sizes.image",
-      "ref": 102149899,
+      "ref": 104402713,
       "pct": 2
     },
     {
       "name": "Binary (bytes)",
       "metric": "sizes.binary",
-      "ref": 51994784,
+      "ref": 53039264,
       "pct": 2
     }
   ],
@@ -848,6 +848,71 @@
       "why": "The web UI's first load from 153,883 bytes sent to 153,874 with e58a318 (IMP-233, phase A), which adds only code loaded later, the office's window in the plugin apps' piece: the first load changes in the names of the pieces it loads later. The guard of main at e58a318 on 2026-11-18, three runs at a load under 4; the user moved it the same day",
       "from": [
         "base-2026-11-18-e58a318.json"
+      ],
+      "metrics": [
+        "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-11-21",
+      "why": "IMP-240, F0: the calendars in the notes. The capabilities say their format, the block, the note type, an example and that memory_calendar gives the repeats' days, taking the bootstrap of the benchmark project from 21,586 bytes to 21,864 (+278), as the diagrams' format did; a cost the user accepted on 2026-11-21. memory_calendar is listed only to a token that can read a calendar note, and the lint's block rules said in fewer words take tools/list from 81,690 bytes to 81,687. The guard of main at 33508f3 on 2026-11-21, three runs at a load under 4",
+      "from": [
+        "base-2026-11-21-33508f3.json"
+      ],
+      "metrics": [
+        "surface.bootstrap_bytes",
+        "surface.tools_list_bytes_full"
+      ]
+    },
+    {
+      "set": "2026-11-22",
+      "why": "IMP-240, F2: the calendars in the web UI. The window's type in the address's codec, the preview's calendar blocks, and two strings the first load needs, the calendar window's title and New note's kind, take the first load from 153,885 bytes sent to 153,939 (+54); the calendar's other 103 strings are a catalogue of their own, loaded with it (with them in the first load it was 156,206). A cost the user accepted on 2026-11-22. The guard of main at aef06ba on 2026-11-22, three runs at a load under 4, measured twice",
+      "from": [
+        "base-2026-11-22-aef06ba.json"
+      ],
+      "metrics": [
+        "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-11-22",
+      "why": "IMP-240, F3: .ics files imported and the calendar links. The importer, the .ics writer of the links, their store and routes add about 270 KB of Go to the binary, which stays within its 2% (52,904,096, the limit 53,034,680), and take the image from 103,965,516 bytes (v2.172.0) to 104,402,713, 209,816 past its limit; the Alpine packages are the same. memory_ingest says that an .ics becomes the events of a calendar note, new or existing, and that dry_run is for an .ics too: tools/list from 81,687 bytes to 81,754 (+67). .ics among the attachment types adds \"ics\" to the bootstrap's extensions: 21,864 bytes to 21,870 (+6). The names of the pieces loaded later take the first load from 153,939 bytes sent to 153,940 (+1). Costs the user accepted on 2026-11-22. The guard of main at b5d23f4 on 2026-11-22, three runs at a load under 4, after the same at f83f518 (20 KB of a generic sort taken out between them)",
+      "from": [
+        "base-2026-11-22-b5d23f4.json"
+      ],
+      "metrics": [
+        "surface.tools_list_bytes_full",
+        "surface.bootstrap_bytes",
+        "spa.bytes",
+        "sizes.image"
+      ]
+    },
+    {
+      "set": "2026-11-23",
+      "why": "IMP-240's reminders, P0: the capabilities' calendar example writes an event's id and remind, so that an agent sees how a reminder is written, taking the bootstrap of the benchmark project from 21,870 bytes to 21,894 (+24); the web UI takes plancia-calendar 0.3.0, whose pieces, loaded later, have new names in the first load's scripts, the same but for those names: from 153,940 bytes sent to 153,946 (+6). Costs the user accepted on 2026-11-23. The guard of main at 2fcdeb1 on 2026-11-23, three runs at a load under 4",
+      "from": [
+        "base-2026-11-23-2fcdeb1.json"
+      ],
+      "metrics": [
+        "surface.bootstrap_bytes",
+        "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-11-23",
+      "why": "IMP-240's reminders, P1: the calendar trigger (its tick, its runs' trigger and key, the notice that nobody sends a calendar's reminders) and Calendar.Reminders, which only the tests called before, take the binary from 53,002,400 bytes (main at 2fcdeb1, v2.175.0) to 53,039,264 (+36,864), 4,584 past the 2% of 51,994,784 set on 2026-11-18; the code is all P1's, about 25 KB of functions. A cost the user accepted on 2026-11-23. The guard of main at 8de8c27 on 2026-11-23, three runs at a load under 2, measured twice, v2.175.0 measured before it as its control: only the binary past its limit",
+      "from": [
+        "base-2026-11-23-8de8c27.json"
+      ],
+      "metrics": [
+        "sizes.binary"
+      ]
+    },
+    {
+      "set": "2026-11-23",
+      "why": "IMP-240's reminders, P2: the calendar's catalogue, loaded with its window, has the texts of the reminders an .ics import leaves out, so its pieces have new names in the first load's scripts, the same but for those names: the first load from 153,946 bytes sent to 153,951 (+5). A cost the user accepted on 2026-11-23. The guard of main at 0e1a8d5 on 2026-11-23, three runs at a load under 2, measured twice: only this number past its limit",
+      "from": [
+        "base-2026-11-23-0e1a8d5.json"
       ],
       "metrics": [
         "spa.bytes"

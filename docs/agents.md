@@ -559,7 +559,11 @@ in the editor** on the team's note opens it in a window. Seen from above,
 each role has a desk, with the coordinator at the head and arrows to the
 roles it delegates to. Each role shows its state, its open tasks and what
 its runs spent today. A list of the roles, with the keys, does the same
-without the map.
+without the map. **3D** shows the same office to look at: a camera that
+turns around it, walls with windows, and behind it the offices of the
+team's rooms with their people; who works moves at the desk and who
+waits for a person turns toward you, unless the system asks for less
+motion.
 
 | State | |
 |---|---|

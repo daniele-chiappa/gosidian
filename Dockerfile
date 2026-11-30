@@ -70,12 +70,21 @@ RUN CGO_ENABLED=0 GOOS=linux \
 # -----------------------------------------------------------------
 # 3. Runtime
 # -----------------------------------------------------------------
-FROM alpine:3.24 AS runtime
-RUN apk add --no-cache git ca-certificates \
+FROM alpine:3.24 AS runtime-root
+# The base's packages at their latest fixes: an image tag lags the Alpine
+# repository (on 2026-11-20 alpine:3.24 still had zlib 1.3.2-r1, the repository 1.4-r0).
+RUN apk upgrade --no-cache \
+    && apk add --no-cache git ca-certificates \
     && addgroup -g 65532 -S nonroot \
     && adduser -u 65532 -S nonroot -G nonroot \
     && mkdir -p /vault /data \
     && chown 65532:65532 /vault /data
+
+# One layer: on the base's, the upgrade would add the packages it changes
+# a second time (6 MB more, seen on 2026-11-21).
+FROM scratch AS runtime
+COPY --from=runtime-root / /
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 COPY --from=go-builder /out/gosidian /gosidian
 

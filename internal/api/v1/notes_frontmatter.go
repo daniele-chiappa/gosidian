@@ -157,12 +157,8 @@ func (r *Router) patchFrontmatter(w http.ResponseWriter, req *http.Request, rel 
 
 	fresh := existing
 	if string(content) != string(existing.Content) {
-		if err := r.writeAndIndex(rel, content); err != nil {
+		if fresh, err = r.writeAndIndex(rel, content); err != nil {
 			WriteError(w, http.StatusInternalServerError, CodeServerInternal, "write: "+err.Error())
-			return
-		}
-		if fresh, err = r.deps.Vault.Load(rel); err != nil {
-			writeLoadError(w, err)
 			return
 		}
 		r.auditNote(req, audit.ActionUpdate, user, rel, "", int64(len(content)))
@@ -222,7 +218,7 @@ func changedFields(raw string, expect map[string]any) map[string]any {
 }
 
 func currentField(raw string, fields map[string]any, key string, list bool) any {
-	if !regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(key) + `:`).MatchString(raw) {
+	if _, ok := keyLine(raw, key); !ok {
 		return nil
 	}
 	if key == "tags" {
@@ -311,6 +307,28 @@ type rowFieldsResponse struct {
 	// TagVocabulary is the project's declared tag vocabulary, when it has
 	// the use_tag_vocabulary flag: the tag field suggests it.
 	TagVocabulary []string `json:"tag_vocabulary,omitempty"`
+}
+
+// keyLine is the rest of the first line of raw that starts with key and a
+// colon, and whether there is one: what (?m)^key:(.*)$ captures, without
+// compiling it for each key.
+func keyLine(raw, key string) (string, bool) {
+	prefix := key + ":"
+	for from := 0; ; {
+		at := strings.Index(raw[from:], prefix)
+		if at < 0 {
+			return "", false
+		}
+		at += from
+		if at == 0 || raw[at-1] == '\n' {
+			rest := raw[at+len(prefix):]
+			if end := strings.IndexByte(rest, '\n'); end >= 0 {
+				rest = rest[:end]
+			}
+			return rest, true
+		}
+		from = at + 1
+	}
 }
 
 var frontmatterKeyRe = regexp.MustCompile(`(?m)^([a-zA-Z_][\w-]*):`)

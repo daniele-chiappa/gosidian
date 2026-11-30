@@ -29,7 +29,7 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 )
 
-// instrumentMiddleware is the single middleware attached to the MCP server.
+// instrumentMiddleware is one of the MCP server's tool middlewares (New).
 // It deliberately computes payload sizes via json.Marshal approximation — the
 // wire format passes through the mark3labs SDK internals and isn't directly
 // observable here. The approximation is within a few percent for all tool

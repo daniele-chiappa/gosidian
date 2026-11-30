@@ -78,13 +78,9 @@ func (r *Router) createSnapshot(w http.ResponseWriter, req *http.Request, rel st
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, "load probe: "+err.Error())
 		return
 	}
-	if err := r.writeAndIndex(dest, content); err != nil {
-		WriteError(w, http.StatusInternalServerError, CodeServerInternal, "write: "+err.Error())
-		return
-	}
-	fresh, err := r.deps.Vault.Load(dest)
+	fresh, err := r.writeAndIndex(dest, content)
 	if err != nil {
-		writeLoadError(w, err)
+		WriteError(w, http.StatusInternalServerError, CodeServerInternal, "write: "+err.Error())
 		return
 	}
 	r.auditNote(req, audit.ActionCreate, user, dest, "", int64(len(content)))

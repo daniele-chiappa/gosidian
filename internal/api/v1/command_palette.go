@@ -8,13 +8,11 @@ import (
 
 // commandPaletteResponse is the dataset Cmd+K consumes. The SPA
 // caches it after the first open; a `Cache-Control: no-cache` header
-// lets the browser revalidate cheaply on subsequent opens. Mirrors
-// the v1.x /api/command-palette shape so a one-line client change
-// suffices for the SPA migration.
+// lets the browser revalidate cheaply on subsequent opens.
 type commandPaletteResponse struct {
 	Notes    []paletteNote    `json:"notes"`
 	Projects []paletteProject `json:"projects"`
-	Tags     []paletteTag     `json:"tags"`
+	Tags     []tagView        `json:"tags"`
 }
 
 type paletteNote struct {
@@ -25,11 +23,6 @@ type paletteNote struct {
 type paletteProject struct {
 	Name      string `json:"name"`
 	NoteCount int    `json:"noteCount"`
-}
-
-type paletteTag struct {
-	Tag   string `json:"tag"`
-	Count int    `json:"count"`
 }
 
 func (r *Router) handleCommandPalette(w http.ResponseWriter, req *http.Request) {
@@ -46,9 +39,10 @@ func (r *Router) handleCommandPalette(w http.ResponseWriter, req *http.Request) 
 
 	notes := []paletteNote{}
 	if rows, err := r.deps.Index.AllNotes(); err == nil {
+		visible := r.visibleFn(princ)
 		notes = make([]paletteNote, 0, len(rows))
 		for _, n := range rows {
-			if !r.canSee(princ, n.Path) {
+			if !visible(n.Path) {
 				continue
 			}
 			title := n.Title
@@ -62,23 +56,17 @@ func (r *Router) handleCommandPalette(w http.ResponseWriter, req *http.Request) 
 
 	projects := []paletteProject{}
 	if r.deps.Vault != nil {
-		if ps, err := r.deps.Vault.Projects(); err == nil {
+		if ps, err := r.deps.Vault.ProjectsWhere(func(name string) bool { return r.canAccessProject(princ, name) }); err == nil {
 			projects = make([]paletteProject, 0, len(ps))
 			for _, prj := range ps {
-				if !r.canAccessProject(princ, prj.Name) {
-					continue
-				}
 				projects = append(projects, paletteProject{Name: prj.Name, NoteCount: prj.NoteCount})
 			}
 		}
 	}
 
-	tags := []paletteTag{}
+	tags := []tagView{}
 	if rows, err := r.visibleTags(princ); err == nil {
-		tags = make([]paletteTag, 0, len(rows))
-		for _, t := range rows {
-			tags = append(tags, paletteTag{Tag: t.Tag, Count: t.Count})
-		}
+		tags = rows
 	}
 
 	w.Header().Set("Cache-Control", "no-cache")

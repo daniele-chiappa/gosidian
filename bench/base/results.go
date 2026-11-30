@@ -41,7 +41,15 @@ type machine struct {
 	Kernel     string  `json:"kernel"`
 	LoadBefore float64 `json:"load_before"`
 	LoadAfter  float64 `json:"load_after"`
+	// Slot is how the measure met the machine's queue of performance
+	// tests, from the PERF_SLOT its client (perf-slot) sets: "granted", it
+	// had its turn; "none", the queue did not answer and it ran outside
+	// it, alongside whatever else; empty, it was not run through one.
+	Slot string `json:"slot,omitempty"`
 }
+
+// outsideQueue says the measure ran outside the queue it was sent to.
+func (m machine) outsideQueue() bool { return m.Slot == "none" }
 
 type vaultInfo struct {
 	Notes int   `json:"notes"`

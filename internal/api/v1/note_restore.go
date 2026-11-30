@@ -109,13 +109,9 @@ func (r *Router) restoreNote(w http.ResponseWriter, req *http.Request, rel strin
 		return
 	}
 
-	if err := r.writeAndIndex(rel, v.Content); err != nil {
-		WriteError(w, http.StatusInternalServerError, CodeServerInternal, "write: "+err.Error())
-		return
-	}
-	fresh, err := r.deps.Vault.Load(rel)
+	fresh, err := r.writeAndIndex(rel, v.Content)
 	if err != nil {
-		writeLoadError(w, err)
+		WriteError(w, http.StatusInternalServerError, CodeServerInternal, "write: "+err.Error())
 		return
 	}
 	// The audit log tells the git sync who restored which version: the
@@ -130,7 +126,7 @@ func (r *Router) restoreNote(w http.ResponseWriter, req *http.Request, rel strin
 	if err := r.deps.GitSync.CommitWrites(); err != nil {
 		out.CommitError = err.Error()
 	} else if h, err := r.deps.GitSync.History(rel, 1); err == nil && len(h) == 1 {
-		c := r.commitViewFor(p, h[0])
+		c := commitViewFor(r.visibleFn(p), h[0])
 		out.Commit = &c
 	}
 	w.Header().Set("ETag", quoteETag(fresh.ETag()))

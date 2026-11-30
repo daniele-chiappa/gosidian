@@ -384,7 +384,7 @@ var readOnlyTools = map[string]bool{
 	"layout_close": true, "layout_commands": true, "layout_open": true, "layout_pieces": true,
 	"layout_render": true, "layout_run": true,
 	"memory_attachment_info": true, "memory_audit_tail": true, "memory_backlinks": true,
-	"memory_batch_get": true, "memory_bootstrap": true, "memory_get": true,
+	"memory_batch_get": true, "memory_bootstrap": true, "memory_calendar": true, "memory_get": true,
 	"memory_get_frontmatter": true, "memory_get_outline": true, "memory_get_section": true,
 	"memory_global_check": true, "memory_hubs": true, "memory_init_agent": true,
 	"memory_lint": true, "memory_list_attachments": true, "memory_list_bootstrap_templates": true,

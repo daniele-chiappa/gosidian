@@ -175,6 +175,34 @@ function createKeyForProps(props: Record<string, unknown>): string {
   return planciaKey('create', name ? `${folder}/${name}` : folder)
 }
 
+/**
+ * Calendar window arg (IMP-240): `<path>#<index>`, the index of its block
+ * in the note's text as a diagram's, and after an `@` the view and the
+ * day it shows (plancia-calendar's encodeCalendarState: `week.2026-11-23`),
+ * which the window writes back as they change. The key leaves them out:
+ * one window for a calendar, whatever it shows.
+ */
+function calendarArgFromProps(p: Record<string, unknown>): string | null {
+  if (!str(p.path) || !Number.isInteger(p.index)) return null
+  const at = `${p.path}#${p.index}`
+  const state = str(p.state)
+  return state ? `${at}@${state}` : at
+}
+
+function calendarPropsFromArg(a: string | null): Record<string, unknown> {
+  const i = a?.lastIndexOf('#') ?? -1
+  if (!a || i <= 0) return {}
+  const m = /^(\d+)(?:@(.+))?$/.exec(a.slice(i + 1))
+  const props: Record<string, unknown> = { path: a.slice(0, i), index: m ? Number(m[1]) : 0 }
+  if (m?.[2]) props.state = m[2]
+  return props
+}
+
+function calendarKeyForProps(props: Record<string, unknown>): string {
+  const path = str(props.path)
+  return planciaKey('calendar', path ? `${path}#${Number.isInteger(props.index) ? props.index : 0}` : null)
+}
+
 /** gosidian's per-type URL scheme, expressed for `createArgCodec`. */
 const types: Record<string, ArgTypeSpec> = {
   note: PATH_TYPE(),
@@ -189,6 +217,14 @@ const types: Record<string, ArgTypeSpec> = {
       return a && i > 0 ? { path: a.slice(0, i), index: Number(a.slice(i + 1)) || 0 } : {}
     },
     title: (a) => (a ? tr('diagram.window_title', { name: base(a.slice(0, a.lastIndexOf('#'))) }) : ''),
+  },
+  calendar: {
+    arg: calendarArgFromProps,
+    props: calendarPropsFromArg,
+    title: (a) => {
+      const path = str(calendarPropsFromArg(a).path)
+      return path ? tr('calendar.window_title', { name: base(path) }) : ''
+    },
   },
   // A pipeline note in the pipeline editor (IMP-169, F4): its path.
   pipeline: {
@@ -303,6 +339,7 @@ export const codec: PlanciaCodec = {
     }
     if (spec.type === 'query' || spec.type === 'admin' || spec.type === 'search') return planciaKey(spec.type)
     if (spec.type === 'create') return createKeyForProps(spec.props ?? {})
+    if (spec.type === 'calendar') return calendarKeyForProps(spec.props ?? {})
     return baseCodec.key(spec)
   },
   encode: baseCodec.encode,
@@ -322,6 +359,7 @@ export const codec: PlanciaCodec = {
     }
     if (spec?.type === 'query' || spec?.type === 'admin' || spec?.type === 'search') return { ...spec, key: planciaKey(spec.type) }
     if (spec?.type === 'create') return { ...spec, key: createKeyForProps(spec.props ?? {}) }
+    if (spec?.type === 'calendar') return { ...spec, key: calendarKeyForProps(spec.props ?? {}) }
     return spec
   },
 }

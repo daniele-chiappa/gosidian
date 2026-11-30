@@ -8,7 +8,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/gosidian/gosidian/internal/authz"
 	"github.com/gosidian/gosidian/internal/gitsync"
 )
 
@@ -74,9 +73,10 @@ func (r *Router) readHistory(w http.ResponseWriter, req *http.Request, notePath 
 		return
 	}
 	out := make([]commitView, 0, len(commits))
+	visible := r.visibleFn(p)
 	for _, c := range commits {
-		if r.canSee(p, c.Path) {
-			out = append(out, r.commitViewFor(p, c))
+		if visible(c.Path) {
+			out = append(out, commitViewFor(visible, c))
 		}
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{
@@ -114,7 +114,7 @@ func (r *Router) readVersion(w http.ResponseWriter, req *http.Request, notePath,
 		WriteError(w, http.StatusNotFound, CodeNotFound, gitsync.ErrNoVersion.Error())
 		return
 	}
-	out := versionView{commitView: r.commitViewFor(p, v.Commit), ETag: note.ETag()}
+	out := versionView{commitView: commitViewFor(r.visibleFn(p), v.Commit), ETag: note.ETag()}
 	switch {
 	case v.Status == "deleted":
 		out.Omitted = "deleted"
@@ -135,9 +135,10 @@ func (r *Router) readVersion(w http.ResponseWriter, req *http.Request, notePath,
 	WriteJSON(w, http.StatusOK, out)
 }
 
-// commitViewFor is c as p may read it: the name a note had in a project p
-// cannot see is not said, neither as from nor in the subject of the move.
-func (r *Router) commitViewFor(p authz.Principal, c gitsync.Commit) commitView {
+// commitViewFor is c as the reader may read it (visible, Router.visibleFn):
+// the name a note had in a project the reader cannot see is not said,
+// neither as from nor in the subject of the move.
+func commitViewFor(visible func(path string) bool, c gitsync.Commit) commitView {
 	v := commitView{
 		SHA:      c.SHA,
 		ShortSHA: c.ShortSHA,
@@ -146,12 +147,12 @@ func (r *Router) commitViewFor(p authz.Principal, c gitsync.Commit) commitView {
 		Subject:  c.Subject,
 		Path:     c.Path,
 	}
-	if c.From != "" && r.canSee(p, c.From) {
+	if c.From != "" && visible(c.From) {
 		v.From = c.From
 	}
 	// The subject of a move, as the git sync writes it: "rename <from> ->
 	// <to>", maybe "and N more" (gitsync.write.line).
-	if from, ok := strings.CutPrefix(c.Subject, "rename "); ok && !strings.HasPrefix(from, "project ") && !r.canSee(p, from) {
+	if from, ok := strings.CutPrefix(c.Subject, "rename "); ok && !strings.HasPrefix(from, "project ") && !visible(from) {
 		v.Subject = "rename"
 		if _, to, ok := strings.Cut(from, " -> "); ok {
 			v.Subject = "rename (from another project) -> " + to

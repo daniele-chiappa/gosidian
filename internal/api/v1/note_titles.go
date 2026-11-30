@@ -3,6 +3,8 @@ package v1
 import (
 	"net/http"
 	"strings"
+
+	"github.com/gosidian/gosidian/internal/index"
 )
 
 // noteTitleHit is the wire shape consumed by the CodeMirror wikilink
@@ -57,31 +59,20 @@ func (r *Router) handleNoteTitles(w http.ResponseWriter, req *http.Request) {
 	// visible projects go in the query: an overfetch filtered afterwards
 	// came back empty for an account whose projects were not among the
 	// vault's latest edits (IMP-160, S2-13).
+	var rows []index.RecentNote
 	if q == "" {
-		rows, err := r.deps.Index.RecentNotesIn(scope, limit)
-		if err != nil {
-			WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
-			return
-		}
-		out := make([]noteTitleHit, 0, noteTitlesMaxLimit)
-		for _, n := range rows {
-			if !r.canSee(p, n.Path) { // defence in depth: the scope already filtered
-				continue
-			}
-			out = append(out, noteTitleHit{Title: n.Title, Path: n.Path})
-		}
-		WriteJSON(w, http.StatusOK, map[string]any{"items": out})
-		return
+		rows, err = r.deps.Index.RecentNotesIn(scope, limit)
+	} else {
+		rows, err = r.deps.Index.NotesByName(q, scope, limit)
 	}
-
-	rows, err := r.deps.Index.NotesByName(q, scope, limit)
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
 		return
 	}
 	out := make([]noteTitleHit, 0, noteTitlesMaxLimit)
+	visible := r.visibleFn(p)
 	for _, n := range rows {
-		if !r.canSee(p, n.Path) { // defence in depth: the scope already filtered
+		if !visible(n.Path) { // defence in depth: the scope already filtered
 			continue
 		}
 		out = append(out, noteTitleHit{Title: n.Title, Path: n.Path})

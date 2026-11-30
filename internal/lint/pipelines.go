@@ -3,7 +3,6 @@ package lint
 import (
 	"context"
 
-	"github.com/gosidian/gosidian/internal/parser"
 	"github.com/gosidian/gosidian/internal/pipeline"
 )
 
@@ -29,7 +28,7 @@ func checkPipelines(_ context.Context, l *Linter, project string) ([]Issue, erro
 	}
 	var issues []Issue
 	for _, n := range notes {
-		if !noteHasType(parser.ParseFrontmatterFields(rawFrontmatter(n)), pipeline.NoteType) {
+		if !noteHasType(rawFrontmatter(n), pipeline.NoteType) {
 			continue
 		}
 		p := pipeline.FromNote(n.Path, project, n.Title, n.Content, types)

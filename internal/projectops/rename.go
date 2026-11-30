@@ -176,16 +176,9 @@ func folderExists(v *vault.Vault, name string) bool {
 	return err == nil && st.IsDir()
 }
 
-// Exists reports whether the vault has a top-level project name.
+// Exists reports whether the vault has a top-level project name: one read
+// of the vault root, without counting any project's notes.
 func Exists(v *vault.Vault, name string) bool {
-	projs, err := v.Projects()
-	if err != nil {
-		return false
-	}
-	for _, p := range projs {
-		if p.Name == name {
-			return true
-		}
-	}
-	return false
+	names, err := v.ProjectNames()
+	return err == nil && slices.Contains(names, name)
 }

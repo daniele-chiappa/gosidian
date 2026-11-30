@@ -15,7 +15,7 @@ trial, read the [root README](../README.md) first.
 ## MCP server
 
 - [Overview](mcp/overview.md) — what MCP is, why gosidian uses it
-- [Tool catalogue](mcp/tools.md) — all 81 typed tools, grouped by purpose
+- [Tool catalogue](mcp/tools.md) — all 82 typed tools, grouped by purpose
 - [Authentication](mcp/authentication.md) — bearer tokens, scopes,
   rotation
 - [Self-improvement loop](mcp/self-improvement.md) — *experimental, off
@@ -74,6 +74,9 @@ trial, read the [root README](../README.md) first.
 - [Diagrams](diagrams.md) — ```` ```diagram ```` blocks of YAML: flows,
   trees, mind maps, fishbones, Venn, matrices and Gantt charts, checked
   by the server and read by agents as text
+- [Calendars](calendars.md) — ```` ```calendar ```` blocks of YAML:
+  events, the rules that repeat them, the days skipped and the times
+  changed, whose days the server alone computes
 - [Obsidian compatibility](vault/obsidian-compat.md) — what's fully
   compatible, what degrades, what's ignored
 

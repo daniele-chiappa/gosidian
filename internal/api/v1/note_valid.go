@@ -191,8 +191,9 @@ func (r *Router) readVersions(w http.ResponseWriter, req *http.Request, rel stri
 		return
 	}
 	items := make([]noteTagView, 0, len(tags))
+	visible := r.visibleFn(p)
 	for _, t := range tags {
-		if r.canSee(p, t.Path) {
+		if visible(t.Path) {
 			items = append(items, toNoteTagView(t))
 		}
 	}

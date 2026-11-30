@@ -22,17 +22,21 @@ func (s *Store) AccessConfig() authz.AccessConfig {
 			Visibility: func(string) string { return VisibilityInternal },
 		}
 	}
-	return authz.AccessConfig{
-		Visibility: s.Visibility,
-		Grants: func(userID, project string) []authz.GrantSource {
-			var out []authz.GrantSource
-			if lvl, ok := s.MemberLevel(project, userID); ok {
-				out = append(out, authz.GrantSource{Level: authz.ParseLevel(lvl), Via: "grant:" + lvl})
-			}
-			for _, tg := range s.TeamLevelsFor(userID, project) {
-				out = append(out, authz.GrantSource{Level: authz.ParseLevel(tg.Level), Via: "team:" + tg.TeamName + ":" + tg.Level})
-			}
-			return out
-		},
+	return authz.AccessConfig{Visibility: s.Visibility, Grants: s.grants}
+}
+
+// grants is the Grants of AccessConfig: the direct grant, then the teams',
+// read under one lock, where the two lookups took it once each.
+func (s *Store) grants(userID, project string) []authz.GrantSource {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadForRead()
+	var out []authz.GrantSource
+	if lvl, ok := s.memberLevelLocked(project, userID); ok {
+		out = append(out, authz.GrantSource{Level: authz.ParseLevel(lvl), Via: "grant:" + lvl})
 	}
+	for _, tg := range s.teamLevelsForLocked(userID, project) {
+		out = append(out, authz.GrantSource{Level: authz.ParseLevel(tg.Level), Via: "team:" + tg.TeamName + ":" + tg.Level})
+	}
+	return out
 }

@@ -51,8 +51,8 @@ var (
 		[]string{"outcome"},
 	)
 	// GitSyncStatus exposes the current gitsync health as a tri-state gauge.
-	// 0 = disabled, 1 = healthy, 2 = degraded. Read by /healthz and scraped by
-	// Prometheus so operators can alert on prolonged degradation.
+	// 0 = disabled, 1 = healthy, 2 = degraded. Scraped by Prometheus so
+	// operators can alert on prolonged degradation (/healthz asks gitsync).
 	GitSyncStatus = prometheus.NewGauge(
 		prometheus.GaugeOpts{
 			Name: "gosidian_gitsync_status",
@@ -189,6 +189,8 @@ func Handler() http.Handler {
 
 // ObserveHTTP wraps a single request: records duration and status. Use as a
 // middleware-style helper in a handler that already knows its route name.
+// method and route must come from fixed sets, or every new value mints a
+// series: the server bounds both (methodLabel, routeLabel).
 func ObserveHTTP(method, route string, status int, started time.Time) {
 	HTTPRequestsTotal.WithLabelValues(method, route, strconv.Itoa(status)).Inc()
 	HTTPRequestDuration.WithLabelValues(method, route).Observe(time.Since(started).Seconds())

@@ -10,6 +10,412 @@ This file is the single source for per-release notes — each GitHub Release
 pulls its body from the matching section below. There are no separate
 `RELEASE_NOTES_*` files.
 
+## [2.178.12] — 2026-11-30 — "calendars in the notes"
+
+The releases from 2.171.0 to 2.178.12 in one: calendars written in the
+notes, which the server reads, the web UI draws and edits, an `.ics` file
+fills and a phone's calendar follows by a secret link, with the dates of
+the databases and reminders that start pipelines; a TOTP code that signs
+in once, and refused sign-ins whose time no longer tells which names have
+an account or that the password was right; the image's Alpine packages at
+their latest fixes; and the requests of the web UI and of the agents
+cheaper on a large vault. Pull the image and restart. The first start
+re-indexes the vault once, and the server answers 503 until the scan
+ends: read the entry 2.171.0 of [docs/upgrading.md](docs/upgrading.md).
+An account with two-factor on keeps its recovery codes; renew them from
+**Settings → Two-factor** to have them stored the new way.
+
+### Added
+- **Calendars in the notes** ([docs/calendars.md](docs/calendars.md)): a
+  ```` ```calendar ```` block of YAML, in any note or in a note
+  `type: calendar`, lists events: a day or days, with hours or without,
+  and the rules that repeat them (every N days, weeks, months or years,
+  on weekdays, days of the month or the 2nd Tuesday, until a day or for a
+  number of times), with the days and periods skipped, cycles of periods
+  on and off (three weeks yes, one no) and single times moved, changed or
+  cancelled. The rules mean what iCalendar's do (RFC 5545); the hours are
+  those of the calendar's zone, the same across the change of hour. The
+  server alone computes the days of the repeats: `memory_calendar` gives
+  the agents the times between two days, in order, from the notes
+  `type: calendar` or the notes named, and shows only to a token that can
+  read such a note; `POST /api/v1/calendar` gives them to the web UI, for
+  a note or for a calendar being edited. `memory_get` says a note's
+  calendars in words with their next times, a write that leaves a block
+  with problems says them, and the lint rule `calendar-invalid` lists
+  them. The notes of the events (`note:`) are links of the note: the
+  index version is 12, and the first start re-indexes the vault.
+- **Calendars in the web UI**
+  ([docs/calendars.md](docs/calendars.md#in-the-web-ui)): a
+  ```` ```calendar ```` block is drawn where it stands in its note, by
+  plancia-calendar, in a month, a week, a day or a list (the list below
+  600 px); an event's note opens its note, **Code** shows the YAML.
+  **Edit** opens the calendar window: a click makes an event or opens
+  one, a time drags to another day or hour, and a change to a repeated
+  event asks whether it is for that time (a `changes` entry), that time
+  and the following, or all of them. The times shown are the server's,
+  for the YAML as it is being edited; **Save** writes the block back
+  alone, in its full form with an `id` for each event (comments written
+  by hand go, and the window says so), and a note changed meanwhile is
+  never overwritten. The window's address keeps the view and the day.
+  **New note** makes a calendar note. The preview's `diagram_links`
+  resolves the notes of the calendars' events too. The calendar's words
+  are a catalogue of their own, loaded with it: the first load grows by
+  54 bytes.
+- **.ics files imported, and calendar links**
+  ([docs/calendars.md](docs/calendars.md#importing-an-ics-file)):
+  **Import .ics** in the calendar window adds the events of a file from
+  Google Calendar, Outlook or another app to the calendar being edited
+  (saved with **Save**), and lists what the format does not say and
+  stayed out; `memory_ingest` of an `.ics` does it on a note, a new one
+  or the first calendar of one that exists, with `dry_run`. The rules,
+  the dates skipped, the times changed (`RECURRENCE-ID`) and the zones,
+  Outlook's too, come in; an event the calendar has already does not.
+  **Calendar link** makes the account's secret address of the note's
+  calendars, `/cal/<secret>.ics`, which a phone's calendar subscribes to:
+  read only, checked against the account's access at each read,
+  revocable from the window and from **Admin → Calendar links**, in the
+  audit. The links are off until the admin turns them on
+  (`[calendar] feeds = true`); with a link, the lint asks for the `id` of
+  each event. `.ics` is an attachment type too.
+- **Dates from the databases in the calendars**
+  ([docs/calendars.md](docs/calendars.md#dates-from-the-databases)):
+  `sources` in a calendar brings the rows of a database on the days of a
+  date field, `{from, date, end, title, where}` as a view selects them,
+  read with the reader's scope. In the web UI a row is drawn in outline,
+  apart from the events; a click opens its note, and in the calendar
+  window a drag to another day moves its date fields, checked against the
+  values seen. `memory_calendar` gives the rows with their note, source
+  and field; a calendar link gives them as all-day events. The lint and
+  the writes say a source's conditions that do not read.
+- **Reminders in the calendars**
+  ([docs/calendars.md](docs/calendars.md#reminders)): `remind`, of a
+  calendar for the events that write none and of an event (`[]` for
+  none), says how long before each time a reminder goes: `0` at the
+  start, `15m`, `2h`, `1d`, `1w`, up to 4 of them and 4 weeks before. An
+  all-day event takes days only, at the calendar's `remind_at` (09:00
+  without it). There is no default. The server works out when they go
+  from the same times as the views: `memory_calendar` and
+  `POST /api/v1/calendar` give each time its `reminders`, and
+  `memory_get` and the lint say them; an event with reminders needs an
+  `id`. The web UI's form has a Reminders field (the calendar's, none, or
+  the event's own), and moving or cutting an event keeps them. A pipeline
+  `on: calendar` sends them (the next entry). The bootstrap's calendar
+  example writes one.
+- **Pipelines on a calendar's reminders**
+  ([docs/pipelines.md](docs/pipelines.md#on-a-calendars-reminders)):
+  `trigger: {on: calendar}` starts one run per reminder, in its minute,
+  of the notes `calendars` names or of every note `type: calendar` of
+  the project. The calendar says when, the pipeline to whom and how, most
+  often with a plugin's `notify.send`. `trigger` holds the time as
+  `memory_calendar` gives it, the lead, when the reminder goes, when the
+  time comes in words in the instance's language (`in 15 minutes`,
+  `tomorrow at 10:00`) and the key of the reminder, which starts each
+  pipeline once, after a restart too; a reminder missed by more than 10
+  minutes is not sent late. A pipeline starts at most 100 runs a minute,
+  the others in the next minutes. Without a pipeline that takes them, or
+  with the pipelines off, `memory_get` and the writes of a calendar with
+  reminders say that nobody is told. The schedules and the calendars are
+  looked at a second into each minute, not up to a minute after it.
+- **Reminders in .ics files**
+  ([docs/calendars.md](docs/calendars.md#reminders)): the calendar links
+  give an event's reminders as `VALARM`s to show, in each time changed
+  too (`-PT15M`; `-P1D`, the day before at the same hour; an all-day
+  event's from its midnight at `remind_at`, `-PT15H`), so an app that
+  keeps them reminds by itself. An `.ics` imported, in the calendar
+  window or with `memory_ingest`, brings the `VALARM`s an app shows or
+  sounds before an event's start as its `remind`; the hour of a new
+  calendar's all-day reminders is the file's. The others stay out, each
+  with a code of its own in the import's `left_out`: `alarm_kind` (an
+  e-mail), `alarm_absolute`, `alarm_end`, `alarm_repeat`, `alarm_after`,
+  `alarm_far`, `alarm_many`, `alarm_hour`.
+
+### Changed
+- **The requests of the web UI cost less on a large vault**: on a vault
+  of 5,600 notes in ten projects, for a member of five of them,
+  `GET /api/v1/me/access` takes 48 µs instead of 9.8 ms, the tree of the
+  project a write touched (each open tab asks for it after every write)
+  1.9 ms instead of 5.0 ms, `/api/v1/projects/{name}` 0.5 ms instead of
+  4.9 ms, `/api/v1/tags` 3.3 ms instead of 8.3 ms, and the owner's
+  `/api/v1/admin/users` with 22 accounts 0.4 ms instead of 103 ms. Those
+  routes walked every project's folder to count notes they did not show,
+  or only to tell whether a folder exists; a project's tree read every
+  note of the index; the tree looked for each note's folder among its
+  siblings, 42 ms for 5,000 notes in one folder (1.6 ms now); a reader's
+  access was worked out note by note; a database's rollups worked out
+  the reader's scope again for each row; an export read each note twice;
+  a large JSON answer was copied before going to gzip. The answers are
+  the same.
+- **The bootstrap and the listings cost less on a large vault**: on the
+  same vault, `memory_bootstrap` takes 4.2 ms instead of 18.9 ms,
+  `memory_list_notes` and `memory_notes_by_tag` without a project 4.8 ms
+  and 6.6 ms instead of 21 ms, and `memory_get` of a note without embeds
+  389 µs instead of 439 µs. The bootstrap counted the broken links from
+  every unresolved link of the vault, with a LIKE per attachment
+  extension (111 ms for a project of a tenth of a 10,000-note vault,
+  3.1 ms now); it read every note of the vault with a tag for its plans,
+  skills and agents, and every note of the project to count them. The
+  listings read the projects hidden from MCP for every note, a lock and a
+  stat each, and `memory_batch_get` looked up a folder's database again
+  for each of its rows. The results are the same.
+- **A read in a project with databases costs a third**: every
+  `memory_get`, and every read and write of a database's row, looked up
+  the project's databases in the index and parsed each one's YAML, to
+  know whether the note is a row and with which views. The index now
+  counts its writes, and the list of a project's databases is asked again
+  only after one; each database note is still read from its file every
+  time, and its YAML parsed once per text. `memory_get` of a note in a
+  project with three databases takes 107 µs instead of 374 µs, of a row
+  59 µs instead of 325 µs. The results are the same.
+- **An MCP call over HTTP checks its token once**: the bearer guard
+  validated the token and narrowed it to its account's access, and the
+  context of each JSON-RPC message did it all again, a SHA-256, two file
+  stats and, for an account's token without projects, a read of the
+  vault's root. The guard now hands the token it checked to the message,
+  on both transports; a request whose body takes more than 2 s to arrive
+  has its token checked again, so a token revoked meanwhile counts, as
+  before. A tool sees the same token.
+- **Access checks cost less, and stop holding up other requests**:
+  - an audited write no longer waits for the audit page, or
+    `memory_audit_tail`, to decode the whole log: it waited for all of
+    it, and the log never rotates. With 50,000 entries, from 2.6 ms of
+    wait to 13 µs;
+  - a sign-in checks the password outside the accounts' lock: a change
+    made meanwhile waited for it, and every request reading an account
+    behind the change. A request's account read while the two overlap,
+    from about 18 ms of wait to 0.2 ms;
+  - an MCP request narrows its token with one access check per project,
+    not two, and builds no reasons it then drops: from 24 to 22 µs and
+    from 84 allocations to 64;
+  - a reader's grants on a project are read under one lock; the lists of
+    the web UI (search, note titles, queries, history, pipelines) check a
+    reader's access once per project.
+- **The file tree keeps its list of bases and canvases**: it walked the
+  whole vault, or the project, for its `.base` and `.canvas` files at
+  every request, a quarter to two fifths of its time on a vault of 5,600
+  notes, and the web UI asks for the tree again at every write in the
+  vault. One walk is now kept for 30 s. The watcher drops it when a base
+  or a canvas changes on disk, or a folder holding one comes or goes, and
+  now tells the web UI, whose tree showed such a file only at its next
+  reload; the server's own folder moves (a project renamed or deleted, a
+  folder to the trash or back) drop it too. A base or a canvas changed on
+  disk also asks git sync for a commit, as a note does. On a vault the
+  watcher cannot follow, such as a network share written from another
+  machine, a new base or canvas reaches the tree within 30 s.
+- **Rows whose rollup asks the same query share it**: a view or a query
+  with rollups ran one index query per row and rollup; rows whose
+  relation points at the same notes, or a rollup that does not read
+  `this`, now ask it once per table. On 200 rows pointing at 10 notes, a
+  sum rollup went from 56 to 16 ms. A rollup that counts the notes
+  pointing at each row (`… contains this`) still asks one query per row.
+- **A note's blocks are looked for only when their name is in it**: each
+  write and read of a note looks for its view, diagram, calendar, graph
+  and chat blocks, one scan of its lines each, 53 µs for a note of 20 KB;
+  a note without the name of a kind of block skips that scan (3.4 µs).
+  The notes a write leaves about its calendars read the blocks once, not
+  twice, and nothing for a note without one: 132 µs before, 3.4 µs now.
+- **A note's type is read one way everywhere**: the frontmatter's `type`
+  when the note has the key, whatever its case, and without it a tag
+  `type:<x>`, as `memory_query` already did. Before, four readings
+  disagreed:
+  - the bootstrap's skills, agents and active plans, `memory_skills`,
+    `memory_refresh_hot`, the handoffs and the insights read the tag
+    alone, so a skill with `type: skill` and no tag was not listed;
+  - the lint took the field or the tag, exactly, so `type: Pipeline` was
+    no pipeline for it, and `type: doc` with the tag `type:pipeline` was
+    one; `calendar-invalid` and the notice about reminders nobody sends
+    read calendars in two more ways;
+  - the server's checks of boards, tasks, iterations, teams, profiles,
+    pipelines, a team's skills and image and table notes read the field
+    alone, exactly, while the lists they came from were the index's: a
+    pipeline with the tag alone was listed and then refused as "not a
+    pipeline note".
+
+  A database note keeps its convention, `type: database` with the tag
+  `type:index`, which still keeps it out of `unlinked-mentions`. A note
+  whose field and tag say different types is of the field's, and one with
+  the tag alone is now taken by the server's checks too.
+- **The filters of the notes list combine**: `GET /api/v1/notes` took one
+  of `tag`, `project` and `prefix`, the first in that order, and left the
+  others out without a word, so `?tag=type:plan&project=alpha` gave the
+  plans of every project the reader sees. A note now passes each filter
+  given. `project` and `prefix` match a folder by its exact name (before,
+  `?project=Alpha` gave the notes of `alpha`) and a trailing `/` is
+  dropped. The OpenAPI spec now documents the list. A client that passed
+  two filters gets fewer notes.
+- **A project hidden from MCP stays out of `memory_recent` and
+  `memory_backlinks`**, as it stays out of the other listings: they gave
+  the paths and titles of its notes, and `memory_recent` did not refuse
+  it when named. The recent notes leave it out before their limit, so a
+  page stays full. A note of a hidden project is still read by its path:
+  the flag hides it, it does not forbid it. The bootstrap no longer names
+  `.cursor/rules.mdc` among the instruction files it looks for: in a
+  hidden folder, and no note, it was never found.
+- **The JSON answers read `Accept-Encoding` as the web UI's files do**:
+  one function for both, by RFC 9110: gzip with a weight above zero, or
+  `*` with one when the header does not name gzip. A client that sends
+  only `*` now gets a large JSON answer in gzip, as it got the files, and
+  `gzip;q=0, *` gets neither compressed: the files went in gzip against
+  the header's own refusal.
+- **`/metrics` counts every API route under its own family**: 18
+  families added after the list was written counted as `/api/v1/other`
+  or `/api/v1/admin/other`: `attachments`, `chat`, `cut`, `fleet`,
+  `folders`, `fonts`, `in`, `layouts`, `marks`, `oauth`,
+  `pipeline-check`, `pipeline-nodes`, `pipelines`, `plugins`, `run-files`
+  and `runs`, and `admin/fonts` and `admin/teams`. They have their series
+  now, and a test keeps the families the router's. A dashboard that read
+  `other` finds less there.
+- **`memory_calendar` names what it gives**: its description now lists
+  `text`, `reminders` and a row's `end_field`. A time no longer carries
+  `event`, the index of the event in its block, which only the web UI's
+  editor uses.
+- **A state file that no longer parses is said in the log**: a tokens,
+  sessions, accounts or projects file broken by a hand edit left the
+  server on what it read before without a word, and was read again at
+  every request. It is said once, and read again when it changes; the
+  server keeps what it read before, and its next save writes that over
+  the file, as before.
+
+### Fixed
+- **A calendar of many dates on a rule with `times` reads in
+  milliseconds** ([docs/calendars.md](docs/calendars.md#limits)): each
+  date skipped or changed was checked against such a rule by walking it
+  from its first date, since its times count from there, so a block with
+  thousands of them, within the 256 KiB a block may hold, kept the server
+  busy for minutes at each read, view, lint or feed. The rule is now
+  walked once, to its last time, and each date is looked for from its
+  own period; the pauses of the feed and an `.ics` import's exceptions
+  likewise. A daily rule of 99,000 times with 100 dates skipped and 100
+  changed reads in 17 ms instead of 3.5 s, a year of it shows in 19 ms
+  instead of 0.85 s, and its feed comes in 34 ms instead of 1.7 s.
+- **A large .ics file is read and written in milliseconds**: the import
+  joined each folded line to the line built so far, copying it again, so
+  a file with an attachment of 1 MB in base64 took over a second and 7.5
+  GB of copies, and one of 10 MB, the most an import takes, minutes. A
+  long description written to a calendar link copied the rest of its
+  line at each fold. Both are now linear: 2.4 ms and 0.23 ms for 1 MB and
+  200 KB. A value that is not UTF-8 no longer keeps the link's writer
+  folding forever. When a rule's BYHOUR, BYMINUTE and BYSECOND all differ
+  from its DTSTART, the import's note names the first of them, not one at
+  random.
+- **The calendar window takes the event clicked or dragged**: a time
+  names its event by its index in the block, and right after a save that
+  added an event before others (a cut from one time on, a new event) the
+  times shown were still the previous YAML's until the new ones came in:
+  a click opened another event's form, a drag moved another event.
+  plancia-calendar 0.3.0 takes no click or drag on an event's time until
+  its times are those of the YAML shown.
+- **A calendar's times in one order when the clocks go forward**: an
+  hour written in the hour they skip is the later hour it is (02:30 is
+  03:30). Its order depended on where it was read:
+  - `memory_calendar` put it after 03:10;
+  - the calendar window put it before, and after only when the calendar
+    had sources;
+  - the next times of `memory_get` put it before.
+
+  All of them now put it after, and a calendar cut at its first times
+  keeps the right ones. Where the hour skipped ends a day (America/Nuuk
+  skips Saturday 23:00 to 24:00), a time written in it comes on the next
+  day, after that day's 00:10. A day without hours comes before an hour
+  at 00:00 of its day everywhere: a row of a database did not, nor, in
+  `memory_calendar`, a day of another note.
+- **A web session whose save failed is not kept**: a sign-in whose
+  session could not be saved kept it in memory, a session nobody holds;
+  a refresh whose save failed answered an error and still extended the
+  session in memory.
+- **A project's name is literal in the queries of its notes**: the graph
+  of a project, so `memory_hubs` and the graph blocks, took an underscore
+  or a percent sign in the name as a wildcard: the hubs of `p_` held the
+  notes of `pX/`. And the listing, tags, stale notes and counts of a
+  folder `a\b`, which git can bring though gosidian refuses the name for
+  a project, were those of `ab`.
+- **`memory_move_note` names the project it moves to**: with spaces
+  around the project's name, the note went to the project and the
+  result, the audit and the change event gave the name with the spaces.
+- **An OAuth client's name ends on a whole character**: a name past 100
+  bytes was cut on the byte and could show a broken character on the
+  consent page and in the audit.
+- **The excerpt of a write conflict ends on a whole character**: with no
+  newline in a note's first 200 bytes, the excerpt the conflict answer
+  carries was cut at byte 200, inside a character of more than one byte,
+  and showed `�` before `…`. It now ends before that character.
+
+### Security
+- **A TOTP code signs in once**
+  ([docs/web-ui/authentication.md](docs/web-ui/authentication.md)): a
+  code was good for its 90 seconds however many times it was presented,
+  so one seen over a shoulder, from a proxy or in a log signed in with
+  the password for the rest of that time, and renewed the recovery codes
+  from a session. The server keeps the last time step each account used
+  and refuses a code of that step or an earlier one. A user who signs in
+  twice within 30 seconds waits for the next code.
+- **The time of a refused sign-in no longer tells which names have an
+  account**: a name with no account, a disabled account and an LDAP
+  account with LDAP off were refused at once, a wrong password after its
+  bcrypt comparison, about 47 ms. Every refusal now takes the comparison,
+  and a disabled account is said only after the right password. The
+  answer is "invalid credentials" in every case, as before. With LDAP on,
+  a name the server does not know goes to the directory, whose time is
+  its own.
+- **The time of a refused sign-in no longer tells that the password was
+  right**: with two-factor on, a wrong code of a recovery code's shape
+  (`xxxxx-xxxxx`) was compared with the bcrypt hash of every unused
+  recovery code, a step only the right password reaches: about 450 ms,
+  against 50 for a wrong password. Recovery codes are now stored as an
+  HMAC-SHA256 keyed with the account's TOTP secret, which the accounts
+  file holds already, so a slow hash protected nothing more; a code is
+  checked in microseconds. Codes issued before keep their bcrypt hash,
+  and its time, until the set is renewed from **Settings → Two-factor**.
+- **A token revoked or an account disabled from the CLI while the server
+  writes is no longer kept**: the stores of MCP tokens, web sessions,
+  accounts and projects knew their file by its modification time alone,
+  taken after the read. A write landing between the read and that stat,
+  or in the same tick as the server's last one on a coarse clock, or an
+  edit in place read halfway, was never read: the token stayed valid and
+  the server's next save wrote the old copy back. A store now stamps the
+  bytes with the open file's own stat and reads again a file that is
+  another file, or has another time or size; every writer, the server
+  and the CLI, renames a temporary file of its own, where both shared one
+  name.
+- **The refresh tokens the OAuth server keeps to tell a reuse have a
+  bound**: each rotation kept the token rotated away for its 30 days,
+  unbounded, so a grant refreshed at the token endpoint's rate from many
+  addresses grew the server's memory for a month. At 50,000 tokens, about
+  7 MB, the expired go first, then the ones closest to expiry, whose
+  reuse is then refused without revoking the grant.
+- **A client metadata fetch of the OAuth server leaves no connection
+  open**: each fetch of an `https` client_id kept its connection idle in
+  a transport nobody used again, with two goroutines, until the other
+  side closed it; an unauthenticated `/oauth/authorize` naming a new
+  client_id each time, at the rate limit, piled them up. One request per
+  fetch now.
+- **An invented HTTP method no longer adds series to `/metrics`**: Go's
+  server accepts any token as a method, and the `method` label of
+  `gosidian_http_requests_total` and
+  `gosidian_http_request_duration_seconds` took it as sent, so any
+  client, logged in or not, could grow the server's memory one series
+  per method. A method outside GET, HEAD, POST, PUT, PATCH, DELETE,
+  CONNECT, OPTIONS and TRACE now counts as `OTHER`, like an unknown path
+  counts in its route family's `other`. A dashboard that read a
+  non-standard method finds it under `OTHER`.
+- **The image's Alpine packages at their latest fixes**: the runtime
+  stage runs `apk upgrade`, since an Alpine image tag lags its
+  repository: on 2026-11-20 `alpine:3.24` still had zlib 1.3.2-r1
+  (CVE-2026-4738) and OpenSSL 3.5.9-r0, when the repository had 1.4-r0
+  and 3.5.9-r1. The runtime's files are copied as one layer, so the
+  upgrade adds no second copy of the packages it changes. The release
+  image is built without a cache, so it takes the fixes of its day.
+- **The presets on the plugins' latest images**
+  ([docs/deployment.md](docs/deployment.md#presets)): `rag` takes
+  docling 0.5.7, images 0.2.3, chat 0.5.4 and database 0.6.4, `agents`
+  exec 0.1.4, preview 0.1.4 and notify 0.2.3, `storage` storage 0.2.5.
+  They are the same plugins built again with their bases' fixes (OpenSSL
+  3.5.9-r1, zlib 1.4-r0, pip 26.1.2-r1 in exec), and docling's 0.5.6 and
+  0.5.7 fixes of what its image holds. The manifests gosidian accepts by
+  itself in `rag` are now docling's `c67c5094c13d`, images'
+  `d9dffad0826c` and chat's `278951de4324`. An install on the earlier
+  images keeps working: to take these, pull and accept the changed
+  manifests (`gosidian plugin accept --pending`).
+
 ## [2.170.0] — 2026-11-23 — "the agents' office"
 
 The releases from 2.165.0 to 2.170.0 in one: a team of agents opens as

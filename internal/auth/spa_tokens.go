@@ -12,11 +12,12 @@ package auth
 // user holds. Mitigations:
 //   - Stored only as SHA-256 hash on disk (the plaintext exists once at
 //     create time and ships in the response body).
-//   - Sliding TTL 24h, hard expiry 7d. Refresh extends the window without
-//     re-entering credentials so usability stays close to "keep me
-//     logged in" while bounded.
-//   - Idle revocation: a token unused for >24h is considered stale and
-//     pruned by the cleanup goroutine.
+//   - Sliding TTL 24h, hard expiry 7d by default ([webauth] session_ttl
+//     and session_max_ttl, SetTTL). Refresh extends the window without re-entering
+//     credentials so usability stays close to "keep me logged in" while
+//     bounded; Validate does not extend it.
+//   - Idle revocation: a token not refreshed within the sliding TTL is
+//     expired, and pruned by the cleanup goroutine.
 //   - Owner can revoke any user's tokens via /api/v1/admin/users.
 //
 // The SPA carries the token in an Authorization: Bearer header. Despite
@@ -26,17 +27,18 @@ package auth
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
-	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/gosidian/gosidian/internal/statefile"
 )
 
 // SPA token defaults. Sliding TTL governs the time-since-last-use window
@@ -63,13 +65,13 @@ type SpaToken struct {
 }
 
 // SpaTokenStore is concurrent-safe and reloads transparently when the
-// underlying file's mtime changes (mirrors auth.Store). The cleanup
-// goroutine started by Open prunes expired entries every hour.
+// underlying file changes (mirrors auth.Store). The cleanup goroutine
+// StartCleanup starts prunes expired entries at the interval it is given.
 type SpaTokenStore struct {
 	path        string
 	mu          sync.RWMutex
 	tokens      []SpaToken
-	mtime       time.Time
+	stamp       statefile.Stamp
 	slidingTTL  time.Duration
 	hardTTL     time.Duration
 	cleanupStop chan struct{}
@@ -105,8 +107,7 @@ func (s *SpaTokenStore) SetTTL(sliding, hard time.Duration) {
 }
 
 // StartCleanup launches a goroutine that prunes expired entries on
-// every interval. Call once at startup; pass a context-derived stop
-// channel for shutdown.
+// every interval. Call once at startup; Close stops it.
 func (s *SpaTokenStore) StartCleanup(interval time.Duration) {
 	go func() {
 		t := time.NewTicker(interval)
@@ -132,15 +133,12 @@ func (s *SpaTokenStore) Close() {
 	}
 }
 
-// Path returns the on-disk file path. Useful for diagnostics.
-func (s *SpaTokenStore) Path() string { return s.path }
-
 func (s *SpaTokenStore) load() error {
-	data, err := os.ReadFile(s.path)
+	data, stamp, err := statefile.Read(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			s.tokens = nil
-			s.mtime = time.Time{}
+			s.stamp = statefile.Stamp{}
 			return nil
 		}
 		return err
@@ -148,51 +146,44 @@ func (s *SpaTokenStore) load() error {
 	var sf spaTokenFile
 	if len(data) > 0 {
 		if err := json.Unmarshal(data, &sf); err != nil {
+			s.stamp = stamp // as Store.load
 			return fmt.Errorf("parse spa token file: %w", err)
 		}
 	}
 	s.tokens = sf.Tokens
-	if st, err := os.Stat(s.path); err == nil {
-		s.mtime = st.ModTime()
-	}
+	s.stamp = stamp
 	return nil
 }
 
+// reloadIfStale re-reads the file when it is no longer the one loaded
+// (statefile.Check), as Store.reloadIfStale.
 func (s *SpaTokenStore) reloadIfStale() {
-	st, err := os.Stat(s.path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			if !s.mtime.IsZero() || len(s.tokens) > 0 {
-				s.tokens = nil
-				s.mtime = time.Time{}
-			}
+	changed, gone := statefile.Check(s.path, s.stamp)
+	if gone {
+		if !s.stamp.IsZero() || len(s.tokens) > 0 {
+			s.tokens = nil
+			s.stamp = statefile.Stamp{}
 		}
 		return
 	}
-	if st.ModTime().Equal(s.mtime) {
-		return
+	if changed {
+		before := s.stamp
+		if err := s.load(); err != nil && s.stamp != before {
+			log.Printf("auth: %s: %v; the sessions read before it stay, and the next change saved writes them over it", s.path, err)
+		}
 	}
-	_ = s.load()
 }
 
 func (s *SpaTokenStore) save() error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(spaTokenFile{Tokens: s.tokens}, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	stamp, err := statefile.Write(s.path, data, 0o600)
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		return err
-	}
-	if st, err := os.Stat(s.path); err == nil {
-		s.mtime = st.ModTime()
-	}
+	s.stamp = stamp
 	return nil
 }
 
@@ -208,8 +199,10 @@ func (s *SpaTokenStore) Create(userID, userAgent string) (plaintext string, tok 
 		return "", SpaToken{}, err
 	}
 	plaintext = spaTokenPrefix + base64.RawURLEncoding.EncodeToString(raw[:])
-	sum := sha256.Sum256([]byte(plaintext))
-	hash := hex.EncodeToString(sum[:])
+	hash := tokenHash(plaintext)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// The lifetimes under the lock, which SetTTL takes.
 	now := time.Now().UTC()
 	hard := now.Add(s.hardTTL)
 	tok = SpaToken{
@@ -222,11 +215,11 @@ func (s *SpaTokenStore) Create(userID, userAgent string) (plaintext string, tok 
 		HardExpiry: hard,
 		LastSeenAt: now,
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.reloadIfStale()
 	s.tokens = append(s.tokens, tok)
 	if err := s.save(); err != nil {
+		// Not kept: nobody holds its plaintext.
+		s.tokens = s.tokens[:len(s.tokens)-1]
 		return "", SpaToken{}, err
 	}
 	return plaintext, tok, nil
@@ -237,8 +230,7 @@ func (s *SpaTokenStore) Create(userID, userAgent string) (plaintext string, tok 
 // token entry. Returns an error for invalid, expired, or
 // hard-expired tokens.
 func (s *SpaTokenStore) Validate(plaintext string) (*SpaToken, error) {
-	sum := sha256.Sum256([]byte(plaintext))
-	hash := hex.EncodeToString(sum[:])
+	hash := tokenHash(plaintext)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadIfStale()
@@ -265,8 +257,7 @@ func (s *SpaTokenStore) Validate(plaintext string) (*SpaToken, error) {
 // leaves LastSeenAt alone, which an idle tab with its event stream would
 // otherwise keep at now.
 func (s *SpaTokenStore) Check(plaintext string) (*SpaToken, error) {
-	sum := sha256.Sum256([]byte(plaintext))
-	hash := hex.EncodeToString(sum[:])
+	hash := tokenHash(plaintext)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadIfStale()
@@ -289,8 +280,7 @@ func (s *SpaTokenStore) Check(plaintext string) (*SpaToken, error) {
 // keep a leaked token alive forever. Returns the unchanged plaintext
 // (refresh keeps the same token value; only metadata updates).
 func (s *SpaTokenStore) Refresh(plaintext string) (*SpaToken, error) {
-	sum := sha256.Sum256([]byte(plaintext))
-	hash := hex.EncodeToString(sum[:])
+	hash := tokenHash(plaintext)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadIfStale()
@@ -302,9 +292,14 @@ func (s *SpaTokenStore) Refresh(plaintext string) (*SpaToken, error) {
 		if now.After(s.tokens[i].HardExpiry) {
 			return nil, errors.New("token hard-expired (login required)")
 		}
+		prev := s.tokens[i]
 		s.tokens[i].ExpiresAt = s.slidingDeadline(now, s.tokens[i].HardExpiry)
 		s.tokens[i].LastSeenAt = now
 		if err := s.save(); err != nil {
+			// The refresh answers an error: the session is not extended
+			// either, in memory, where it kept being valid past what the
+			// file says.
+			s.tokens[i] = prev
 			return nil, err
 		}
 		t := s.tokens[i]
@@ -325,75 +320,28 @@ func (s *SpaTokenStore) slidingDeadline(now, hard time.Time) time.Time {
 
 // Revoke removes the token matching the plaintext. No-op if absent.
 func (s *SpaTokenStore) Revoke(plaintext string) error {
-	sum := sha256.Sum256([]byte(plaintext))
-	hash := hex.EncodeToString(sum[:])
-	return s.RevokeByHash(hash)
+	return s.RevokeByHash(tokenHash(plaintext))
 }
 
 // RevokeByID removes the token by its display ID (first 8 hex of Hash).
 // Used by the admin UI which never sees plaintexts.
 func (s *SpaTokenStore) RevokeByID(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
-	out := s.tokens[:0]
-	dirty := false
-	for _, t := range s.tokens {
-		if t.ID == id {
-			dirty = true
-			continue
-		}
-		out = append(out, t)
-	}
-	s.tokens = out
-	if !dirty {
-		return nil
-	}
-	return s.save()
+	_, err := s.remove(func(t SpaToken) bool { return t.ID == id })
+	return err
 }
 
-// RevokeByHash removes the token by its sha256 hex digest. Used
-// internally and by tests.
+// RevokeByHash removes the token by its sha256 hex digest: the session
+// requireAuth or the event stream finds expired, and Revoke.
 func (s *SpaTokenStore) RevokeByHash(hash string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
-	out := s.tokens[:0]
-	dirty := false
-	for _, t := range s.tokens {
-		if t.Hash == hash {
-			dirty = true
-			continue
-		}
-		out = append(out, t)
-	}
-	s.tokens = out
-	if !dirty {
-		return nil
-	}
-	return s.save()
+	_, err := s.remove(func(t SpaToken) bool { return t.Hash == hash })
+	return err
 }
 
 // RevokeByUser removes every token for the given userID. Returns the
 // count revoked. Mirrors the cascade used by auth.Store on user
 // disable.
 func (s *SpaTokenStore) RevokeByUser(userID string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
-	out := s.tokens[:0]
-	revoked := 0
-	for _, t := range s.tokens {
-		if t.UserID == userID {
-			revoked++
-			continue
-		}
-		out = append(out, t)
-	}
-	s.tokens = out
-	if revoked > 0 {
-		_ = s.save()
-	}
+	revoked, _ := s.remove(func(t SpaToken) bool { return t.UserID == userID })
 	return revoked
 }
 
@@ -401,48 +349,31 @@ func (s *SpaTokenStore) RevokeByUser(userID string) int {
 // plaintext is keep: the other sessions of an account that just changed
 // its password (IMP-063). Returns the count revoked.
 func (s *SpaTokenStore) RevokeByUserExcept(userID, keep string) int {
-	sum := sha256.Sum256([]byte(keep))
-	keepHash := hex.EncodeToString(sum[:])
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
-	out := s.tokens[:0]
-	revoked := 0
-	for _, t := range s.tokens {
-		if t.UserID == userID && t.Hash != keepHash {
-			revoked++
-			continue
-		}
-		out = append(out, t)
-	}
-	s.tokens = out
-	if revoked > 0 {
-		_ = s.save()
-	}
+	keepHash := tokenHash(keep)
+	revoked, _ := s.remove(func(t SpaToken) bool { return t.UserID == userID && t.Hash != keepHash })
 	return revoked
 }
 
 // PruneExpired removes hard-expired or sliding-expired tokens from the
-// store. Returns the count removed.
+// store, and returns the save's error.
 func (s *SpaTokenStore) PruneExpired() error {
+	now := time.Now().UTC()
+	_, err := s.remove(func(t SpaToken) bool { return now.After(t.HardExpiry) || now.After(t.ExpiresAt) })
+	return err
+}
+
+// remove drops the sessions drop picks and saves when it dropped any: how
+// many, and the save's error.
+func (s *SpaTokenStore) remove(drop func(SpaToken) bool) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadIfStale()
-	now := time.Now().UTC()
-	out := s.tokens[:0]
-	pruned := 0
-	for _, t := range s.tokens {
-		if now.After(t.HardExpiry) || now.After(t.ExpiresAt) {
-			pruned++
-			continue
-		}
-		out = append(out, t)
+	n := len(s.tokens)
+	s.tokens = slices.DeleteFunc(s.tokens, drop)
+	if removed := n - len(s.tokens); removed > 0 {
+		return removed, s.save()
 	}
-	s.tokens = out
-	if pruned == 0 {
-		return nil
-	}
-	return s.save()
+	return 0, nil
 }
 
 // ListByUser returns the active (non-expired) tokens for a user, sorted

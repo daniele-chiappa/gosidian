@@ -34,6 +34,9 @@ export const windowRegistry: Record<string, Component> = {
   history: lazy(() => import('@/views/NoteHistoryView.vue')),
   // A diagram of a note in the editor (IMP-169): path and block index.
   diagram: lazy(() => import('@/views/DiagramWindow.vue')),
+  // A calendar of a note in the editor (IMP-240): path, block index, and
+  // the view and day it shows.
+  calendar: lazy(() => import('@/views/CalendarWindow.vue')),
   // A pipeline note in the editor (IMP-169, F4): its path.
   pipeline: lazy(() => import('@/views/PipelineWindow.vue')),
   // A note in the app a plugin offers for its type (IMP-226): its path.

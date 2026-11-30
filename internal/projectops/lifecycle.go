@@ -113,6 +113,7 @@ func Delete(v *vault.Vault, idx *index.Index, ps *projects.Store, tokens *auth.S
 			}
 		}
 		res.TrashID, res.Removed, err = bin.DiscardProject(clean, meta)
+		v.ForgetBasesAndCanvases()
 	} else {
 		res.Removed, err = v.DeleteProject(clean)
 	}

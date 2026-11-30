@@ -97,7 +97,7 @@ func TestHTTPManifest_ListsReadableNotesWithETags(t *testing.T) {
 		}
 	}
 
-	entries, err := al.Tail(5)
+	entries, err := al.TailFiltered(audit.TailOpts{Limit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -303,6 +303,9 @@ limit or the audit.
   Mermaid for mind maps, fishbones, Venns and Gantts, an SVG of its own for
   matrices) and the pipelines' drawing and editor, loaded by the first
   note that shows one ([diagrams](../diagrams.md))
+- **plancia-calendar** for the calendars of the notes (month, week, day
+  and list, and their editor), loaded by the first note that shows one;
+  the times come from the server ([calendars](../calendars.md))
 - **vue-i18n** with catalogues precompiled at build time from
   `internal/i18n/catalogs/` (shared with the Go side); a strict CSP
   (`script-src 'self'`, no eval) is enforced
@@ -328,6 +331,21 @@ block under the diagram for Obsidian; **Save** writes the block back in
 its note. The **+** of a folder makes a diagram note, empty or from a
 ready template. A ```` ```mermaid ```` block of a note and an Obsidian
 canvas have **Convert to a diagram**.
+
+## Calendars
+
+A ```` ```calendar ```` block of a note is drawn where it stands, in a
+month, a week, a day or a list, its times worked out by the server
+([calendars](../calendars.md#in-the-web-ui)). An event's note opens its
+note; **Code** shows the YAML. **Edit** opens the calendar window, where
+a click makes an event or opens one, a time drags to another day or hour,
+and a change to a repeated event asks whether it is for that time, that
+time and the following, or all; **Save** writes the block back in its
+note. The **+** of a folder makes a calendar note. **Import .ics** adds
+the events of a file to the calendar being edited, and lists what stayed
+out; **Calendar link**, where the admin turned the links on, makes the
+address a phone's calendar subscribes to ([calendars](../calendars.md#calendar-links)).
+**Admin → Calendar links** lists them, and revokes any.
 
 ## Pipelines
 

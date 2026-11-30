@@ -604,13 +604,9 @@ func withoutDesign(content []byte) []byte {
 // writeLayoutNote writes the note, in the index, the audit log and the
 // events as an edit of the note is, and answers with body(its new etag).
 func (r *Router) writeLayoutNote(w http.ResponseWriter, req *http.Request, user *RequestUser, rel string, content []byte, body func(etag string) any) {
-	if err := r.writeAndIndex(rel, content); err != nil {
-		WriteError(w, http.StatusInternalServerError, CodeServerInternal, "write: "+err.Error())
-		return
-	}
-	fresh, err := r.deps.Vault.Load(rel)
+	fresh, err := r.writeAndIndex(rel, content)
 	if err != nil {
-		writeLoadError(w, err)
+		WriteError(w, http.StatusInternalServerError, CodeServerInternal, "write: "+err.Error())
 		return
 	}
 	r.auditNote(req, audit.ActionUpdate, user, rel, "", int64(len(content)))

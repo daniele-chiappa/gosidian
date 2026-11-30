@@ -193,6 +193,7 @@
     "window_title": "Nouvelle note · {name}",
     "root": "(racine du vault)",
     "kind_diagram": "Diagramme",
+    "kind_calendar": "Calendrier",
     "diagram_kind": "Type de diagramme",
     "err_exists": "{path} existe déjà : choisissez un autre nom.",
     "kind_layout": "Mise en page",
@@ -672,6 +673,9 @@
       "launch": "Lancement",
       "golive": "Mise en service"
     }
+  },
+  "calendar": {
+    "window_title": "Calendrier · {name}"
   },
   "views": {
     "no_rows": "Aucune note correspondante.",

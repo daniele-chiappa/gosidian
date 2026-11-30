@@ -114,24 +114,43 @@ type AccessConfig struct {
 // "team:<name>:<level>"), for the access views that show a user why they
 // see a project.
 func (p Principal) Explain(project string, cfg AccessConfig) (Level, []string) {
+	var via []string
+	lvl := p.level(project, cfg, &via) // before via is read
+	return lvl, via
+}
+
+// Level is Explain without the reasons, which it does not build: it runs
+// for every project, and often every note, a request reads.
+func (p Principal) Level(project string, cfg AccessConfig) Level {
+	return p.level(project, cfg, nil)
+}
+
+// level computes the principal's level on the project, appending the
+// reasons to via when via is not nil.
+func (p Principal) level(project string, cfg AccessConfig, via *[]string) Level {
+	reason := func(r string) {
+		if via != nil {
+			*via = append(*via, r)
+		}
+	}
 	if p.Role == webauth.RoleOwner {
-		return LevelAdmin, []string{"owner"}
+		reason("owner")
+		return LevelAdmin
 	}
 	vis := VisibilityPrivate
 	if cfg.Visibility != nil {
 		vis = cfg.Visibility(project)
 	}
 	lvl := LevelNone
-	var via []string
 	if !p.Restricted {
 		switch vis {
 		case VisibilityPublic:
 			lvl = LevelRead
-			via = append(via, "public")
+			reason("public")
 		case VisibilityInternal:
 			if p.Role == webauth.RoleMember {
 				lvl = LevelRead
-				via = append(via, "internal")
+				reason("internal")
 			}
 		}
 	}
@@ -145,19 +164,13 @@ func (p Principal) Explain(project string, cfg AccessConfig) (Level, []string) {
 			if g.Level > lvl {
 				lvl = g.Level
 			}
-			via = append(via, g.Via)
+			reason(g.Via)
 		}
 	}
 	// Role ceiling: guests read at most, whatever the grant says.
 	if p.Role == webauth.RoleGuest && lvl > LevelRead {
 		lvl = LevelRead
 	}
-	return lvl, via
-}
-
-// Level is Explain without the reasons.
-func (p Principal) Level(project string, cfg AccessConfig) Level {
-	lvl, _ := p.Explain(project, cfg)
 	return lvl
 }
 

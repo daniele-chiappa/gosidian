@@ -133,7 +133,7 @@ func llmDescribeMedia(ctx context.Context, env *Env, with map[string]any) (any, 
 	skipped, unreadable, excluded := 0, 0, 0
 	for _, mp := range paths {
 		note, err := host.ReadNote(env.Project, mp)
-		if err != nil || !isMediaOf(note.Frontmatter, article) {
+		if err != nil || !isMediaOf(note, article) {
 			continue
 		}
 		if strings.TrimSpace(note.Body) != "" && !truthy(with["redo"]) {

@@ -51,8 +51,7 @@ func (r *Router) storeAttachment(req *http.Request, data []byte, filename, proje
 	return res, nil
 }
 
-// handleAttach mirrors the v1.x /api/attach route used by the editor
-// paste/drop flow. Multipart upload, optional ?project= (defaults to
+// handleAttach serves the editor's paste/drop flow. Multipart upload, optional ?project= (defaults to
 // the active project tracked client-side, but null is fine — Store
 // drops the file in the vault root attachments/ if absent), returns
 // the markdown embed string ready to splice into the editor.
@@ -188,7 +187,7 @@ func (r *Router) readAttachUpload(w http.ResponseWriter, req *http.Request) (dat
 	if err != nil {
 		return nil, nil, http.StatusUnsupportedMediaType, err.Error()
 	}
-	return read, &attachHeader{Filename: h.Filename, Size: h.Size, MIME: mime, IsImage: isImage}, 0, ""
+	return read, &attachHeader{Filename: h.Filename, MIME: mime, IsImage: isImage}, 0, ""
 }
 
 // attachHeader is a minimal projection of multipart.FileHeader so the
@@ -196,7 +195,6 @@ func (r *Router) readAttachUpload(w http.ResponseWriter, req *http.Request) (dat
 // callers.
 type attachHeader struct {
 	Filename string
-	Size     int64
 	MIME     string // from the validated extension
 	IsImage  bool
 }

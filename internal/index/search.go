@@ -2,7 +2,9 @@ package index
 
 import (
 	"database/sql"
+	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // SearchHit is one ranked search result.
@@ -55,12 +57,19 @@ func (i *Index) NotesByPrefix(prefix string) ([]NoteRow, error) {
 	if prefix == "" {
 		return i.AllNotes()
 	}
-	like := strings.ReplaceAll(prefix, "%", `\%`)
-	like = strings.ReplaceAll(like, "_", `\_`) + "/%"
-	rows, err := i.db.Query(
-		`SELECT id, path, title FROM notes WHERE path LIKE ? ESCAPE '\' ORDER BY path`,
-		like,
-	)
+	return i.noteRows(`SELECT id, path, title FROM notes WHERE path LIKE ? ESCAPE '\' ORDER BY path`, likeUnder(prefix))
+}
+
+// NotesAtOrUnder returns the note at p and the notes under p + "/", by
+// path. LIKE ignores ASCII case: a caller wanting the exact folder filters
+// the rows again.
+func (i *Index) NotesAtOrUnder(p string) ([]NoteRow, error) {
+	return i.noteRows(`SELECT id, path, title FROM notes WHERE path = ? OR path LIKE ? ESCAPE '\' ORDER BY path`, p, likeUnder(p))
+}
+
+// noteRows runs a query of id, path and title.
+func (i *Index) noteRows(query string, args ...any) ([]NoteRow, error) {
+	rows, err := i.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -86,8 +95,7 @@ type FolderStats struct {
 
 // FolderStats returns the stats of the notes under prefix + "/".
 func (i *Index) FolderStats(prefix string, over int64) (FolderStats, error) {
-	like := strings.ReplaceAll(prefix, "%", `\%`)
-	like = strings.ReplaceAll(like, "_", `\_`) + "/%"
+	like := likeUnder(prefix)
 	var st FolderStats
 	err := i.db.QueryRow(
 		`SELECT COUNT(*), COALESCE(SUM(size), 0), COALESCE(SUM(size > ?), 0) FROM notes WHERE path LIKE ? ESCAPE '\'`,
@@ -104,20 +112,7 @@ func (i *Index) NoteCount() (int, error) {
 }
 
 func (i *Index) AllNotes() ([]NoteRow, error) {
-	rows, err := i.db.Query(`SELECT id, path, title FROM notes ORDER BY path`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []NoteRow
-	for rows.Next() {
-		var n NoteRow
-		if err := rows.Scan(&n.ID, &n.Path, &n.Title); err != nil {
-			return nil, err
-		}
-		out = append(out, n)
-	}
-	return out, rows.Err()
+	return i.noteRows(`SELECT id, path, title FROM notes ORDER BY path`)
 }
 
 type TagCount struct {
@@ -149,8 +144,7 @@ func (i *Index) TagsByProject(project string) ([]TagCount, error) {
 	if project == "" {
 		return i.Tags()
 	}
-	like := strings.ReplaceAll(project, "%", `\%`)
-	like = strings.ReplaceAll(like, "_", `\_`) + "/%"
+	like := likeUnder(project)
 	rows, err := i.db.Query(`
         SELECT t.tag, COUNT(*) c
         FROM tags t JOIN notes n ON n.id = t.note_id
@@ -181,28 +175,23 @@ type RecentNote struct {
 }
 
 // RecentNotes returns notes ordered by descending mtime, optionally scoped to
-// a project (top-level folder) and to mtime >= since. An empty project
-// matches all notes; a since of 0 means "no lower bound".
-func (i *Index) RecentNotes(project string, since int64, limit int) ([]RecentNote, error) {
+// a project (top-level folder) and to mtime >= since, without the notes of
+// the projects in exclude. An empty project matches all notes; a since of
+// 0 means "no lower bound".
+func (i *Index) RecentNotes(project string, since int64, limit int, exclude ...string) ([]RecentNote, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	limit = min(limit, 500)
-	var (
-		rows *sql.Rows
-		err  error
-	)
-	if project == "" {
-		rows, err = i.db.Query(
-			`SELECT path, title, mtime FROM notes WHERE mtime >= ? ORDER BY mtime DESC, path LIMIT ?`,
-			since, limit,
-		)
-	} else {
-		rows, err = i.db.Query(
-			`SELECT path, title, mtime FROM notes WHERE path LIKE ? ESCAPE '\' AND mtime >= ? ORDER BY mtime DESC, path LIMIT ?`,
-			likeUnder(project), since, limit,
-		)
+	var projects []string
+	if project != "" {
+		projects = []string{project}
 	}
+	scope, args := scopeClause(projects, exclude)
+	rows, err := i.db.Query(
+		`SELECT n.path, n.title, n.mtime FROM notes n WHERE n.mtime >= ?`+scope+` ORDER BY n.mtime DESC, n.path LIMIT ?`,
+		append(append([]any{since}, args...), limit)...,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -273,8 +262,7 @@ func (i *Index) StaleNotes(project string, before int64, limit int, excludeClose
 	q := `SELECT n.path, n.title, n.mtime, ` + closedNoteExpr + ` FROM notes n WHERE n.mtime < ?`
 	args := []any{before}
 	if project != "" {
-		like := strings.ReplaceAll(project, "%", `\%`)
-		like = strings.ReplaceAll(like, "_", `\_`) + "/%"
+		like := likeUnder(project)
 		q += ` AND n.path LIKE ? ESCAPE '\'`
 		args = append(args, like)
 	}
@@ -357,14 +345,42 @@ func (i *Index) NotesByTagInProject(tag, project string) ([]NoteRow, error) {
 	if project == "" {
 		return i.NotesByTag(tag)
 	}
-	like := strings.ReplaceAll(project, "%", `\%`)
-	like = strings.ReplaceAll(like, "_", `\_`) + "/%"
+	like := likeUnder(project)
 	rows, err := i.db.Query(`
         SELECT n.id, n.path, n.title
         FROM notes n JOIN tags t ON t.note_id = n.id
         WHERE t.tag = ? AND n.path LIKE ? ESCAPE '\'
         ORDER BY n.path
     `, tag, like)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []NoteRow
+	for rows.Next() {
+		var n NoteRow
+		if err := rows.Scan(&n.ID, &n.Path, &n.Title); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// NotesOfType returns the notes of type t under project, every project
+// when it is empty, by path. The type is the one parser.HasType and
+// memory_query read (IMP-247): the frontmatter's type, a scalar or a list's
+// items, or without the key a tag type:<t>, whatever the case.
+func (i *Index) NotesOfType(t, project string) ([]NoteRow, error) {
+	q := `SELECT n.id, n.path, n.title FROM notes n
+        WHERE EXISTS (SELECT 1 FROM note_fields f
+            WHERE f.note_id = n.id AND f.key = 'type' AND f.value = ? COLLATE NOCASE)`
+	args := []any{t}
+	if project != "" {
+		q += ` AND n.path LIKE ? ESCAPE '\'`
+		args = append(args, likeUnder(project))
+	}
+	rows, err := i.db.Query(q+` ORDER BY n.path`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -396,19 +412,31 @@ func (i *Index) NotesByTagInProject(tag, project string) ([]NoteRow, error) {
 // the (fs-aware, on-demand) broken-wikilink lint rule's job. Same-note links
 // ([[#heading]], see IsSelfLink) and scaffold placeholders in templates
 // ([[{{PROJECT}}/...]], see IsPlaceholder) are unresolved by design too and
-// never count.
+// never count. A suffix is literal text, not empty, matched in any case.
 func (i *Index) MaintenanceCounts(project string, staleBefore int64, excludeSuffixes []string) (brokenLinks, staleCount int, err error) {
-	like := strings.ReplaceAll(project, "%", `\%`)
-	like = strings.ReplaceAll(like, "_", `\_`) + "/%"
+	like := likeUnder(project)
 
-	brokenQ := `SELECT COUNT(*) FROM links JOIN notes ON links.src_id = notes.id
-		 WHERE links.target_path IS NULL AND notes.path LIKE ? ESCAPE '\'
+	// The project's notes first, then their links (CROSS JOIN keeps that
+	// order): the vault's unresolved links far outnumber one project's
+	// links. The suffixes are compared on the target's last characters,
+	// one IN per length, instead of a LIKE each.
+	brokenQ := `SELECT COUNT(*) FROM notes CROSS JOIN links ON links.src_id = notes.id
+		 WHERE notes.path LIKE ? ESCAPE '\' AND links.target_path IS NULL
 		 AND ltrim(links.target) NOT LIKE '#%'
 		 AND links.target NOT LIKE '%{{%}}%'`
 	args := []any{like}
+	byLen := map[int][]any{}
+	var lens []int
 	for _, suf := range excludeSuffixes {
-		brokenQ += ` AND lower(links.target) NOT LIKE ?`
-		args = append(args, "%"+strings.ToLower(suf))
+		n := utf8.RuneCountInString(suf)
+		if byLen[n] == nil {
+			lens = append(lens, n)
+		}
+		byLen[n] = append(byLen[n], strings.ToLower(suf))
+	}
+	for _, n := range lens {
+		brokenQ += fmt.Sprintf(` AND lower(substr(links.target, -%d)) NOT IN (%s)`, n, placeholders(len(byLen[n])))
+		args = append(args, byLen[n]...)
 	}
 	if err = i.db.QueryRow(brokenQ, args...).Scan(&brokenLinks); err != nil {
 		return 0, 0, err

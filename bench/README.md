@@ -113,6 +113,55 @@ tool's bytes. `reference` sets it to the medians of the results given and
 keeps each number's room and objective; with `-only` it moves just the
 metrics named, and the file keeps the move (when, why, from what).
 
+### The queue of the performance tests
+
+Where several projects time their tests on one machine, a queue keeps
+them from slowing each other: its client, `perf-slot run [OPTIONS] --
+COMMAND`, runs the command when its turn comes and frees the turn when
+it ends. With `perf-slot` on the PATH, `run.sh` measures through it: the
+measure only, after the builds and the large vault. Each kind of measure
+has a label of its own, so the queue learns how long it takes:
+
+| Label | What | Options |
+|---|---|---|
+| `guard` | `guard.sh` before a tag | `--release`: ahead of the other tests, one at a time (`GUARD_SLOT`) |
+| `bench-base` | the nightly run's stage `base` | `GUARD_SLOT='--label bench-base'` |
+| `bench-base-run` | `run.sh` by hand: a comparison, a milestone's runs | the default of `BENCH_BASE_SLOT` |
+| `go-bench-scan` | `BenchmarkScanInto`, before and after, for benchstat | by hand, see below |
+| `go-bench-search` | the `BenchmarkSearch…` of `internal/index` and `internal/vault` | by hand, see below |
+
+`BENCH_BASE_SLOT` holds the client's options (`off`: outside the queue).
+Inside a slot already (`PERF_SLOT` set) `run.sh` takes no other, so a
+script that queues itself can call it. When the queue does not answer,
+the client runs the measure anyway with `PERF_SLOT=none`: the results
+record it (`machine.slot`), `check` prints `SLOT none`, `compare` writes
+"outside the queue" next to the date, and `reference` refuses them. When
+the queue leaves the measure undone (exit 75: the wait past `--max-wait`
+or too many tickets; 64: a wrong token; 69: no answer with `--require`),
+the guard exits with that code and measures nothing. The queue keeps the
+tests apart from each other, not from the rest of the machine's load: the
+guard still waits for the load to go under 4 first.
+
+During a slot the queue's host can also keep the rest of the machine off
+some cores and give them to the test. The test is the processes under the
+client, and the containers whose first process has `PERF_SLOT_TICKET` in
+its environment: theirs are containerd-shim's children, not the client's.
+`base` passes it (`-e PERF_SLOT_TICKET`, which copies the bench's own) to
+every container it starts, the measured server, the browser and the
+helpers; outside a slot it sets nothing. A container started for a
+measure by hand needs the same, or it runs with the rest of the machine.
+
+No script runs the Go benchmarks: a comparison builds the test binaries
+of the two versions, then runs them in turn, ten rounds, and compares the
+two files with benchstat. Only the rounds go through the queue, one
+ticket for all of them:
+
+```bash
+perf-slot run --label go-bench-scan -- sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do
+  for t in before after; do ./vault-$t.test -test.run "^$" -test.bench "BenchmarkScanInto$" -test.count 1 >>scan-$t.txt; done
+done'
+```
+
 ## Running the backlog benchmark
 
 A backlog is where database notes should matter most: "what is still

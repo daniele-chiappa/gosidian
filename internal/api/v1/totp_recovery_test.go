@@ -44,6 +44,17 @@ func enrolOwnerTOTP(t *testing.T, f *notesFixture) (secret string, codes []strin
 	return enr.Secret, out.RecoveryCodes
 }
 
+// clearOfStepEdge waits, when the current 30-second TOTP step ends within
+// 5 seconds, for the next one: a test that tells the code of now from the
+// next step's, a code being good once (IMP-250), must not see the step
+// change between two of its requests.
+func clearOfStepEdge(t *testing.T) {
+	t.Helper()
+	if left := 30 - time.Now().Unix()%30; left < 5 {
+		time.Sleep(time.Duration(left)*time.Second + 100*time.Millisecond)
+	}
+}
+
 func loginBody(username, password, code string) string {
 	return fmt.Sprintf(`{"username":%q,"password":%q,"totp":%q}`, username, password, code)
 }
@@ -102,6 +113,7 @@ func TestTOTPRecoveryRegen(t *testing.T) {
 	if rec := f.doAuthRecorder(http.MethodPost, "/api/v1/totp/recovery-codes", `{"code":"000000"}`, nil); rec.code != http.StatusForbidden {
 		t.Fatalf("not enrolled: status %d want 403: %s", rec.code, rec.body)
 	}
+	clearOfStepEdge(t)
 	secret, old := enrolOwnerTOTP(t, f)
 	if rec := f.doAuthRecorder(http.MethodPost, "/api/v1/totp/recovery-codes", `{}`, nil); rec.code != http.StatusBadRequest {
 		t.Errorf("missing code: status %d want 400", rec.code)
@@ -109,10 +121,19 @@ func TestTOTPRecoveryRegen(t *testing.T) {
 	if rec := f.doAuthRecorder(http.MethodPost, "/api/v1/totp/recovery-codes", `{"code":"000000"}`, nil); rec.code != http.StatusBadRequest {
 		t.Errorf("wrong code: status %d want 400: %s", rec.code, rec.body)
 	}
-	code, _ := totp.GenerateCode(secret, time.Now())
+	// The code that confirmed the enrolment is used (IMP-250); the next one
+	// renews the codes, once.
+	used, _ := totp.GenerateCode(secret, time.Now())
+	if rec := f.doAuthRecorder(http.MethodPost, "/api/v1/totp/recovery-codes", `{"code":"`+used+`"}`, nil); rec.code != http.StatusBadRequest {
+		t.Errorf("the enrolment's code: status %d want 400: %s", rec.code, rec.body)
+	}
+	code, _ := totp.GenerateCode(secret, time.Now().Add(30*time.Second))
 	rec := f.doAuthRecorder(http.MethodPost, "/api/v1/totp/recovery-codes", `{"code":"`+code+`"}`, nil)
 	if rec.code != http.StatusOK {
 		t.Fatalf("regen status %d: %s", rec.code, rec.body)
+	}
+	if again := f.doAuthRecorder(http.MethodPost, "/api/v1/totp/recovery-codes", `{"code":"`+code+`"}`, nil); again.code != http.StatusBadRequest {
+		t.Errorf("the same code again: status %d want 400", again.code)
 	}
 	var out struct {
 		RecoveryCodes []string `json:"recovery_codes"`
@@ -227,13 +248,15 @@ func TestSecondFactorAccountLimiter(t *testing.T) {
 		LoginWindow = prevWin
 	}()
 	f.webauth.SetTOTPMode(webauth.TOTPOptional)
+	clearOfStepEdge(t)
 	secret, _ := enrolOwnerTOTP(t, f)
 	loginFrom := func(ip, body string) *httptest.ResponseRecorder {
 		return f.request(http.MethodPost, "/api/v1/login", body, map[string]string{"X-Forwarded-For": ip})
 	}
 	wrongPassword := loginBody("owner", "nope", "000000")
 	wrongCode := loginBody("owner", "supersecret", "000000")
-	code, _ := totp.GenerateCode(secret, time.Now())
+	// The next code: the current one confirmed the enrolment (IMP-250).
+	code, _ := totp.GenerateCode(secret, time.Now().Add(30*time.Second))
 	right := loginBody("owner", "supersecret", code)
 
 	// A stranger rotating IPs with bad passwords cannot lock the account.

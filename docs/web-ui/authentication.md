@@ -240,8 +240,24 @@ Confirming the enrollment also issues **8 single-use recovery codes**
 of a TOTP: type it in the same field of the login form. A session opened
 with a recovery code shows a banner with the remaining count. The set
 can be regenerated at any time from **Settings → Two-factor** by
-entering a current TOTP code; every previous code stops working. The
-server stores only bcrypt hashes of the codes.
+entering a current TOTP code; every previous code stops working.
+
+The server stores only an HMAC-SHA256 of each code, keyed with the
+account's TOTP secret. The accounts file holds that secret already, so
+a slower hash would protect nothing more, and a code is checked in
+microseconds, as a TOTP is. Codes
+issued by an older version keep their bcrypt hash, and its slower
+check, until the set is regenerated.
+
+### A code is good once
+
+The server accepts the code of the current 30-second step and of the
+step before and after it, so a phone clock a little off still works. It
+remembers the last step each account used and refuses a code of that
+step or an earlier one: a code seen over a shoulder, or in a log, cannot
+sign in a second time. The sign-in, the recovery codes' renewal and the
+enrollment's confirmation share the steps, so two of them within 30
+seconds need two codes: wait for the next one.
 
 ### Lost authenticator: resetting two-factor
 
@@ -275,6 +291,18 @@ guess at the 6-digit code is capped per account. A wrong TOTP on the
 recovery-code regeneration counts too, and so does a wrong password
 confirming a sensitive action (see [Confirming sensitive
 actions](#confirming-sensitive-actions)).
+
+Every refused sign-in answers "invalid credentials" and takes the time of
+a bcrypt comparison, even for a name with no account, so neither the
+answer nor its time tells which names exist. A disabled account is said
+(in the audit) only after the right password. With LDAP on, a name with
+no local account is checked against the directory, and that check takes
+the directory's time. A wrong second factor, TOTP or recovery code,
+adds microseconds to a wrong password's time, so the time does not tell
+that the password was right either (except for recovery codes issued by
+an older version, until they are regenerated); the account limiter
+above, which only the right password feeds, still closes the account
+after its failures.
 
 ## LDAP / Active Directory login
 

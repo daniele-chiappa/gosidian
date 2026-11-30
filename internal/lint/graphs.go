@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/gosidian/gosidian/internal/graphspec"
-	"github.com/gosidian/gosidian/internal/parser"
 )
 
 // checkGraphs reports the ```graph blocks (IMP-183) that do not read as a
@@ -24,7 +23,7 @@ func checkGraphs(_ context.Context, l *Linter, project string) ([]Issue, error) 
 			continue
 		}
 		blocks := graphspec.Find(n.Content)
-		if noteHasType(parser.ParseFrontmatterFields(rawFrontmatter(n)), graphspec.NoteType) && len(blocks) != 1 {
+		if noteHasType(rawFrontmatter(n), graphspec.NoteType) && len(blocks) != 1 {
 			issues = append(issues, Issue{
 				Severity: SeverityWarning, File: n.Path, Rule: "graph-invalid",
 				Message: fmt.Sprintf("a note type: graph holds one ```graph block, this one %d", len(blocks)),

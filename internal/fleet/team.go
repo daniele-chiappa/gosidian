@@ -879,8 +879,7 @@ func ProfilesFrom(load func(path string) ([]byte, error)) Profiles {
 		if err != nil {
 			return "", errors.New("no note of the project")
 		}
-		typ, _ := parser.ParseFrontmatterFields(parser.ExtractFrontmatterRaw(content))["type"].(string)
-		if strings.TrimSpace(typ) != ProfileType {
+		if !parser.HasType(parser.ExtractFrontmatterRaw(content), ProfileType) {
 			return "", errors.New("no note type: profile")
 		}
 		blocks := FindProfiles(content)

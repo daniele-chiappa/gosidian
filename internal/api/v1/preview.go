@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"bytes"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gosidian/gosidian/internal/authz"
+	"github.com/gosidian/gosidian/internal/calendar"
 	"github.com/gosidian/gosidian/internal/dbschema"
 	"github.com/gosidian/gosidian/internal/diagram"
 	"github.com/gosidian/gosidian/internal/index"
@@ -24,17 +26,6 @@ func withNoteExts(target string) []string {
 		out = append(out, target+e)
 	}
 	return out
-}
-
-// pathWithNoteExt reports whether path equals target plus one of the
-// recognised note extensions (extension-less wikilink form).
-func pathWithNoteExt(path, target string) bool {
-	for _, e := range vault.NoteExtensions() {
-		if path == target+e {
-			return true
-		}
-	}
-	return false
 }
 
 // previewRequest carries raw markdown from the editor split-pane.
@@ -61,15 +52,15 @@ type previewResponse struct {
 	// included, as its other links are: the target as written (heading
 	// included, alias left out) → the note's path. The SPA draws the
 	// diagrams and opens these; a target that resolves to no note the
-	// reader may see is not there (IMP-169).
+	// reader may see is not there (IMP-169). The notes of the events of its
+	// calendars are in it too (IMP-240).
 	DiagramLinks map[string]string `json:"diagram_links,omitempty"`
 	// Cut is the cut view, when asked: HTML is then empty.
 	Cut *cutResponse `json:"cut,omitempty"`
 }
 
 // handlePreview renders markdown to HTML through the same parser
-// stack used by the v1.x HTML handlers and the MCP `memory_get`
-// rendered-body output. Wikilinks are resolved against the live
+// stack as the MCP `memory_get` rendered-body output. Wikilinks are resolved against the live
 // index so the preview shows resolved links and dangling-link
 // indicators identically to the read view.
 func (r *Router) handlePreview(w http.ResponseWriter, req *http.Request) {
@@ -127,10 +118,16 @@ func (r *Router) handlePreview(w http.ResponseWriter, req *http.Request) {
 	WriteJSON(w, http.StatusOK, previewResponse{HTML: html, Views: data, DiagramLinks: diagramLinks(md, resolver)})
 }
 
-// diagramLinks resolves the [[links]] of the diagrams in md; nil without any.
+// diagramLinks resolves the [[links]] of the diagrams and the calendars in
+// md; nil without any.
 func diagramLinks(md []byte, resolver previewResolver) map[string]string {
 	var out map[string]string
-	for _, l := range diagram.LinksIn(md) {
+	links := diagram.LinksIn(md)
+	// A note that never says the word pays no search for calendars (ADR-040).
+	if bytes.Contains(md, []byte(calendar.Lang)) {
+		links = append(links, calendar.LinksIn(md)...)
+	}
+	for _, l := range links {
 		note, _, _ := strings.Cut(l.Target, "#")
 		if note == "" {
 			continue
@@ -173,9 +170,11 @@ func (pr previewResolver) Resolve(target string) string {
 			return n.Path
 		}
 	}
+	// A note inside a folder named target, by its title (the paths were
+	// tried above).
 	if rows, err := r.deps.Index.NotesByPrefix(target); err == nil {
 		for _, n := range rows {
-			if (n.Path == target || pathWithNoteExt(n.Path, target) || n.Title == target) && r.canSee(pr.p, n.Path) {
+			if n.Title == target && r.canSee(pr.p, n.Path) {
 				return n.Path
 			}
 		}
@@ -263,12 +262,19 @@ func (r *Router) viewLoad(p authz.Principal) func(path string) ([]byte, bool) {
 }
 
 // viewQuery runs the query of a view with the reader's scope, as
-// POST /query does: a view never shows a note its reader cannot see.
+// POST /query does: a view never shows a note its reader cannot see. The
+// scope and the access are worked out at the first query, for the request:
+// the rollups of a database query once per row and field.
 func (r *Router) viewQuery(p authz.Principal) views.QueryFunc {
+	var scope []string
+	var visible func(string) bool
 	return func(o index.QueryOptions) ([]index.QueryHit, int, error) {
-		scope, err := r.searchScope(p, "")
-		if err != nil {
-			return nil, 0, err
+		if visible == nil {
+			s, err := r.searchScope(p, "")
+			if err != nil {
+				return nil, 0, err
+			}
+			scope, visible = s, r.visibleFn(p)
 		}
 		o.Projects = scope
 		hits, total, err := r.deps.Index.Query(o)
@@ -277,7 +283,7 @@ func (r *Router) viewQuery(p authz.Principal) views.QueryFunc {
 		}
 		out := hits[:0]
 		for _, h := range hits {
-			if !r.canSee(p, h.Path) {
+			if !visible(h.Path) {
 				total--
 				continue
 			}

@@ -237,3 +237,31 @@ func TestStore_AccessLookupsCheckTheFileOncePerInterval(t *testing.T) {
 		t.Error("after a reload the lookup sees the change")
 	}
 }
+
+// A grant removed by another process stops counting even when the file it
+// wrote has the time of the one the store read: it is another file
+// (statefile.Check).
+func TestStore_GrantRemovedElsewhereInTheSameTick(t *testing.T) {
+	prev := staleCheckEvery
+	staleCheckEvery = 0
+	t.Cleanup(func() { staleCheckEvery = prev })
+	path := filepath.Join(t.TempDir(), "projects.json")
+	s1, _ := Open(path)
+	if err := s1.SetMember("p", "u1", LevelWrite); err != nil {
+		t.Fatal(err)
+	}
+	if lvl, ok := s1.MemberLevel("p", "u1"); !ok || lvl != LevelWrite {
+		t.Fatalf("before: %q %v", lvl, ok)
+	}
+	before, _ := os.Stat(path)
+	s2, _ := Open(path)
+	if err := s2.RemoveMember("p", "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if lvl, ok := s1.MemberLevel("p", "u1"); ok {
+		t.Errorf("a grant removed elsewhere still counts: %q", lvl)
+	}
+}

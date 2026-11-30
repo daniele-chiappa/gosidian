@@ -1,0 +1,189 @@
+{
+ "yaml": "calendar: 1\ntimezone: Europe/Rome\nevents:\n  - title: Lezione di fotografia\n    id: lezione\n    date: 2026-11-24\n    time: 18:00-19:30\n    repeat: {every: week, on: [tue, fri], until: 2027-06-30}\n    skip: [2026-12-08]\n    pause:\n      - {from: 2026-12-22, to: 2027-01-06}\n    place: Sala grande\n    note: \"[[demo-calendario/programma]]\"\n  - title: Riunione di redazione\n    id: redazione\n    date: 2026-11-23\n    time: 10:00-11:00\n    repeat: {every: 2 weeks, on: mon}\n  - title: Turno in libreria\n    id: turno\n    date: 2026-11-02\n    time: 15:00-19:00\n    repeat: {every: week, on: [mon, wed], cycle: {on: 3, off: 1}}\n  - title: Mercatino\n    id: mercatino\n    from: 2026-11-28\n    to: 2026-11-29\n    place: Piazza del mercato\n  - title: Consegna del catalogo\n    id: catalogo\n    date: 2026-11-27\n",
+ "ranges": {
+  "2026-11-23..2026-11-29": {
+   "line": 0,
+   "timezone": "Europe/Rome",
+   "times": [
+    {
+     "event": 1,
+     "id": "redazione",
+     "title": "Riunione di redazione",
+     "start": "2026-11-23T10:00:00+01:00",
+     "end": "2026-11-23T11:00:00+01:00",
+     "repeats": true
+    },
+    {
+     "event": 0,
+     "id": "lezione",
+     "title": "Lezione di fotografia",
+     "start": "2026-11-24T18:00:00+01:00",
+     "end": "2026-11-24T19:30:00+01:00",
+     "place": "Sala grande",
+     "link": "[[demo-calendario/programma]]",
+     "repeats": true
+    },
+    {
+     "event": 4,
+     "id": "catalogo",
+     "title": "Consegna del catalogo",
+     "start": "2026-11-27",
+     "all_day": true
+    },
+    {
+     "event": 0,
+     "id": "lezione",
+     "title": "Lezione di fotografia",
+     "start": "2026-11-27T18:00:00+01:00",
+     "end": "2026-11-27T19:30:00+01:00",
+     "place": "Sala grande",
+     "link": "[[demo-calendario/programma]]",
+     "repeats": true
+    },
+    {
+     "event": 3,
+     "id": "mercatino",
+     "title": "Mercatino",
+     "start": "2026-11-28",
+     "end": "2026-11-29",
+     "all_day": true,
+     "place": "Piazza del mercato"
+    }
+   ]
+  },
+  "2026-10-26..2026-12-06": {
+   "line": 0,
+   "timezone": "Europe/Rome",
+   "times": [
+    {
+     "event": 2,
+     "id": "turno",
+     "title": "Turno in libreria",
+     "start": "2026-11-02T15:00:00+01:00",
+     "end": "2026-11-02T19:00:00+01:00",
+     "repeats": true
+    },
+    {
+     "event": 2,
+     "id": "turno",
+     "title": "Turno in libreria",
+     "start": "2026-11-04T15:00:00+01:00",
+     "end": "2026-11-04T19:00:00+01:00",
+     "repeats": true
+    },
+    {
+     "event": 2,
+     "id": "turno",
+     "title": "Turno in libreria",
+     "start": "2026-11-09T15:00:00+01:00",
+     "end": "2026-11-09T19:00:00+01:00",
+     "repeats": true
+    },
+    {
+     "event": 2,
+     "id": "turno",
+     "title": "Turno in libreria",
+     "start": "2026-11-11T15:00:00+01:00",
+     "end": "2026-11-11T19:00:00+01:00",
+     "repeats": true
+    },
+    {
+     "event": 2,
+     "id": "turno",
+     "title": "Turno in libreria",
+     "start": "2026-11-16T15:00:00+01:00",
+     "end": "2026-11-16T19:00:00+01:00",
+     "repeats": true
+    },
+    {
+     "event": 2,
+     "id": "turno",
+     "title": "Turno in libreria",
+     "start": "2026-11-18T15:00:00+01:00",
+     "end": "2026-11-18T19:00:00+01:00",
+     "repeats": true
+    },
+    {
+     "event": 1,
+     "id": "redazione",
+     "title": "Riunione di redazione",
+     "start": "2026-11-23T10:00:00+01:00",
+     "end": "2026-11-23T11:00:00+01:00",
+     "repeats": true
+    },
+    {
+     "event": 0,
+     "id": "lezione",
+     "title": "Lezione di fotografia",
+     "start": "2026-11-24T18:00:00+01:00",
+     "end": "2026-11-24T19:30:00+01:00",
+     "place": "Sala grande",
+     "link": "[[demo-calendario/programma]]",
+     "repeats": true
+    },
+    {
+     "event": 4,
+     "id": "catalogo",
+     "title": "Consegna del catalogo",
+     "start": "2026-11-27",
+     "all_day": true
+    },
+    {
+     "event": 0,
+     "id": "lezione",
+     "title": "Lezione di fotografia",
+     "start": "2026-11-27T18:00:00+01:00",
+     "end": "2026-11-27T19:30:00+01:00",
+     "place": "Sala grande",
+     "link": "[[demo-calendario/programma]]",
+     "repeats": true
+    },
+    {
+     "event": 3,
+     "id": "mercatino",
+     "title": "Mercatino",
+     "start": "2026-11-28",
+     "end": "2026-11-29",
+     "all_day": true,
+     "place": "Piazza del mercato"
+    },
+    {
+     "event": 2,
+     "id": "turno",
+     "title": "Turno in libreria",
+     "start": "2026-11-30T15:00:00+01:00",
+     "end": "2026-11-30T19:00:00+01:00",
+     "repeats": true
+    },
+    {
+     "event": 0,
+     "id": "lezione",
+     "title": "Lezione di fotografia",
+     "start": "2026-12-01T18:00:00+01:00",
+     "end": "2026-12-01T19:30:00+01:00",
+     "place": "Sala grande",
+     "link": "[[demo-calendario/programma]]",
+     "repeats": true
+    },
+    {
+     "event": 2,
+     "id": "turno",
+     "title": "Turno in libreria",
+     "start": "2026-12-02T15:00:00+01:00",
+     "end": "2026-12-02T19:00:00+01:00",
+     "repeats": true
+    },
+    {
+     "event": 0,
+     "id": "lezione",
+     "title": "Lezione di fotografia",
+     "start": "2026-12-04T18:00:00+01:00",
+     "end": "2026-12-04T19:30:00+01:00",
+     "place": "Sala grande",
+     "link": "[[demo-calendario/programma]]",
+     "repeats": true
+    }
+   ]
+  }
+ }
+}

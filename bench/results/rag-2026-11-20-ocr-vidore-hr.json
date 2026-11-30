@@ -1,0 +1,291 @@
+{
+  "format": "gosidian-rag-bench/1",
+  "id": "rag-2026-11-20-ocr-vidore-hr",
+  "kind": "ocr",
+  "date": "2026-11-20",
+  "title": "ViDoRe V3 from the images of its pages: the hr corpus through the ocr plugin, against the dataset's markdown",
+  "corpus": {
+    "label": "ViDoRe V3, hr",
+    "description": "the hr corpus of ViDoRe V3: 14 public reports of the European Commission, 1,110 pages, read again from the images of the dataset"
+  },
+  "questions": {
+    "search": 1908,
+    "answers": 150,
+    "how": "the search on every hr question in its six languages; the answers on the 150 hr questions of the reference sample (25 in six languages), then on its 48 about tables and its 42 about charts"
+  },
+  "hardware": {
+    "gpu_host": {
+      "gpu": "NVIDIA GeForce RTX 4060 Ti, 16 GB",
+      "cpu": "AMD Ryzen 7 5700G, 8 cores / 16 threads",
+      "ram_gb": 64,
+      "use": "every model: embeddings, rerankers, answers, judges, the OCR model"
+    },
+    "cpu_host": {
+      "cpu": "AMD Ryzen 7 5700G, 8 cores / 16 threads",
+      "ram_gb": 32,
+      "use": "gosidian, the plugins, Qdrant"
+    }
+  },
+  "software": {
+    "ocr_plugin": "0.1.2 for the pilot; its tables made grids by the bench with the rule ocr 0.2.0 has as tables: markdown; charts: table on the pages of the chart questions",
+    "model": "MinerU2.5-Pro-2605 (1.2B) GGUF Q8_0 on llama-server, 4 slots",
+    "gosidian": "the code of v2.170.0",
+    "database_plugin": "0.6.3"
+  },
+  "settings": {
+    "ocr": "one page image per call, pictures: false, charts: image; the markdown made notes as the dataset's (a section per page, lines joined into paragraphs of at least 600 characters)",
+    "index": "the reference configuration of ViDoRe V3 (rag-2026-10-20-vidore-v3), the OCR notes in collections of their own (hr only)",
+    "answers": "the reference configuration and the two local judges, gemma4:12b and qwen3:14b"
+  },
+  "results": {
+    "text": [
+      {
+        "pages": 1110,
+        "words_found_median": 0.91,
+        "words_in_dataset_median": 0.98,
+        "empty_pages_dataset": 12,
+        "empty_pages_ocr": 28,
+        "seconds_per_page_median": 4.7
+      }
+    ],
+    "search": [
+      {
+        "index": "paragraphs",
+        "measure": "NDCG@10",
+        "questions": 1908,
+        "dataset_cos": 54.2,
+        "ocr_cos": 55.5,
+        "dataset_rr": 57.3,
+        "ocr_rr": 58.0
+      },
+      {
+        "index": "paragraphs",
+        "measure": "recall@10",
+        "questions": 1908,
+        "dataset_cos": 59.1,
+        "ocr_cos": 61.1,
+        "dataset_rr": 61.5,
+        "ocr_rr": 62.0
+      },
+      {
+        "index": "paragraphs",
+        "measure": "MRR@10",
+        "questions": 1908,
+        "dataset_cos": 66.5,
+        "ocr_cos": 66.9,
+        "dataset_rr": 69.5,
+        "ocr_rr": 70.3
+      },
+      {
+        "index": "whole pages",
+        "measure": "NDCG@10",
+        "questions": 1908,
+        "dataset_cos": 51.4,
+        "ocr_cos": 51.1,
+        "dataset_rr": 52.2,
+        "ocr_rr": 53.1
+      },
+      {
+        "index": "whole pages",
+        "measure": "recall@10",
+        "questions": 1908,
+        "dataset_cos": 55.9,
+        "ocr_cos": 55.9,
+        "dataset_rr": 57.4,
+        "ocr_rr": 57.8
+      },
+      {
+        "index": "whole pages",
+        "measure": "MRR@10",
+        "questions": 1908,
+        "dataset_cos": 64.7,
+        "ocr_cos": 63.0,
+        "dataset_rr": 63.7,
+        "ocr_rr": 64.4
+      }
+    ],
+    "answers": [
+      {
+        "set": "all 150 questions",
+        "documents": "the dataset's markdown",
+        "answers": 150,
+        "score": 6.02,
+        "score_gemma": 5.71,
+        "score_qwen": 6.32,
+        "good": 0.63,
+        "wrong": 0.1,
+        "chosen": false
+      },
+      {
+        "set": "all 150 questions",
+        "documents": "OCR, tables in HTML",
+        "answers": 150,
+        "score": 5.24,
+        "score_gemma": 4.72,
+        "score_qwen": 5.75,
+        "good": 0.57,
+        "wrong": 0.15,
+        "chosen": false
+      },
+      {
+        "set": "tables, no chart (24)",
+        "documents": "the dataset's markdown",
+        "answers": 24,
+        "score": 5.94,
+        "score_gemma": 6.04,
+        "score_qwen": 5.83,
+        "good": 0.67,
+        "wrong": 0.04,
+        "chosen": false
+      },
+      {
+        "set": "tables, no chart (24)",
+        "documents": "OCR, tables in HTML",
+        "answers": 24,
+        "score": 3.15,
+        "score_gemma": 2.25,
+        "score_qwen": 4.04,
+        "good": 0.58,
+        "wrong": 0.29,
+        "chosen": false
+      },
+      {
+        "set": "tables, no chart (24)",
+        "documents": "OCR, tables as markdown grids",
+        "answers": 24,
+        "score": 5.48,
+        "score_gemma": 5.75,
+        "score_qwen": 5.21,
+        "good": 0.67,
+        "wrong": 0.12,
+        "chosen": true
+      },
+      {
+        "set": "tables with a chart (24)",
+        "documents": "the dataset's markdown",
+        "answers": 24,
+        "score": 2.19,
+        "score_gemma": 0.38,
+        "score_qwen": 4.0,
+        "good": 0.04,
+        "wrong": 0.12,
+        "chosen": false
+      },
+      {
+        "set": "tables with a chart (24)",
+        "documents": "OCR, tables in HTML",
+        "answers": 24,
+        "score": 0.5,
+        "score_gemma": -1.17,
+        "score_qwen": 2.17,
+        "good": 0.0,
+        "wrong": 0.38,
+        "chosen": false
+      },
+      {
+        "set": "tables with a chart (24)",
+        "documents": "OCR, tables as markdown grids",
+        "answers": 24,
+        "score": 0.54,
+        "score_gemma": -0.42,
+        "score_qwen": 1.5,
+        "good": 0.04,
+        "wrong": 0.46,
+        "chosen": false
+      },
+      {
+        "set": "charts (42)",
+        "documents": "the dataset's markdown",
+        "answers": 42,
+        "score": 3.85,
+        "score_gemma": 2.62,
+        "score_qwen": 5.07,
+        "good": 0.31,
+        "wrong": 0.12,
+        "chosen": false
+      },
+      {
+        "set": "charts (42)",
+        "documents": "OCR, tables in HTML",
+        "answers": 42,
+        "score": 2.87,
+        "score_gemma": 2.0,
+        "score_qwen": 3.74,
+        "good": 0.29,
+        "wrong": 0.26,
+        "chosen": false
+      },
+      {
+        "set": "charts (42)",
+        "documents": "OCR, tables as markdown grids",
+        "answers": 42,
+        "score": 3.1,
+        "score_gemma": 2.45,
+        "score_qwen": 3.74,
+        "good": 0.33,
+        "wrong": 0.29,
+        "chosen": false
+      },
+      {
+        "set": "charts (42)",
+        "documents": "OCR, tables as grids, charts as tables",
+        "answers": 42,
+        "score": 2.81,
+        "score_gemma": 1.19,
+        "score_qwen": 4.43,
+        "good": 0.29,
+        "wrong": 0.21,
+        "chosen": false
+      }
+    ],
+    "answers_by_content": [
+      {
+        "content": "Text",
+        "questions": 150,
+        "dataset": 6.02,
+        "ocr_html": 5.24
+      },
+      {
+        "content": "Table",
+        "questions": 48,
+        "dataset": 4.06,
+        "ocr_html": 1.82
+      },
+      {
+        "content": "Chart",
+        "questions": 42,
+        "dataset": 3.85,
+        "ocr_html": 2.87
+      },
+      {
+        "content": "Infographic",
+        "questions": 18,
+        "dataset": 7.61,
+        "ocr_html": 7.28
+      }
+    ],
+    "charts_repeated": [
+      {
+        "page": "a chart of 25 countries",
+        "characters_before": 20102,
+        "characters_with_0_2_0": 3085,
+        "warning": "page 1: a chart's table repeated its rows: 1001 left out"
+      }
+    ]
+  },
+  "notes": [
+    "the OCR reads the numbers of a table right but writes a table with spanned cells in HTML on one line; with a header on two levels the 12B model takes the wrong column",
+    "charts: table gives a chart's data as the model estimates it (~17.2); in the answers on charts it does not help",
+    "one page of 1,110 is blank but for 5 pixels; ocr 0.1.2 failed on it, 0.2.0 gives an empty page",
+    "the OCR collections hold hr only, the dataset's all eight corpora: the search of the OCR has fewer pages to confuse"
+  ],
+  "choice": {
+    "date": "2026-11-20",
+    "what": "for documents read by the OCR plugin and answered by a small model, tables: markdown (ocr 0.2.0); charts as images",
+    "why": "the search holds or gains; the answers on tables come back almost to the dataset's with the grids (5.48 against 5.94, HTML 3.15); charts: table does not help"
+  },
+  "sources": [
+    "the scripts ocr_pages.py, compare_ocr_search.py and compare_answers.py of the maintainers' lab, not in this repository",
+    "rag-2026-10-20-vidore-v3"
+  ]
+}

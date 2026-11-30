@@ -246,7 +246,7 @@ func (r *Router) readPluginGraph(req *http.Request, raw json.RawMessage) (plugin
 	if len(in.Nodes) > r.web.GraphMaxNodes || len(in.Edges) > r.web.GraphMaxEdges {
 		return pluginGraphResponse{}, errInvalidGraph(fmt.Sprintf("more than %d nodes or %d edges ([web] graph_max_nodes, graph_max_edges)", r.web.GraphMaxNodes, r.web.GraphMaxEdges))
 	}
-	princ := principalFromContext(req)
+	visible := r.visibleFn(principalFromContext(req))
 	out := pluginGraphResponse{Nodes: make([]pluginGraphNode, 0, len(in.Nodes)), Edges: []pluginGraphEdge{}}
 	index := map[string]int{}
 	for _, n := range in.Nodes {
@@ -259,7 +259,7 @@ func (r *Router) readPluginGraph(req *http.Request, raw json.RawMessage) (plugin
 		if n.Label == "" {
 			n.Label = n.ID
 		}
-		if n.Link != "" && (!strings.HasSuffix(strings.ToLower(n.Link), ".md") || !r.canSee(princ, n.Link)) {
+		if n.Link != "" && (!strings.HasSuffix(strings.ToLower(n.Link), ".md") || !visible(n.Link)) {
 			n.Link = ""
 		}
 		if len(n.Text) > 2000 {

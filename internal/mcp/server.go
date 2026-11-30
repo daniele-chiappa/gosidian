@@ -44,7 +44,21 @@ const (
 	correlationCtxKey ctxKey = 2
 	basePathCtxKey    ctxKey = 4
 	sessionCtxKey     ctxKey = 5
+	// checkedCtxKey holds requireToken's check of the request's bearer
+	// (checkedToken), for httpContext.
+	checkedCtxKey ctxKey = 6
 )
+
+// checkedToken is the token requireToken validated and narrowed, and when.
+type checkedToken struct {
+	tok *auth.Token
+	at  time.Time
+}
+
+// tokenRecheckAfter is how old requireToken's check may be when a message
+// uses it: a request whose body took longer to arrive has its bearer
+// checked again, so a token revoked or narrowed meanwhile counts.
+const tokenRecheckAfter = 2 * time.Second
 
 // sessionFromContext returns the hashed id of the MCP session the message
 // belongs to, or "" when it carries none (a sessionless client, the HTTP byte
@@ -80,23 +94,6 @@ func generateCorrelationID() string {
 	return hex.EncodeToString(buf[:])
 }
 
-// correlationIDFor returns the id that tags one MCP session's tool calls in
-// the audit log, in git auto-commit messages, in the self-improve nudge
-// budget and in the memory_wait_changes one-waiter guard. Both transports
-// run the context func once per JSON-RPC message, after mcp-go attached the
-// client session, so minting a random id there tagged nothing (BUG-053):
-// the id is derived from the transport session id instead — stable for the
-// life of an SSE connection or of a Streamable HTTP Mcp-Session-Id — and
-// hashed, because the raw SSE session id authorises POSTs on the message
-// endpoint and must not land in a log line. Sessionless messages keep a
-// fresh random id.
-func correlationIDFor(ctx context.Context) string {
-	if h := sessionHash(ctx); h != "" {
-		return h
-	}
-	return generateCorrelationID()
-}
-
 // sessionHash is the hashed transport session id of the message, "" when it
 // carries no MCP session.
 func sessionHash(ctx context.Context) string {
@@ -123,6 +120,9 @@ type Server struct {
 	vault  *vault.Vault
 	index  *index.Index
 	tokens *auth.Store
+	// calendarLinks says a note has a calendar link (SetCalendarLinks,
+	// IMP-240); nil when the links are off.
+	calendarLinks func(path string) bool
 	// openWhenEmpty is the operator's opt-in to token-less MCP while the
 	// token store is empty (SetOpenWhenEmpty, IMP-146).
 	openWhenEmpty bool
@@ -197,7 +197,7 @@ type Server struct {
 	// Per-project opt-in is projects.Flags.UseAnchors.
 	anchorsEnabled bool
 	// waiters tracks in-flight memory_wait_changes calls (one per MCP
-	// session, keyed by correlation id — token id as fallback) so a client
+	// session, keyed by token id and session hash, BUG-113) so a client
 	// cannot pile up blocking long-polls and exhaust connections.
 	waiters sync.Map
 	// boardLocks are the locks of the boards of cards, by note (lockBoard,
@@ -648,8 +648,9 @@ var Version = "dev"
 func (s *Server) Tokens() *auth.Store { return s.tokens }
 
 // New builds an MCP server exposing the given vault and index. Tools are
-// registered immediately; the server is not yet listening. If tokens is non
-// nil and non empty, Bearer-token auth is enforced on the SSE transport.
+// registered immediately; the server is not yet listening. With tokens,
+// Bearer-token auth is enforced on both transports and the byte endpoints,
+// unless open mode lets an empty store through (openMode).
 func New(v *vault.Vault, idx *index.Index, tokens *auth.Store) *Server {
 	s := &Server{
 		vault:           v,
@@ -666,6 +667,8 @@ func New(v *vault.Vault, idx *index.Index, tokens *auth.Store) *Server {
 		shrinkPercent:     10,
 		shrinkMinBytes:    1024,
 		nudges:            newNudgeTracker(),
+		// SetSelfImprove keeps it on an empty project.
+		selfImproveProject: "insights",
 	}
 	s.streams, s.endStreams = context.WithCancel(context.Background())
 	// The self-improve nudge middleware is bound to s, so s must exist
@@ -822,18 +825,41 @@ func (s *Server) CloseStreams() {
 }
 
 // httpContext returns the per-message context decorator shared by both HTTP
-// transports: the correlation id (see correlationIDFor), the mount prefix
-// the message arrived on (tickets advertise it), and the bearer token when
-// valid. mcp-go invokes it once
-// per JSON-RPC message with the client session already in ctx.
+// transports: the session's hash and correlation id, the mount prefix the
+// message arrived on (tickets advertise it), and the bearer token when
+// valid. mcp-go invokes it once per JSON-RPC message with the client
+// session already in ctx.
+//
+// The correlation id tags one MCP session's tool calls in the audit log,
+// in git auto-commit messages and in the self-improve nudge budget. A
+// random id minted here, once per message, tagged nothing (BUG-053): it is
+// the hash of the transport session id instead, stable for the life of an
+// SSE connection or of a Streamable HTTP Mcp-Session-Id, and hashed
+// because the raw SSE session id authorises POSTs on the message endpoint
+// and must not land in a log line. A sessionless message gets a fresh
+// random id.
 func (s *Server) httpContext(basePath string) func(ctx context.Context, r *http.Request) context.Context {
 	return func(ctx context.Context, r *http.Request) context.Context {
-		ctx = context.WithValue(ctx, correlationCtxKey, correlationIDFor(ctx))
-		if h := sessionHash(ctx); h != "" {
-			ctx = context.WithValue(ctx, sessionCtxKey, h)
+		id := sessionHash(ctx)
+		if id != "" {
+			ctx = context.WithValue(ctx, sessionCtxKey, id)
+		} else {
+			id = generateCorrelationID()
 		}
+		ctx = context.WithValue(ctx, correlationCtxKey, id)
 		ctx = context.WithValue(ctx, basePathCtxKey, basePath)
-		if tok := s.authenticate(r); tok != nil {
+		// requireToken's check is in ctx, which both transports build from
+		// the request's context: a fresh one is used as it is. An old one
+		// (a slow body: Streamable HTTP reads it all first) is done again,
+		// and so is the bearer of a request no requireToken guarded, with
+		// no token store.
+		var tok *auth.Token
+		if c, ok := ctx.Value(checkedCtxKey).(checkedToken); ok && time.Since(c.at) < tokenRecheckAfter {
+			tok = c.tok
+		} else {
+			tok = s.authenticate(r)
+		}
+		if tok != nil {
 			ctx = context.WithValue(ctx, tokenCtxKey, tok)
 		}
 		return ctx
@@ -973,14 +999,18 @@ func (s *Server) effectiveTokenWhy(tok *auth.Token) (*auth.Token, authDenial) {
 }
 
 // requireToken enforces Bearer auth at the HTTP layer before any transport
-// handshake.
+// handshake, and passes its check on in the request's context, where
+// httpContext finds it: a request's bearer is validated and narrowed to its
+// account's access once, not twice (IMP-248), unless its body was slow.
 func (s *Server) requireToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if tok, why := s.authenticateWhy(r); tok == nil {
+		tok, why := s.authenticateWhy(r)
+		if tok == nil {
 			s.denyAuth(w, why, false)
 			return
 		}
-		next.ServeHTTP(w, r)
+		checked := checkedToken{tok: tok, at: time.Now()}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), checkedCtxKey, checked)))
 	})
 }
 

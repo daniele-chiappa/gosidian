@@ -59,7 +59,7 @@ func TestStore_AccessRoundTrip(t *testing.T) {
 	if lvl, _ := s.MemberLevel("q", "u-admin"); lvl != LevelAdmin {
 		t.Errorf("u-admin on q = %q, want admin", lvl)
 	}
-	if got := s.TeamLevelsFor("u-team", "q"); len(got) != 1 || got[0].Level != LevelWrite {
+	if got := s.AccessConfig().Grants("u-team", "q"); len(got) != 1 || got[0].Via != "team:"+team.Name+":"+LevelWrite {
 		t.Errorf("team grant on q = %+v", got)
 	}
 

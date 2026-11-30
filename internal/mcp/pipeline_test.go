@@ -485,10 +485,14 @@ nodes:
 		t.Fatal(err)
 	}
 	c := string(note.Content)
-	for _, want := range []string{"type: chat-conversation", turn + ": 8", "prima\n\neco: prima", "seconda\n\neco: seconda"} {
+	for _, want := range []string{"type: chat-conversation", "prima\n\neco: prima", "seconda\n\neco: seconda"} {
 		if !strings.Contains(c, want) {
 			t.Errorf("the conversation lacks %q:\n%s", want, c)
 		}
+	}
+	// A run id YAML reads as a number (9043358075267e01) is written quoted.
+	if !strings.Contains(c, turn+": 8") && !strings.Contains(c, `"`+turn+`": 8`) && !strings.Contains(c, `'`+turn+`': 8`) {
+		t.Errorf("the conversation lacks the rating of %s:\n%s", turn, c)
 	}
 	if strings.Index(c, "eco: prima") > strings.Index(c, "eco: seconda") {
 		t.Errorf("the turns out of order:\n%s", c)

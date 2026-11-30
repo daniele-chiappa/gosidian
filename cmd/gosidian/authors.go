@@ -8,6 +8,7 @@ import (
 
 	"github.com/gosidian/gosidian/internal/audit"
 	"github.com/gosidian/gosidian/internal/auth"
+	"github.com/gosidian/gosidian/internal/calfeed"
 	"github.com/gosidian/gosidian/internal/gitsync"
 	"github.com/gosidian/gosidian/internal/index"
 	"github.com/gosidian/gosidian/internal/marks"
@@ -269,6 +270,42 @@ func wireMarks(m *marks.Store, al *audit.Log) {
 		}
 		if err != nil {
 			log.Printf("marks: %s %s: %v", e.Action, e.Path, err)
+		}
+	})
+}
+
+// wireCalendarFeeds keeps the calendar links on their notes (IMP-240): a
+// note, a folder or a project renamed takes its links along, deleted
+// closes them.
+func wireCalendarFeeds(f *calfeed.Store, al *audit.Log) {
+	al.OnWrite(func(e audit.Entry) {
+		var err error
+		folder := !strings.HasSuffix(strings.ToLower(e.Path), ".md")
+		switch e.Action {
+		case audit.ActionRename:
+			if e.To == "" {
+				return
+			}
+			if folder {
+				err = f.Renamed(e.Path+"/", e.To+"/")
+			} else {
+				err = f.Renamed(e.Path, e.To)
+			}
+		case audit.ActionDelete:
+			if folder {
+				err = f.Deleted(e.Path + "/")
+			} else {
+				err = f.Deleted(e.Path)
+			}
+		case audit.ActionRenameProject:
+			err = f.Renamed(e.Path+"/", e.To+"/")
+		case audit.ActionDeleteProject:
+			err = f.Deleted(e.Path + "/")
+		default:
+			return
+		}
+		if err != nil {
+			log.Printf("calendar links: %s %s: %v", e.Action, e.Path, err)
 		}
 	})
 }

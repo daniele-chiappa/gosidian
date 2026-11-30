@@ -108,9 +108,8 @@ func (r *Router) handleProjects(w http.ResponseWriter, req *http.Request) {
 }
 
 // handleProjectByName routes per-project operations. The slug is
-// everything after `/api/v1/projects/`. Subroutes like `/dashboard`
-// are intentionally NOT supported in this slice — they arrive in
-// Phase 1.3 with the admin views. Today the slug is single-segment.
+// everything after `/api/v1/projects/`: a project's name, or its name and
+// one of the subroutes below (members, teams, access, export.zip).
 func (r *Router) handleProjectByName(w http.ResponseWriter, req *http.Request) {
 	rest := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/api/v1/projects/"), "/")
 	if rest == "" {
@@ -151,23 +150,23 @@ func (r *Router) handleProjectByName(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
-// listProjects walks vault.Projects() and merges flags from the
-// per-project store. Cheap operation — typical vaults have <50
-// top-level dirs.
+// listProjects lists the projects the caller may read, gated by visibility
+// and grants, with their notes counted and the flags of the per-project
+// store.
 func (r *Router) listProjects(w http.ResponseWriter, req *http.Request) {
-	projs, err := r.deps.Vault.Projects()
+	princ := principalFromContext(req)
+	levels := map[string]authz.Level{}
+	projs, err := r.deps.Vault.ProjectsWhere(func(name string) bool {
+		levels[name] = r.levelOf(princ, name)
+		return levels[name] >= authz.LevelRead
+	})
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
 		return
 	}
-	princ := principalFromContext(req)
 	out := make([]projectView, 0, len(projs))
 	for _, p := range projs {
-		lvl := r.levelOf(princ, p.Name)
-		if lvl < authz.LevelRead {
-			continue // gated by visibility / grants
-		}
-		pv := r.projectViewFor(p.Name, lvl, p.NoteCount)
+		pv := r.projectViewFor(p.Name, levels[p.Name], p.NoteCount)
 		pv.ModTime = formatModTime(p.ModTime)
 		out = append(out, pv)
 	}
@@ -230,18 +229,16 @@ func (r *Router) getProject(w http.ResponseWriter, req *http.Request, name strin
 		WriteError(w, http.StatusNotFound, CodeNotFound, "project not found")
 		return
 	}
-	projs, err := r.deps.Vault.Projects()
+	projs, err := r.deps.Vault.ProjectsWhere(func(n string) bool { return n == name })
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
 		return
 	}
-	for _, p := range projs {
-		if p.Name == name {
-			WriteJSON(w, http.StatusOK, r.projectViewFor(name, lvl, p.NoteCount))
-			return
-		}
+	if len(projs) == 0 {
+		WriteError(w, http.StatusNotFound, CodeNotFound, "project not found")
+		return
 	}
-	WriteError(w, http.StatusNotFound, CodeNotFound, "project not found")
+	WriteJSON(w, http.StatusOK, r.projectViewFor(name, lvl, projs[0].NoteCount))
 }
 
 func (r *Router) createProject(w http.ResponseWriter, req *http.Request) {
@@ -462,13 +459,10 @@ func (r *Router) updateProject(w http.ResponseWriter, req *http.Request, name st
 	}
 	r.publishSidebarEvent("update", finalName)
 
-	projs, _ := r.deps.Vault.Projects()
+	projs, _ := r.deps.Vault.ProjectsWhere(func(n string) bool { return n == finalName })
 	count := 0
-	for _, p := range projs {
-		if p.Name == finalName {
-			count = p.NoteCount
-			break
-		}
+	if len(projs) == 1 {
+		count = projs[0].NoteCount
 	}
 	view := r.projectViewFor(finalName, r.levelOf(princ, finalName), count)
 	view.Links = links
@@ -569,8 +563,8 @@ func (r *Router) projectFlag(name string) projects.Flags {
 	return r.deps.Projects.Get(name)
 }
 
-// projectExists reuses vault.Projects() — cheap and always
-// authoritative against the on-disk state. Avoids a second Stat call.
+// projectExists reports whether the vault has the project folder name, read
+// off the vault root.
 func (r *Router) projectExists(name string) bool {
 	return projectops.Exists(r.deps.Vault, name)
 }

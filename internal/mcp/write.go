@@ -142,7 +142,7 @@ func (s *Server) writeNote(ctx context.Context, tok *auth.Token, w noteWrite) (n
 		existing = nil
 		switch {
 		case w.mode == writeReplace:
-			return noteWritten{}, &writeError{kind: writeMissing, status: http.StatusNotFound, msg: callToolResultText(writeNoteError(w.rel, err))}
+			return noteWritten{}, &writeError{kind: writeMissing, status: http.StatusNotFound, msg: writeNoteError(w.rel, err)}
 		case errors.Is(err, vault.ErrNotNote):
 			// Not a note path: write + index refuses it below, with the
 			// message that points at the file tools.
@@ -158,8 +158,8 @@ func (s *Server) writeNote(ctx context.Context, tok *auth.Token, w noteWrite) (n
 			// The caller thought the note was there: a mismatch too.
 			return noteWritten{}, &writeError{kind: writePrecondition, status: http.StatusPreconditionFailed, msg: fmt.Sprintf("etag mismatch: note %q does not exist", w.rel)}
 		}
-		if errRes := checkIfMatch(existing, w.ifMatch); errRes != nil {
-			return noteWritten{}, &writeError{kind: writePrecondition, status: http.StatusPreconditionFailed, msg: callToolResultText(errRes)}
+		if msg := checkIfMatch(existing, w.ifMatch); msg != "" {
+			return noteWritten{}, &writeError{kind: writePrecondition, status: http.StatusPreconditionFailed, msg: msg}
 		}
 	}
 	if w.draftGuard && w.ifMatch == "" && existing != nil {
@@ -226,6 +226,7 @@ func (s *Server) writeNote(ctx context.Context, tok *auth.Token, w noteWrite) (n
 	if w.schemaCheck {
 		s.noteSchemaProblems(ctx, w.rel, content)
 		s.noteDiagramProblems(ctx, w.rel, content)
+		s.noteCalendarProblems(ctx, w.rel, content)
 		s.noteGraphProblems(ctx, w.rel, content)
 		s.noteChatProblems(ctx, w.rel, content)
 	}

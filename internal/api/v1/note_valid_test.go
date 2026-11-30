@@ -130,7 +130,7 @@ func TestNoteValid_TagAndChoose(t *testing.T) {
 		t.Errorf("read at no tag = %d", rec.code)
 	}
 
-	entries, err := f.auditLog.Tail(10)
+	entries, err := f.auditLog.TailFiltered(audit.TailOpts{Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,11 +12,11 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/gosidian/gosidian/internal/index"
@@ -160,19 +160,12 @@ func (s *Server) handleSkills(ctx context.Context, req mcp.CallToolRequest) (*mc
 	}
 	needle := strings.ToLower(strings.TrimSpace(req.GetString("trigger_phrase", "")))
 
-	notes, err := s.index.NotesByTag("type:skill")
+	skills, err := s.filterByTypeAndProject("skill", project, tok)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("skills lookup failed", err), nil
 	}
 	out := make([]skillEntry, 0)
-	prefix := project + "/"
-	for _, n := range notes {
-		if !strings.HasPrefix(n.Path, prefix) {
-			continue
-		}
-		if !tok.AllowsPath(n.Path) {
-			continue
-		}
+	for _, n := range skills {
 		note, loadErr := s.vault.Load(n.Path)
 		if loadErr != nil {
 			continue
@@ -209,20 +202,9 @@ func (s *Server) handlePinned(ctx context.Context, req mcp.CallToolRequest) (*mc
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
-	notes, err := s.index.NotesByTag("pinned")
+	out, err := s.filterByTagAndProject("pinned", project, tok)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("pinned lookup failed", err), nil
-	}
-	out := make([]noteRef, 0)
-	prefix := project + "/"
-	for _, n := range notes {
-		if !strings.HasPrefix(n.Path, prefix) {
-			continue
-		}
-		if !tok.AllowsPath(n.Path) {
-			continue
-		}
-		out = append(out, noteRef{Path: n.Path, Title: n.Title})
 	}
 	return mcp.NewToolResultJSON(map[string]any{"notes": out})
 }
@@ -364,21 +346,9 @@ func truncateExcerpt(s string, max int) string {
 // RFC3339 timestamp and returns the absolute unix-seconds cutoff. "d" is
 // expanded to hours. A positive duration means "older than X ago".
 func parseOlderThan(raw string) (int64, error) {
-	dur := raw
-	if strings.HasSuffix(dur, "d") {
-		var days int
-		if _, err := fmt.Sscanf(dur, "%dd", &days); err == nil {
-			dur = fmt.Sprintf("%dh", days*24)
-		}
+	t, err := parseTimeBound(raw)
+	if err != nil {
+		return 0, errors.New("expected duration (30d, 24h) or RFC3339 timestamp")
 	}
-	if d, err := time.ParseDuration(dur); err == nil {
-		return time.Now().Add(-d).Unix(), nil
-	}
-	if t, err := time.Parse(time.RFC3339, raw); err == nil {
-		return t.Unix(), nil
-	}
-	return 0, fmt.Errorf("expected duration (30d, 24h) or RFC3339 timestamp")
+	return t.Unix(), nil
 }
-
-// compile-time check: index.RecentNote is what StaleNotes returns.
-var _ = func() index.RecentNote { return index.RecentNote{} }

@@ -52,7 +52,11 @@
           "team_user_add": "cuenta añadida a un equipo",
           "team_user_remove": "cuenta quitada de un equipo",
           "team_grant_set": "permiso dado a un equipo, desde el equipo",
-          "team_grant_remove": "permiso retirado a un equipo, desde el equipo"
+          "team_grant_remove": "permiso retirado a un equipo, desde el equipo",
+          "calendar_feed_create": "enlace del calendario creado",
+          "calendar_feed_revoke": "enlace del calendario revocado",
+          "calendar_feed_read": "calendario leído desde un enlace",
+          "calendar_feed_denied": "enlace del calendario rechazado: la cuenta ya no lee la nota"
         },
         "account": {
           "user_create": "cuenta creada",

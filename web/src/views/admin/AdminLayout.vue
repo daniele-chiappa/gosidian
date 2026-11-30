@@ -5,11 +5,12 @@
  *  `section` window prop selects the initial tab, and follows the tab
  *  chosen; `audit` holds the audit's filter. Owner-only. */
 import { useI18n } from 'vue-i18n'
-import { defineAsyncComponent, markRaw, ref, type Component } from 'vue'
+import { computed, defineAsyncComponent, markRaw, ref, watch, type Component } from 'vue'
 import { useWindowsStore } from 'plancia'
 import { planciaKey } from '@/composables/planciaKey'
 import { useAuthStore } from '@/stores/auth'
 import { exportVault } from '@/api/admin'
+import { useCalendarCatalog } from '@/composables/useCalendarCatalog'
 import { errorText } from '@/api/errors'
 import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 
@@ -20,7 +21,9 @@ const auth = useAuthStore()
 const lazy = (loader: () => Promise<unknown>): Component =>
   markRaw(defineAsyncComponent(loader as () => Promise<Component>))
 
-interface Tab { key: string; comp: Component }
+// label: a tab whose name is in a catalogue of its own, loaded with the
+// admin; admin.tab.<key> otherwise.
+interface Tab { key: string; comp: Component; label?: string }
 const tabs: Tab[] = [
   { key: 'users', comp: lazy(() => import('./AdminUsersView.vue')) },
   { key: 'teams', comp: lazy(() => import('./AdminTeamsView.vue')) },
@@ -28,6 +31,8 @@ const tabs: Tab[] = [
   { key: 'spa-tokens', comp: lazy(() => import('./AdminSpaTokensView.vue')) },
   { key: 'invites', comp: lazy(() => import('./AdminInvitesView.vue')) },
   { key: 'fonts', comp: lazy(() => import('./AdminFontsView.vue')) },
+  // The calendar links of the instance (IMP-240, F3).
+  { key: 'calendar-links', comp: lazy(() => import('./AdminCalendarLinksView.vue')), label: 'calendar.links_tab' },
   { key: 'audit', comp: lazy(() => import('./AdminAuditView.vue')) },
 ]
 
@@ -37,6 +42,16 @@ const active = ref<string>(tabs.some((tab) => tab.key === props.section) ? props
 const audit = ref(props.audit ?? '')
 
 const current = () => tabs.find((tab) => tab.key === active.value)?.comp
+const calendarWords = useCalendarCatalog()
+const shownTabs = computed(() => tabs.filter((tab) => !tab.label || calendarWords.ready.value))
+// A window opened on such a tab: its title once the words are in.
+watch(calendarWords.ready, (ready) => {
+  if (ready && tabs.find((x) => x.key === active.value)?.label) syncWindow()
+})
+function tabLabel(key: string): string {
+  const tab = tabs.find((x) => x.key === key)
+  return t(tab?.label ?? `admin.tab.${key}`)
+}
 
 // The window is the admin's one (planciaKey): the tab shown, and the
 // audit's filter while it shows, go to its address and its title, as
@@ -50,7 +65,7 @@ function syncWindow() {
     section: active.value,
     audit: active.value === 'audit' && audit.value ? audit.value : undefined,
   })
-  store.setTitle(w.id, `${t('nav.admin')} · ${t(`admin.tab.${active.value}`)}`)
+  store.setTitle(w.id, `${t('nav.admin')} · ${tabLabel(active.value)}`)
 }
 function select(key: string) {
   active.value = key
@@ -95,7 +110,7 @@ async function exportZip() {
     <template v-else>
       <nav class="flex flex-wrap gap-1 mb-6 border-b border-border text-sm" data-admin-sections>
         <button
-          v-for="tab in tabs"
+          v-for="tab in shownTabs"
           :key="tab.key"
           type="button"
           :data-section="tab.key"
@@ -103,7 +118,7 @@ async function exportZip() {
           :class="active === tab.key ? 'border-accent text-accent' : 'border-transparent hover:text-text'"
           :aria-current="active === tab.key ? 'page' : undefined"
           @click="select(tab.key)"
-        >{{ t(`admin.tab.${tab.key}`) }}</button>
+        >{{ tabLabel(tab.key) }}</button>
         <button
           type="button"
           class="ml-auto mb-1 h-control-sm self-center rounded border border-border px-3 hover:bg-surface-hover disabled:opacity-50"
@@ -115,7 +130,7 @@ async function exportZip() {
 
       <!-- The tab's name, shown on its button: the tabs' headings are h3. -->
       <h2 class="sr-only">
-        {{ t(`admin.tab.${active}`) }}
+        {{ tabLabel(active) }}
       </h2>
       <component
         :is="current()"

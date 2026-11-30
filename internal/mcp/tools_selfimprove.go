@@ -103,9 +103,6 @@ func (s *Server) handleSelfImprove(ctx context.Context, req mcp.CallToolRequest)
 	agentLabel := strings.Join(strings.Fields(req.GetString("agent_label", "")), " ")
 
 	project := s.selfImproveProject
-	if project == "" {
-		project = "insights"
-	}
 
 	now := clock.Now()
 	path := project + "/" + now.Format("2006-01-02") + "-" + siSlug(title) + "-" + generateCorrelationID() + ".md"

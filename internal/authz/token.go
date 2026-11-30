@@ -14,7 +14,8 @@ var ErrNoAccess = errors.New("the account that owns this token has no readable p
 // may do now, p (the owner's principal): its project list, or every
 // project (projects) when it has none, kept to the ones p reads, the write
 // scope dropped when p writes none of them and narrowed when p writes
-// some. An owner account keeps the token whole. The result is a copy.
+// some. An owner account keeps the token whole, the same one; otherwise
+// the result is a copy.
 //
 // It is the one rule for the MCP server (every request) and the
 // attachments an MCP token downloads from /vault-files/, which kept a copy
@@ -34,11 +35,14 @@ func NarrowToken(tok *auth.Token, p Principal, cfg AccessConfig, projects func()
 	readable := make([]string, 0, len(candidates))
 	writable := map[string]bool{}
 	for _, name := range candidates {
-		if !p.CanAccessProject(name, cfg) {
+		// One level per project for both decisions, where read and write
+		// computed it once each.
+		lvl := p.Level(name, cfg)
+		if lvl < LevelRead {
 			continue
 		}
 		readable = append(readable, name)
-		if p.CanWriteProject(name, cfg) {
+		if lvl >= LevelWrite {
 			writable[name] = true
 		}
 	}

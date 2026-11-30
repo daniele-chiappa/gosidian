@@ -7,6 +7,18 @@ one, newest first, and do what each one says. MCP clients keep the tool list
 they read when they connected, so reconnect them after an upgrade to see new
 tools and arguments. The full notes of every release are in `CHANGELOG.md`.
 
+## 2.171.0 — Calendars in the notes
+
+- The first start re-indexes the whole vault, once: the notes a calendar's
+  events link to are now links of the note. Until the scan ends the server
+  answers 503, as at every start, and its healthcheck fails; on the lab's
+  vault, 30,000 notes, most of them long converted documents, the scan
+  took 64 s. Give a healthcheck that restarts the container that much
+  time.
+- `memory_calendar` is listed only to a token that can read a note
+  `type: calendar`: reconnect the MCP clients after the first one is
+  written to see it ([calendars](calendars.md)).
+
 ## 2.165.0 — A node's own calls at once
 
 - A plugin's manifest may give a node or a tool `max_concurrent`, read

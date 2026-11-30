@@ -96,7 +96,8 @@ func (s *Server) handleQuery(ctx context.Context, req mcp.CallToolRequest) (*mcp
 		requested = []string{project}
 	}
 	filter := buildProjectsFilter(requested, tok.ProjectList())
-	opts := index.QueryOptions{Exclude: s.hiddenProjects(), Folders: from, Where: where, Limit: limit, Fields: fields}
+	hidden := s.hiddenProjects()
+	opts := index.QueryOptions{Exclude: hidden, Folders: from, Where: where, Limit: limit, Fields: fields}
 	opts.SetSortKeys(keys)
 	if filter.active {
 		opts.Projects = append([]string{}, filter.allowed...) // non-nil: empty matches nothing
@@ -127,7 +128,7 @@ func (s *Server) handleQuery(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	// The checks below repeat the query's scope as defence in depth.
 	out := make([]queryNote, 0, len(hits))
 	for _, h := range hits {
-		if !tok.AllowsPath(h.Path) || !filter.matches(h.Path) || s.pathInHiddenProject(h.Path) {
+		if !tok.AllowsPath(h.Path) || !filter.matches(h.Path) || inProjects(hidden, h.Path) {
 			total--
 			continue
 		}

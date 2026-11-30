@@ -1,11 +1,11 @@
 // Package auth provides Bearer token authentication and project scoping for
-// gosidian's HTTP API and MCP server. Tokens are stored as a JSON file under
-// <vault>/.gosidian/tokens.json. The plaintext token is returned to the user
-// only at creation time; only a SHA-256 hash is persisted.
+// gosidian's HTTP API and MCP server. Tokens are stored as a JSON file,
+// tokens.json in the state directory. The plaintext token is returned to
+// the user only at creation time; only a SHA-256 hash is persisted.
 //
-// Auth is opt-in: if the token store is empty (or the file doesn't exist),
-// every request is treated as an implicit admin. As soon as one token is
-// provisioned, unauthenticated requests are rejected.
+// MCP needs a token: an empty store refuses every request, unless the
+// operator opts in to running without tokens ([mcp] open), and then only
+// until the first token is created (IMP-146).
 package auth
 
 import (
@@ -17,13 +17,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gosidian/gosidian/internal/statefile"
 )
 
 const (
@@ -126,14 +128,7 @@ func ValidToolProfile(p string) bool {
 func (t *Token) IsCoreProfile() bool { return t.ToolProfile == ToolProfileCore }
 
 // HasScope reports whether the token carries the given scope.
-func (t *Token) HasScope(s string) bool {
-	for _, v := range t.Scopes {
-		if v == s {
-			return true
-		}
-	}
-	return false
-}
+func (t *Token) HasScope(s string) bool { return slices.Contains(t.Scopes, s) }
 
 // Expired reports whether the token has reached its expiration.
 func (t *Token) Expired() bool {
@@ -161,15 +156,7 @@ func (t *Token) IsAdmin() bool { return len(t.ProjectList()) == 0 }
 // project. Admin tokens allow all.
 func (t *Token) AllowsProject(project string) bool {
 	list := t.ProjectList()
-	if len(list) == 0 {
-		return true
-	}
-	for _, p := range list {
-		if p == project {
-			return true
-		}
-	}
-	return false
+	return len(list) == 0 || slices.Contains(list, project)
 }
 
 // AllowsPath reports whether the token's project scope allows access to the
@@ -262,7 +249,7 @@ type Store struct {
 	path   string
 	mu     sync.RWMutex
 	tokens []Token
-	mtime  time.Time // mtime observed at last (re)load; zero when file absent
+	stamp  statefile.Stamp // the file the tokens were read from or written to; zero when absent
 }
 
 // lastUsedEvery is how fresh LastUsedAt is kept: a token's use is recorded,
@@ -287,11 +274,11 @@ func Open(path string) (*Store, error) {
 // missing file is not an error — it resets the store to empty. Caller must
 // hold s.mu (write) or be in an initialization context.
 func (s *Store) load() error {
-	data, err := os.ReadFile(s.path)
+	data, stamp, err := statefile.Read(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			s.tokens = nil
-			s.mtime = time.Time{}
+			s.stamp = statefile.Stamp{}
 			return nil
 		}
 		return err
@@ -299,62 +286,53 @@ func (s *Store) load() error {
 	var sf storeFile
 	if len(data) > 0 {
 		if err := json.Unmarshal(data, &sf); err != nil {
+			// Not read again until it changes: the tokens read before
+			// stay, and reloadIfStale says so once.
+			s.stamp = stamp
 			return fmt.Errorf("parse token file: %w", err)
 		}
 	}
 	s.tokens = sf.Tokens
-	if st, err := os.Stat(s.path); err == nil {
-		s.mtime = st.ModTime()
-	}
+	s.stamp = stamp
 	return nil
 }
 
-// reloadIfStale re-reads the file when its mtime (or existence) diverges from
-// the last-loaded snapshot. Every mutator calls it before touching s.tokens:
-// save() rewrites the whole file, so mutating a stale snapshot would silently
-// undo whatever the CLI (or another process) wrote in the meantime — a
-// revoked token coming back to life is the worst case. Cheap: 1 os.Stat on
-// the hot path, no I/O beyond that unless something actually changed. Caller
-// must hold s.mu.Lock() or enter through RLock()+upgrade; the lockless call
-// below handles the upgrade itself.
+// reloadIfStale re-reads the file when it is no longer the one loaded:
+// another file, another time, or none (statefile.Check). Every mutator calls
+// it before touching s.tokens: save() rewrites the whole file, so mutating a
+// stale snapshot would silently undo whatever the CLI (or another process)
+// wrote in the meantime — a revoked token coming back to life is the worst
+// case. Cheap: 1 os.Stat on the hot path, no I/O beyond that unless
+// something actually changed. Caller must hold s.mu.Lock().
 func (s *Store) reloadIfStale() {
-	st, err := os.Stat(s.path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			if !s.mtime.IsZero() || len(s.tokens) > 0 {
-				// File was deleted after being loaded — drop the in-memory copy.
-				s.tokens = nil
-				s.mtime = time.Time{}
-			}
+	changed, gone := statefile.Check(s.path, s.stamp)
+	if gone {
+		if !s.stamp.IsZero() || len(s.tokens) > 0 {
+			// File was deleted after being loaded — drop the in-memory copy.
+			s.tokens = nil
+			s.stamp = statefile.Stamp{}
 		}
 		return
 	}
-	if st.ModTime().Equal(s.mtime) {
-		return
+	if changed {
+		before := s.stamp
+		if err := s.load(); err != nil && s.stamp != before {
+			log.Printf("auth: %s: %v; the tokens read before it stay, and the next change saved writes them over it", s.path, err)
+		}
 	}
-	_ = s.load()
 }
 
 func (s *Store) save() error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(storeFile{Tokens: s.tokens}, "", "  ")
 	if err != nil {
 		return err
 	}
-	// Write + rename for atomicity.
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	// The stamp of our own write, so reloadIfStale doesn't re-read it.
+	stamp, err := statefile.Write(s.path, data, 0o600)
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		return err
-	}
-	// Record the fresh mtime so reloadIfStale() doesn't re-read our own write.
-	if st, err := os.Stat(s.path); err == nil {
-		s.mtime = st.ModTime()
-	}
+	s.stamp = stamp
 	return nil
 }
 
@@ -566,7 +544,8 @@ func (s *Store) CreateRunLimited(name, project string, write bool, ttl time.Dura
 	return plaintext, tok, nil
 }
 
-// validateCreate holds the argument checks shared by Create and CreateGrant.
+// validateCreate holds the argument checks shared by Create, CreateGrant and
+// CreateRunLimited.
 func validateCreate(name string, scopes []string) error {
 	if name == "" {
 		return errors.New("token name required")
@@ -619,12 +598,10 @@ func cleanWritePaths(project string, paths []string) ([]string, error) {
 	return out, nil
 }
 
-// mint builds the record for plaintext, appends it and saves. cleanProjects
-// must already be normalized.
-// mint stores a new token; with is applied to it before the save.
+// mint builds the record for plaintext, appends it and saves; with is
+// applied to it before the save. cleanProjects must already be normalized.
 func (s *Store) mint(plaintext, name string, cleanProjects, scopes []string, ttl time.Duration, ownerUserID string, with func(*Token)) (Token, error) {
-	hash := sha256.Sum256([]byte(plaintext))
-	hashHex := hex.EncodeToString(hash[:])
+	hashHex := tokenHash(plaintext)
 	tok := Token{
 		ID:          hashHex[:8],
 		Name:        name,
@@ -696,17 +673,10 @@ func (s *Store) ByRefreshHash(hash string) (*Token, bool) {
 // SetRefresh stores the hash of a grant's current refresh token and its
 // expiry, replacing the previous one (rotation). An empty hash clears it.
 func (s *Store) SetRefresh(id, refreshHash string, expiresAt time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
-	for i := range s.tokens {
-		if s.tokens[i].ID == id {
-			s.tokens[i].RefreshHash = refreshHash
-			s.tokens[i].RefreshExpiresAt = expiresAt
-			return s.save()
-		}
-	}
-	return fmt.Errorf("token %q not found", id)
+	return s.update(id, func(t *Token) {
+		t.RefreshHash = refreshHash
+		t.RefreshExpiresAt = expiresAt
+	})
 }
 
 // ErrRefreshRotated is returned by RotateRefresh when the grant's refresh
@@ -742,12 +712,44 @@ func (s *Store) RotateRefresh(id, oldHash, newHash string, expiresAt time.Time) 
 
 // Revoke deletes a token identified by its ID prefix (first 8 hex of hash).
 func (s *Store) Revoke(id string) error {
+	// The first token with the id, as before: two tokens may share the
+	// 8 hex of an id.
+	found := false
+	n, err := s.remove(func(t Token) bool {
+		if found || t.ID != id {
+			return false
+		}
+		found = true
+		return true
+	})
+	if err == nil && n == 0 {
+		return fmt.Errorf("token %q not found", id)
+	}
+	return err
+}
+
+// remove drops the tokens drop picks and saves when it dropped any: how
+// many, and the save's error.
+func (s *Store) remove(drop func(Token) bool) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadIfStale()
-	for i, t := range s.tokens {
-		if t.ID == id {
-			s.tokens = append(s.tokens[:i], s.tokens[i+1:]...)
+	n := len(s.tokens)
+	s.tokens = slices.DeleteFunc(s.tokens, drop)
+	if removed := n - len(s.tokens); removed > 0 {
+		return removed, s.save()
+	}
+	return 0, nil
+}
+
+// update applies fn to the token id and saves.
+func (s *Store) update(id string, fn func(*Token)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadIfStale()
+	for i := range s.tokens {
+		if s.tokens[i].ID == id {
+			fn(&s.tokens[i])
 			return s.save()
 		}
 	}
@@ -861,23 +863,7 @@ func (s *Store) RevokeByOwner(userID string) int {
 	if userID == "" {
 		return 0
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
-	kept := s.tokens[:0]
-	removed := 0
-	for _, t := range s.tokens {
-		if t.OwnerUserID == userID {
-			removed++
-			continue
-		}
-		kept = append(kept, t)
-	}
-	if removed == 0 {
-		return 0
-	}
-	s.tokens = kept
-	_ = s.save()
+	removed, _ := s.remove(func(t Token) bool { return t.OwnerUserID == userID })
 	return removed
 }
 
@@ -889,23 +875,7 @@ func (s *Store) RevokeOAuthByOwner(userID string) int {
 	if userID == "" {
 		return 0
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
-	kept := s.tokens[:0]
-	removed := 0
-	for _, t := range s.tokens {
-		if t.OwnerUserID == userID && t.Kind == KindOAuth {
-			removed++
-			continue
-		}
-		kept = append(kept, t)
-	}
-	if removed == 0 {
-		return 0
-	}
-	s.tokens = kept
-	_ = s.save()
+	removed, _ := s.remove(func(t Token) bool { return t.OwnerUserID == userID && t.Kind == KindOAuth })
 	return removed
 }
 
@@ -941,16 +911,7 @@ func (s *Store) AssignOwnerToOrphans(userID string) int {
 // existing tokens.json files: the field is additive and absent records
 // deserialize to false.
 func (s *Store) SetSelfImproveOptIn(id string, optIn bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
-	for i := range s.tokens {
-		if s.tokens[i].ID == id {
-			s.tokens[i].SelfImproveOptIn = optIn
-			return s.save()
-		}
-	}
-	return fmt.Errorf("token %q not found", id)
+	return s.update(id, func(t *Token) { t.SelfImproveOptIn = optIn })
 }
 
 // SetToolProfile assigns the MCP tool profile ("", "full" or "core") to an
@@ -959,16 +920,13 @@ func (s *Store) SetToolProfile(id, profile string) error {
 	if !ValidToolProfile(profile) {
 		return fmt.Errorf("invalid tool profile %q (expected core or full)", profile)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
-	for i := range s.tokens {
-		if s.tokens[i].ID == id {
-			s.tokens[i].ToolProfile = profile
-			return s.save()
-		}
-	}
-	return fmt.Errorf("token %q not found", id)
+	return s.update(id, func(t *Token) { t.ToolProfile = profile })
+}
+
+// tokenHash is the sha256 hex a token, or a web session, is stored by.
+func tokenHash(plaintext string) string {
+	sum := sha256.Sum256([]byte(plaintext))
+	return hex.EncodeToString(sum[:])
 }
 
 // Validate takes a plaintext Bearer token and returns the matching stored
@@ -979,8 +937,7 @@ func (s *Store) Validate(plaintext string) (*Token, error) {
 	if plaintext == "" {
 		return nil, errors.New("missing token")
 	}
-	hash := sha256.Sum256([]byte(plaintext))
-	hashHex := hex.EncodeToString(hash[:])
+	hashHex := tokenHash(plaintext)
 
 	s.mu.Lock()
 	s.reloadIfStale()
@@ -1010,9 +967,9 @@ func (s *Store) Validate(plaintext string) (*Token, error) {
 	return found, nil
 }
 
-// AdminToken returns a synthetic admin token used when the store is empty
-// (auth-disabled bootstrap mode). This token has all scopes and no project
-// filter; it is never persisted.
+// AdminToken returns a synthetic admin token for MCP's open mode: no token
+// store, or an empty one with [mcp] open. This token has all scopes and no
+// project filter; it is never persisted.
 func AdminToken() *Token {
 	return &Token{
 		ID:     "admin",

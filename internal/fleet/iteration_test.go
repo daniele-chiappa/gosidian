@@ -159,3 +159,24 @@ func TestWaitingRetro(t *testing.T) {
 		t.Fatalf("pending: %+v", got)
 	}
 }
+
+// A task and an iteration are read by the index's rule (IMP-247): the
+// field whatever its case, the tag only without a field.
+func TestIsTaskAndIteration_TheIndexRule(t *testing.T) {
+	for _, c := range []struct {
+		raw  string
+		want bool
+	}{
+		{"type: task", true}, {"type: Task", true}, {"tags: [p, type:task]", true},
+		{"type: doc\ntags: [type:task]", false}, {"tags: [p]", false},
+	} {
+		if got := IsTask(c.raw); got != c.want {
+			t.Errorf("IsTask(%q) = %v", c.raw, got)
+		}
+		it := strings.ReplaceAll(c.raw, "task", "iteration")
+		it = strings.ReplaceAll(it, "Task", "Iteration")
+		if got := IsIteration(it); got != c.want {
+			t.Errorf("IsIteration(%q) = %v", it, got)
+		}
+	}
+}

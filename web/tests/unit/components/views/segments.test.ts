@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { hasDiagrams, hasPipeline, splitViews } from '@/components/views/segments'
+import { hasCalendar, hasDiagrams, hasPipeline, splitViews } from '@/components/views/segments'
 
 describe('splitViews', () => {
   it('cuts the HTML at the top-level view placeholders', () => {
@@ -116,5 +116,30 @@ describe('splitViews: a pipeline note’s block (IMP-169, F4)', () => {
     })
     expect(s[1]!.kind === 'pipeline' && s[1]!.origin).toBeUndefined()
     expect((s[2] as { html: string }).html).toContain('language-pipeline')
+  })
+})
+
+describe('splitViews: a calendar’s block (IMP-240, F2)', () => {
+  it('cuts a top-level calendar block out, knows its note and counts the same text', () => {
+    const block = (y: string) => `<pre><code class="language-calendar">${y}</code></pre>`
+    const html =
+      '<p>Own</p>' +
+      block('calendar: 1\n') +
+      block('calendar: 1\n') +
+      '<div class="gosidian-embed-start" data-embed="p/other"><a class="wikilink" data-preview-path="p/other.md">other</a></div>' +
+      block('calendar: 1\n') +
+      '<div class="gosidian-embed-end"></div>' +
+      '<ul><li>' + block('nested: 1\n') + '</li></ul>'
+    expect(hasCalendar(html)).toBe(true)
+    const segs = splitViews(html)
+    const c = segs.filter((s) => s.kind === 'calendar')
+    expect(c.map((s) => s.kind === 'calendar' && [s.index, s.source, s.origin, s.occurrence])).toEqual([
+      [0, 'calendar: 1\n', undefined, 0],
+      [1, 'calendar: 1\n', undefined, 1],
+      [2, 'calendar: 1\n', 'p/other.md', 0],
+    ])
+    // One in a list stays its code.
+    expect(segs.at(-1)).toMatchObject({ kind: 'html' })
+    expect(hasCalendar('<p>no calendar</p>')).toBe(false)
   })
 })

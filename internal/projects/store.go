@@ -17,13 +17,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gosidian/gosidian/internal/statefile"
 )
 
 // Visibility values. See the package doc for what each one grants.
@@ -154,9 +156,9 @@ type Store struct {
 	defaultVisibility string                     // visibility of projects without an entry; "" = private
 	personalOff       bool                       // personal projects for new accounts switched off (IMP-101 phase 3)
 	accessModel       int                        // 0 = pre-v2.30 file, accessModelVersion = migrated
-	mtime             time.Time
-	reserved          []string  // names the configuration keeps for its own projects, not persisted
-	checkedAt         time.Time // last stat of the hot read path (reloadForRead)
+	stamp             statefile.Stamp            // the file loaded or written; zero when absent
+	reserved          []string                   // names the configuration keeps for its own projects, not persisted
+	checkedAt         time.Time                  // last stat of the hot read path (reloadForRead)
 }
 
 // staleCheckEvery spaces the file checks of the access lookups: visibility
@@ -198,13 +200,13 @@ func (s *Store) reset() {
 	s.defaultVisibility = ""
 	s.personalOff = false
 	s.accessModel = 0
-	s.mtime = time.Time{}
+	s.stamp = statefile.Stamp{}
 }
 
 // load replaces the in-memory snapshot with what's on disk. Caller must hold
 // s.mu in write mode or be in an initialization context.
 func (s *Store) load() error {
-	data, err := os.ReadFile(s.path)
+	data, stamp, err := statefile.Read(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			s.reset()
@@ -215,6 +217,9 @@ func (s *Store) load() error {
 	var sf storeFile
 	if len(data) > 0 {
 		if err := json.Unmarshal(data, &sf); err != nil {
+			// Not read again until it changes: what was read before
+			// stays, and reloadIfStale says so once.
+			s.stamp = stamp
 			return fmt.Errorf("parse projects file: %w", err)
 		}
 	}
@@ -234,14 +239,10 @@ func (s *Store) load() error {
 	s.defaultVisibility = sf.DefaultVisibility
 	s.personalOff = sf.PersonalOff
 	s.accessModel = sf.AccessModel
-	if st, err := os.Stat(s.path); err == nil {
-		s.mtime = st.ModTime()
-	}
+	s.stamp = stamp
 	return nil
 }
 
-// reloadIfStale re-reads the file when its mtime (or existence) diverges from
-// the last-loaded snapshot. Caller must hold s.mu in write mode.
 // reloadForRead is reloadIfStale for the access lookups, at most once per
 // staleCheckEvery. Caller holds s.mu in write mode.
 func (s *Store) reloadForRead() {
@@ -253,28 +254,28 @@ func (s *Store) reloadForRead() {
 	s.reloadIfStale()
 }
 
+// reloadIfStale re-reads the file when it is no longer the one loaded:
+// another file, another time, or none (statefile.Check). Caller must hold
+// s.mu in write mode.
 func (s *Store) reloadIfStale() {
-	st, err := os.Stat(s.path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			if !s.mtime.IsZero() || len(s.data) > 0 || len(s.members) > 0 || len(s.teams) > 0 || s.memberScope != "" || s.defaultVisibility != "" || s.accessModel != 0 {
-				s.reset()
-			}
+	changed, gone := statefile.Check(s.path, s.stamp)
+	if gone {
+		if !s.stamp.IsZero() || len(s.data) > 0 || len(s.members) > 0 || len(s.teams) > 0 || s.memberScope != "" || s.defaultVisibility != "" || s.accessModel != 0 {
+			s.reset()
 		}
 		return
 	}
-	if st.ModTime().Equal(s.mtime) {
-		return
+	if changed {
+		before := s.stamp
+		if err := s.load(); err != nil && s.stamp != before {
+			log.Printf("projects: %s: %v; the settings read before it stay, and the next change saved writes them over it", s.path, err)
+		}
 	}
-	_ = s.load()
 }
 
 // save writes the current in-memory snapshot atomically (write+rename, 0o600).
 // Caller must hold s.mu in write mode.
 func (s *Store) save() error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(storeFile{
 		Projects:          s.data,
 		Members:           s.members,
@@ -287,16 +288,11 @@ func (s *Store) save() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	stamp, err := statefile.Write(s.path, data, 0o600)
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		return err
-	}
-	if st, err := os.Stat(s.path); err == nil {
-		s.mtime = st.ModTime()
-	}
+	s.stamp = stamp
 	return nil
 }
 
@@ -664,12 +660,7 @@ func (s *Store) MemberLevel(project, userID string) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadForRead()
-	for _, m := range s.members[project] {
-		if m.UserID == userID {
-			return m.Level, true
-		}
-	}
-	return "", false
+	return s.memberLevelLocked(project, userID)
 }
 
 // MembersOf returns a copy of the grants on a project, sorted by user id.
@@ -847,7 +838,7 @@ func (s *Store) MigrateAccessModel(vaultProjects, seedUsers, ownerOnly []string)
 	rep := MigrationReport{Applied: true, LegacyMembersMode: s.memberScope == MemberScopeMembers}
 	// A file that never existed and no account besides the owner: nothing to
 	// preserve, so the default-deny model applies from the start.
-	fresh := s.mtime.IsZero() && len(seedUsers) == 0
+	fresh := s.stamp.IsZero() && len(seedUsers) == 0
 
 	names := map[string]bool{}
 	for _, n := range vaultProjects {

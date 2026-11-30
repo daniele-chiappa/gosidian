@@ -9,17 +9,13 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/gosidian/gosidian/internal/index"
 	"github.com/gosidian/gosidian/internal/infolder"
 	"github.com/gosidian/gosidian/internal/vault"
 )
 
 // apiTreeNode is the JSON projection of the sidebar tree shipped to
-// the SPA. Renamed from the server.treeNode shape to keep the wire
-// contract independent: HTMX templates and Vue components have
-// different needs (e.g. the SPA carries `kind` for component lookup
-// while the HTML side rendered icon names directly), and freezing the
-// JSON keys here lets us evolve the HTML side without breaking the
-// SPA contract.
+// the SPA; `kind` picks the node's component.
 type apiTreeNode struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
@@ -46,9 +42,9 @@ type apiTreeNode struct {
 //
 // HiddenFromMCP is NOT filtered here — it's an MCP-listing concern,
 // orthogonal to web visibility; the flag is surfaced on the node so the
-// SPA can render an icon hint. Guest-role principals, however, see only
-// notes in projects flagged Public (authz.CanAccessProject) — that filter
-// is applied while collecting paths below.
+// SPA can render an icon hint. Only the owner sees every project; anyone
+// else sees the notes of the projects they may read (visibleFn), filtered
+// while collecting paths below.
 func (r *Router) handleTree(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodGet {
 		WriteError(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed")
@@ -62,21 +58,28 @@ func (r *Router) handleTree(w http.ResponseWriter, req *http.Request) {
 
 	// Source of truth: the index lists every note path. Building from
 	// the index avoids a filesystem walk and respects deletions
-	// already reflected there.
-	rows, err := r.deps.Index.AllNotes()
+	// already reflected there. A project's tree reads that project's
+	// notes only.
+	var rows []index.NoteRow
+	var err error
+	if project == "" {
+		rows, err = r.deps.Index.AllNotes()
+	} else {
+		rows, err = r.deps.Index.NotesAtOrUnder(project)
+	}
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
 		return
 	}
-	p := principalFromContext(req)
+	visible := r.visibleFn(principalFromContext(req))
 	paths := make([]string, 0, len(rows))
 	titles := map[string]string{}
 	for _, n := range rows {
 		if project != "" && !strings.HasPrefix(n.Path, project+"/") && n.Path != project {
 			continue
 		}
-		// Per-role visibility: guests drop to public-only; owner/member keep all.
-		if !r.canSee(p, n.Path) {
+		// Per-account visibility: only the owner sees every project.
+		if !visible(n.Path) {
 			continue
 		}
 		paths = append(paths, n.Path)
@@ -89,7 +92,7 @@ func (r *Router) handleTree(w http.ResponseWriter, req *http.Request) {
 	if r.deps.Vault != nil {
 		files, _ := r.deps.Vault.ListBasesAndCanvases(project)
 		for _, b := range files {
-			if r.canSee(p, b) {
+			if visible(b) {
 				paths = append(paths, b)
 			}
 		}
@@ -130,53 +133,49 @@ func (r *Router) handleTree(w http.ResponseWriter, req *http.Request) {
 }
 
 // buildAPITree assembles the tree from a flat list of slash-separated
-// paths, with the titles of the notes not named by their file. Mirrors the
-// server-side buildTree but returns the SPA-specific shape with explicit
-// JSON tags.
+// paths, with the titles of the notes not named by their file. A folder
+// and a file may share a path; a path given twice is one node.
 func buildAPITree(paths []string, titles map[string]string, inProgress map[string]bool) *apiTreeNode {
 	root := &apiTreeNode{Name: "", Path: "", IsDir: true, Kind: "folder"}
+	// The folders and the files made so far, by path: a folder of thousands
+	// of notes is not scanned for each of them.
+	dirs := map[string]*apiTreeNode{}
+	files := map[string]bool{}
 	for _, p := range paths {
-		parts := strings.Split(p, "/")
 		cur := root
-		for i, part := range parts {
-			isLast := i == len(parts)-1
-			var child *apiTreeNode
-			for _, c := range cur.Children {
-				if c.Name == part && c.IsDir == !isLast {
-					child = c
-					break
-				}
+		start := 0
+		for i := 0; ; i++ {
+			end := strings.IndexByte(p[start:], '/')
+			if end < 0 {
+				break
 			}
-			if child == nil {
-				child = &apiTreeNode{
-					Name:          part,
-					Path:          strings.Join(parts[:i+1], "/"),
-					IsDir:         !isLast,
-					IsProjectRoot: !isLast && i == 0,
-				}
-				if child.IsDir {
-					child.Kind = "folder"
-				} else {
-					child.Kind = classifyAPIKind(child.Path)
-					child.Title = titles[child.Path]
-					if inProgress[child.Path] {
-						child.InProgress = true
-					}
-				}
-				cur.Children = append(cur.Children, child)
+			end += start
+			dir := dirs[p[:end]]
+			if dir == nil {
+				dir = &apiTreeNode{Name: p[start:end], Path: p[:end], IsDir: true, IsProjectRoot: i == 0, Kind: "folder"}
+				dirs[dir.Path] = dir
+				cur.Children = append(cur.Children, dir)
 			}
-			cur = child
+			cur, start = dir, end+1
 		}
+		if files[p] {
+			continue
+		}
+		files[p] = true
+		cur.Children = append(cur.Children, &apiTreeNode{
+			Name:       p[start:],
+			Path:       p,
+			Kind:       classifyAPIKind(p),
+			Title:      titles[p],
+			InProgress: inProgress[p],
+		})
 	}
 	sortAPITree(root)
 	return root
 }
 
-// classifyAPIKind mirrors the server's classifyNoteKind so the SPA
-// receives the same kind values the HTML view used. Extracted into
-// its own function because importing internal/server from internal/api
-// would fight the package layering (api is a peer of server, not a
-// consumer).
+// classifyAPIKind is the kind of a file of the tree: base, canvas, an
+// index file, or a note by the folder it is in.
 func classifyAPIKind(path string) string {
 	if vault.IsBaseFile(path) {
 		return "base"

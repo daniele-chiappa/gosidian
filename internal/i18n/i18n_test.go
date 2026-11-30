@@ -52,7 +52,7 @@ func TestCatalogs_Parse(t *testing.T) {
 // page marked German. Each catalogue has the English keys, no other, none
 // empty, with the same placeholders and as many plural forms.
 func TestCatalogs_EveryLanguageWhole(t *testing.T) {
-	for _, scope := range []string{"ui", "errors", "audit", "board"} {
+	for _, scope := range []string{"ui", "errors", "audit", "board", "calendar", "reminders"} {
 		en := flatCatalog(t, scope, "en")
 		for _, lang := range Languages() {
 			if lang == "en" {

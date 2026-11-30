@@ -1,11 +1,6 @@
 import client from './client'
 import type { ValidVersion } from './history'
 
-export interface NoteSummary {
-  path: string
-  title: string
-}
-
 // MediaRef is the resolved payload of a media-style note — an image media
 // note (ADR-013, `type: image`) or a CSV table note (ADR-016, `type: table`)
 // — populated by the backend when the matching feature flag is on. `broken`
@@ -81,20 +76,6 @@ export interface CanvasData {
   edges: CanvasEdge[]
   /** Why the canvas cannot be drawn, when its JSON does not parse. */
   error?: string
-}
-
-export interface ListResponse {
-  items: NoteSummary[]
-  total: number
-  limit: number
-  offset: number
-}
-
-export async function listNotes(
-  params: { project?: string; tag?: string; limit?: number } = {},
-): Promise<ListResponse> {
-  const { data } = await client.get<ListResponse>('/notes', { params })
-  return data
 }
 
 export async function getNote(path: string, opts?: { inline?: boolean; version?: string }): Promise<Note> {

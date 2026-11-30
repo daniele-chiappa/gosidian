@@ -138,7 +138,7 @@ func (env *Env) withPromptNotes(system string, team fleet.Team, role fleet.Role)
 			title = strings.TrimSuffix(path.Base(n.Path), ".md")
 		}
 		if n.Skill {
-			if typ, _ := nd.Frontmatter["type"].(string); strings.TrimSpace(typ) != fleet.SkillType {
+			if !parser.HasType(parser.FrontmatterRawForPath(nd.Path, nd.Raw), fleet.SkillType) {
 				return "", fmt.Errorf("role %s: skill %s is no note type: skill", role.Name, n.Path)
 			}
 			fmt.Fprintf(&b, "\n\n# Skill: %s (%s)\n\n", title, n.Path)

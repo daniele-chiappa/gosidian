@@ -69,6 +69,13 @@ func (f *notesFixture) seedExportVault(t *testing.T) {
 func TestExport_ProjectContent(t *testing.T) {
 	f := newNotesFixture(t)
 	f.seedExportVault(t)
+	opened := map[string]int{}
+	orig := exportOpen
+	exportOpen = func(name string) (*os.File, error) {
+		opened[name]++
+		return orig(name)
+	}
+	t.Cleanup(func() { exportOpen = orig })
 
 	rec := f.doAuthRecorder(http.MethodGet, "/api/v1/projects/Alpha/export.zip", "", nil)
 	if rec.code != http.StatusOK {
@@ -85,6 +92,15 @@ func TestExport_ProjectContent(t *testing.T) {
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Errorf("entries = %v, want %v (hidden, node_modules, symlinks and other projects left out)", names, want)
 	}
+	// Each file is read once, a note as well.
+	if len(opened) != len(want) {
+		t.Errorf("opened %v, want the %d entries", opened, len(want))
+	}
+	for name, n := range opened {
+		if n != 1 {
+			t.Errorf("%s opened %d times", name, n)
+		}
+	}
 	if e := byName["Alpha/a.md"]; e != nil {
 		rc, _ := e.Open()
 		b, _ := io.ReadAll(rc)
@@ -97,7 +113,7 @@ func TestExport_ProjectContent(t *testing.T) {
 		t.Errorf("an already compressed format is deflated again (method %d)", e.Method)
 	}
 
-	entries, _ := f.auditLog.Tail(1)
+	entries, _ := f.auditLog.TailFiltered(audit.TailOpts{Limit: 1})
 	if len(entries) != 1 || entries[0].Action != audit.ActionExport || entries[0].Path != "Alpha" || entries[0].Size != int64(len(rec.body)) {
 		t.Errorf("audit = %+v, want export of Alpha with %d bytes", entries, len(rec.body))
 	}
@@ -226,7 +242,7 @@ func TestExport_FailureAbortsTheDownload(t *testing.T) {
 	if err == nil {
 		t.Error("a failed export reached the client as a complete download")
 	}
-	if entries, _ := f.auditLog.Tail(1); len(entries) != 1 || entries[0].Action != audit.ActionExport {
+	if entries, _ := f.auditLog.TailFiltered(audit.TailOpts{Limit: 1}); len(entries) != 1 || entries[0].Action != audit.ActionExport {
 		t.Errorf("a failed export is not audited: %+v", entries)
 	}
 }

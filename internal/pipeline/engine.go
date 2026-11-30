@@ -472,7 +472,7 @@ func (e *Engine) Start(req StartRequest) (jobs.Run, bool, error) {
 		if p.Spec.Trigger.On != TriggerChat {
 			return jobs.Run{}, false, fmt.Errorf("the pipeline starts on %s, not on chat", p.Spec.Trigger.On)
 		}
-	case TriggerIngest, TriggerSchedule, TriggerIN, TriggerCommit, TriggerRun, TriggerQueue, TriggerTask, TriggerIteration:
+	case TriggerIngest, TriggerSchedule, TriggerCalendar, TriggerIN, TriggerCommit, TriggerRun, TriggerQueue, TriggerTask, TriggerIteration:
 	default:
 		return jobs.Run{}, false, fmt.Errorf("unknown trigger %q", req.Trigger)
 	}
@@ -1088,6 +1088,10 @@ func (e *Engine) TickSchedules(window time.Duration) {
 		e.log.Warn("pipeline: listing the pipelines for the schedules", "err", err)
 		return
 	}
+	e.tickSchedules(ps, window)
+}
+
+func (e *Engine) tickSchedules(ps []Pipeline, window time.Duration) {
 	now := e.now()
 	for _, p := range ps {
 		if p.Err != nil || p.Spec.Trigger.On != TriggerSchedule || p.Spec.Trigger.Schedule == nil {
@@ -1107,17 +1111,23 @@ func (e *Engine) TickSchedules(window time.Duration) {
 	}
 }
 
-// StartSchedules ticks the schedule triggers every minute until ctx ends.
+// StartSchedules ticks the schedule and calendar triggers every minute
+// until ctx ends: at once, then a second into each minute, so that a slot
+// or a reminder of 10:00 goes at 10:00 and not up to a minute later.
 func (e *Engine) StartSchedules(ctx context.Context) {
-	t := time.NewTicker(time.Minute)
-	defer t.Stop()
 	for {
-		e.TickSchedules(10 * time.Minute)
+		if ps, err := e.host.Pipelines(""); err != nil {
+			e.log.Warn("pipeline: listing the pipelines for the schedules and the calendars", "err", err)
+		} else {
+			e.tickSchedules(ps, 10*time.Minute)
+			e.tickCalendars(ps, 10*time.Minute)
+		}
 		e.TickQueues()
+		now := time.Now()
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-time.After(now.Truncate(time.Minute).Add(time.Minute + time.Second).Sub(now)):
 		}
 	}
 }

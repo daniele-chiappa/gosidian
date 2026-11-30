@@ -141,24 +141,12 @@ func (r *Router) updateMCPToken(w http.ResponseWriter, req *http.Request, id str
 		})
 	}
 	// Return the updated record so the SPA can reflect the new state.
-	tok, ok := r.findMCPToken(id)
+	tok, ok := r.deps.Auth.MCPTokens.ByID(id)
 	if !ok {
 		WriteError(w, http.StatusNotFound, CodeNotFound, "token not found after update")
 		return
 	}
 	WriteJSON(w, http.StatusOK, mcpTokenToView(tok))
-}
-
-// findMCPToken returns the stored token whose ID matches, by scanning the
-// store's List() snapshot. Used to echo back the updated record after a PATCH.
-func (r *Router) findMCPToken(id string) (*auth.Token, bool) {
-	tokens := r.deps.Auth.MCPTokens.List()
-	for i := range tokens {
-		if tokens[i].ID == id {
-			return &tokens[i], true
-		}
-	}
-	return nil, false
 }
 
 func (r *Router) listMCPTokens(w http.ResponseWriter, _ *http.Request) {

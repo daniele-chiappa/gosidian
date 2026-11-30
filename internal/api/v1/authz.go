@@ -54,6 +54,42 @@ func (r *Router) canSee(p authz.Principal, path string) bool {
 	return p.CanAccessProject(projectOf(path), r.accessConfig())
 }
 
+// visibleFn is canSee for the paths of one request: true for the owner,
+// otherwise each project's access worked out once, as it depends on the
+// project only. For one goroutine, and for one request (access may change
+// after it).
+func (r *Router) visibleFn(p authz.Principal) func(path string) bool {
+	if r.seesAllProjects(p) {
+		return func(string) bool { return true }
+	}
+	cfg := r.accessConfig()
+	seen := map[string]bool{}
+	return func(path string) bool {
+		project := projectOf(path)
+		ok, done := seen[project]
+		if !done {
+			ok = p.CanAccessProject(project, cfg)
+			seen[project] = ok
+		}
+		return ok
+	}
+}
+
+// accountUser is the session's own account, for a route that manages it:
+// 401 without one, 403 for the open-mode guest, written to w.
+func (r *Router) accountUser(w http.ResponseWriter, req *http.Request) (*RequestUser, bool) {
+	user := UserFromContext(req.Context())
+	if user == nil || r.deps.Auth == nil || r.deps.Auth.WebAuth == nil {
+		WriteError(w, http.StatusUnauthorized, CodeAuthTokenInvalid, "no user in context")
+		return nil, false
+	}
+	if user.isAnonymous() {
+		WriteError(w, http.StatusForbidden, CodeAuthForbidden, "anonymous session has no account to manage")
+		return nil, false
+	}
+	return user, true
+}
+
 // seesAllProjects reports whether the principal sees every project, so a
 // handler may skip per-note filtering. Only the owner does: every other
 // account is gated by visibility and grants, so the per-note canSee filter

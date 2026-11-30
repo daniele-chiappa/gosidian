@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/gosidian/gosidian/internal/audit"
 	"github.com/gosidian/gosidian/internal/auth"
+	"github.com/gosidian/gosidian/internal/calendar"
 	"github.com/gosidian/gosidian/internal/dbschema"
 	"github.com/gosidian/gosidian/internal/diagram"
 	"github.com/gosidian/gosidian/internal/index"
@@ -271,6 +271,8 @@ func (s *Server) registerTools() {
 	s.registerIngestTool()
 	// The upload into an IN folder, for files of any size (IMP-172 phase 5b).
 	s.registerINUploadTool()
+	// The calendars' times, computed by the server (IMP-240).
+	s.registerCalendarTool()
 	s.registerAuditTools()
 	s.registerBootstrapTool()
 	s.registerDiscoveryTools()
@@ -361,7 +363,8 @@ func (s *Server) handleSearch(ctx context.Context, req mcp.CallToolRequest) (*mc
 		mergedNote = fmt.Sprintf("Note: memory_search merged project %q into projects: it searched %s.", merged, searched)
 	}
 	// One hit more than asked tells a full page from a cut one (IMP-122).
-	opts := index.SearchOptions{Limit: limit + 1, Exclude: s.hiddenProjects(), Variants: variants}
+	hidden := s.hiddenProjects()
+	opts := index.SearchOptions{Limit: limit + 1, Exclude: hidden, Variants: variants}
 	if filter.active {
 		opts.Projects = append([]string{}, filter.allowed...) // non-nil: empty matches nothing
 	}
@@ -380,7 +383,7 @@ func (s *Server) handleSearch(ctx context.Context, req mcp.CallToolRequest) (*mc
 		if !filter.matches(h.Path) {
 			continue
 		}
-		if s.pathInHiddenProject(h.Path) {
+		if inProjects(hidden, h.Path) {
 			continue
 		}
 		if len(out) >= limit {
@@ -432,6 +435,19 @@ func (s *Server) handleSearch(ctx context.Context, req mcp.CallToolRequest) (*mc
 	return res, err
 }
 
+// visibleRefs is the notes tok may read, out of the projects hidden from
+// MCP, as a listing gives them.
+func (s *Server) visibleRefs(tok *auth.Token, notes []index.NoteRow) []noteRef {
+	hidden := s.hiddenPaths()
+	out := make([]noteRef, 0, len(notes))
+	for _, n := range notes {
+		if tok.AllowsPath(n.Path) && !hidden(n.Path) {
+			out = append(out, noteRef{Path: n.Path, Title: n.Title})
+		}
+	}
+	return out
+}
+
 type noteRef struct {
 	Path   string       `json:"path"`
 	Title  string       `json:"title"`
@@ -444,41 +460,18 @@ func (s *Server) handleListNotes(ctx context.Context, req mcp.CallToolRequest) (
 	if errRes != nil {
 		return errRes, nil
 	}
-	// If the token is scoped, force the filter to its project(s) and reject
-	// any attempt to list a different one.
-	project, err := scopedProject(tok, req.GetString("project", ""))
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	// Per-project visibility: an explicit hidden project is rejected; an
-	// implicit vault-wide listing silently drops notes from hidden projects
-	// further down.
-	if project != "" {
-		if res := s.rejectIfHidden(project); res != nil {
-			return res, nil
-		}
+	// A scoped token lists only its project(s). A project hidden from MCP
+	// is refused when named, and its notes left out of a vault-wide listing.
+	project, errRes := s.projectArg(tok, req)
+	if errRes != nil {
+		return errRes, nil
 	}
 
-	var notes []index.NoteRow
-	if project == "" {
-		notes, err = s.index.AllNotes()
-	} else {
-		notes, err = s.index.NotesByPrefix(project)
-	}
+	notes, err := s.index.NotesByPrefix(project) // "": every note
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("list failed", err), nil
 	}
-	out := make([]noteRef, 0, len(notes))
-	for _, n := range notes {
-		if !tok.AllowsPath(n.Path) {
-			continue
-		}
-		if s.pathInHiddenProject(n.Path) {
-			continue
-		}
-		out = append(out, noteRef{Path: n.Path, Title: n.Title})
-	}
-	return mcp.NewToolResultJSON(map[string]any{"notes": out})
+	return mcp.NewToolResultJSON(map[string]any{"notes": s.visibleRefs(tok, notes)})
 }
 
 type projectEntry struct {
@@ -519,18 +512,15 @@ func (s *Server) handleListTags(ctx context.Context, req mcp.CallToolRequest) (*
 	if errRes != nil {
 		return errRes, nil
 	}
-	// The project goes through scopedProject (parity with memory_list_notes).
-	project, err := scopedProject(tok, req.GetString("project", ""))
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	if project != "" {
-		if res := s.rejectIfHidden(project); res != nil {
-			return res, nil
-		}
+	project, errRes := s.projectArg(tok, req)
+	if errRes != nil {
+		return errRes, nil
 	}
 
-	var tags []index.TagCount
+	var (
+		tags []index.TagCount
+		err  error
+	)
 	if project == "" {
 		tags, err = s.index.Tags()
 	} else {
@@ -559,14 +549,9 @@ func (s *Server) handleNotesByTag(ctx context.Context, req mcp.CallToolRequest) 
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	project, err := scopedProject(tok, req.GetString("project", ""))
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	if project != "" {
-		if res := s.rejectIfHidden(project); res != nil {
-			return res, nil
-		}
+	project, errRes := s.projectArg(tok, req)
+	if errRes != nil {
+		return errRes, nil
 	}
 
 	var (
@@ -580,17 +565,7 @@ func (s *Server) handleNotesByTag(ctx context.Context, req mcp.CallToolRequest) 
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("lookup failed", err), nil
 	}
-	out := make([]noteRef, 0, len(notes))
-	for _, n := range notes {
-		if !tok.AllowsPath(n.Path) {
-			continue
-		}
-		if s.pathInHiddenProject(n.Path) {
-			continue
-		}
-		out = append(out, noteRef{Path: n.Path, Title: n.Title})
-	}
-	return mcp.NewToolResultJSON(map[string]any{"notes": out})
+	return mcp.NewToolResultJSON(map[string]any{"notes": s.visibleRefs(tok, notes)})
 }
 
 type noteContent struct {
@@ -601,8 +576,8 @@ type noteContent struct {
 	// ViewsRendered says Content carries computed views (render_views), so
 	// it is not the file as stored; ETag is still the stored file's.
 	ViewsRendered bool            `json:"views_rendered,omitempty"`
-	Kind          string          `json:"kind,omitempty"`  // "image" for a resolved media note (ADR-013), "base" for an Obsidian base, "canvas" for an Obsidian canvas; empty otherwise
-	Media         *vault.MediaRef `json:"media,omitempty"` // resolved image payload when Kind=="image"
+	Kind          string          `json:"kind,omitempty"`  // "image" or "table" for a resolved media note (ADR-013), "base" for an Obsidian base, "canvas" for an Obsidian canvas; empty otherwise
+	Media         *vault.MediaRef `json:"media,omitempty"` // resolved payload when Kind is "image" or "table"
 	// Source is an Obsidian base's YAML as written (Kind "base"); Content
 	// is then its views translated (IMP-118). For a canvas (Kind "canvas",
 	// IMP-144), its JSON, with raw:true.
@@ -621,6 +596,9 @@ type noteContent struct {
 	// Diagrams says the note's ```diagram blocks in words, with their
 	// problems (ADR-036), from the whole note even when the body is cut.
 	Diagrams []diagram.Summary `json:"diagrams,omitempty"`
+	// Calendars says the note's ```calendar blocks in words, with their
+	// problems and next times (IMP-240).
+	Calendars []calendar.Summary `json:"calendars,omitempty"`
 	// Graphs says the note's ```graph blocks in words (IMP-224, F-32).
 	Graphs []graphWords `json:"graphs,omitempty"`
 	// MediaInline counts the images put as text (media: inline, IMP-170):
@@ -701,7 +679,11 @@ func (s *Server) handleGet(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 	}
 	if strings.HasSuffix(strings.ToLower(note.Path), ".md") {
 		nc.Diagrams = diagram.Summaries(note.Content)
+		nc.Calendars = calendar.Summaries(note.Content)
 		nc.Graphs = s.graphSummaries(tok, note.Content)
+		if len(nc.Calendars) > 0 {
+			s.noteCalendarReminders(ctx, note.Path, note.Content)
+		}
 	}
 	media := req.GetString("media", "")
 	if media != "" && media != "keep" && media != "inline" {
@@ -717,7 +699,7 @@ func (s *Server) handleGet(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 			nc.Content, nc.ViewsRendered = string(out), true
 		}
 	} else {
-		viewsNote = joinHints(joinHints(viewsHint(note.Content, "pass render_views:true"), s.embedsHint(tok, note.Path, note.Content, "pass render_views:true")),
+		viewsNote = joinHints(viewsHint(note.Content, "pass render_views:true"), s.embedsHint(tok, note.Path, note.Content, "pass render_views:true"),
 			s.rowViewsHint(tok, note.Path, note.Content, "pass render_views:true"))
 	}
 	// The images as text, from their image notes (IMP-170), in what is
@@ -745,14 +727,14 @@ func (s *Server) handleGet(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 	}
 	if limit > 0 {
 		// Cut what is served: with render_views, the body with its views.
-		cut := []byte(nc.Content)
+		cut := nc.Content
 		if limit < len(cut) {
 			cut = cut[:limit]
 		}
-		if i := bytes.LastIndexByte(cut, '\n'); i > 0 {
+		if i := strings.LastIndexByte(cut, '\n'); i > 0 {
 			cut = cut[:i+1]
 		}
-		nc.Content = string(cut)
+		nc.Content = cut
 		nc.Truncated = true
 		nc.Size = note.Size
 		nc.Frontmatter = parser.FrontmatterRawForPath(note.Path, note.Content)
@@ -773,28 +755,25 @@ func (s *Server) handleGet(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 	if chosen != "" {
 		version = chosen
 	}
-	nc.Hint = joinHints(joinHints(nc.Hint, viewsNote), validHint(valid, version), chosenHint(chosen))
+	nc.Hint = joinHints(nc.Hint, viewsNote, validHint(valid, version), chosenHint(chosen))
 	return mcp.NewToolResultJSON(nc)
 }
 
 // checkIfMatch verifies that the caller's expected etag matches the current
-// note state. Returns nil on match (or when if_match is empty). Returns a
-// tool error result on mismatch.
-func checkIfMatch(note *vault.Note, ifMatch string) *mcp.CallToolResult {
+// note state: "" on a match (or when if_match is empty), the refusal on a
+// mismatch.
+func checkIfMatch(note *vault.Note, ifMatch string) string {
 	if ifMatch == "" {
-		return nil
+		return ""
 	}
 	// The HTTP /download endpoint returns the stamp as an RFC 7232 quoted
 	// ETag header; accept it verbatim so the caller need not unquote it.
 	ifMatch = strings.Trim(strings.TrimSpace(ifMatch), "\"")
 	current := note.ETag()
 	if current != ifMatch {
-		return mcp.NewToolResultErrorf(
-			"etag mismatch: expected %q but note is now %q (reload before retrying)",
-			ifMatch, current,
-		)
+		return fmt.Sprintf("etag mismatch: expected %q but note is now %q (reload before retrying)", ifMatch, current)
 	}
-	return nil
+	return ""
 }
 
 type pathResult struct {
@@ -871,7 +850,7 @@ func (s *Server) handleGetSection(ctx context.Context, req mcp.CallToolRequest) 
 		"etag":    note.ETag(),
 	}
 	if !rendered {
-		if hint := joinHints(joinHints(viewsHint([]byte(section), "pass render_views:true"), s.embedsHint(tok, note.Path, []byte(section), "pass render_views:true")),
+		if hint := joinHints(viewsHint([]byte(section), "pass render_views:true"), s.embedsHint(tok, note.Path, []byte(section), "pass render_views:true"),
 			s.rowViewsHint(tok, note.Path, note.Content, "pass render_views:true")); hint != "" {
 			out["hint"] = hint
 		}
@@ -980,7 +959,7 @@ func (s *Server) handleAppend(ctx context.Context, req mcp.CallToolRequest) (*mc
 	}
 	res, aerr := s.appendNote(ctx, tok, rel, addition, req.GetString("if_match", ""))
 	if aerr != nil {
-		return mcp.NewToolResultError(aerr.msg), nil
+		return aerr.result(), nil
 	}
 	out := map[string]any{"path": res.Path}
 	if res.ETag != "" {
@@ -989,20 +968,12 @@ func (s *Server) handleAppend(ctx context.Context, req mcp.CallToolRequest) (*mc
 	return mcp.NewToolResultJSON(out)
 }
 
-// appendOutcome is what a successful append reports: the note path, its new
-// ETag and whether the note was created by this append.
-type appendOutcome struct {
-	Path    string
-	ETag    string
-	Created bool
-}
-
 // appendNote is the append behind memory_append and POST /mcp/append
 // (IMP-094): the separator-aware merge, through writeNote. A note it creates
 // gets the minimal frontmatter. Authorization (scope and path) is the
 // caller's job — both surfaces check it before getting here.
-func (s *Server) appendNote(ctx context.Context, tok *auth.Token, rel, addition, ifMatch string) (appendOutcome, *writeError) {
-	res, werr := s.writeNote(ctx, tok, noteWrite{
+func (s *Server) appendNote(ctx context.Context, tok *auth.Token, rel, addition, ifMatch string) (noteWritten, *writeError) {
+	return s.writeNote(ctx, tok, noteWrite{
 		rel: rel, mode: writeUpsert, ifMatch: ifMatch, action: audit.ActionAppend, schemaCheck: true,
 		content: func(existing *vault.Note) ([]byte, error) {
 			if existing == nil || len(existing.Content) == 0 {
@@ -1019,10 +990,6 @@ func (s *Server) appendNote(ctx context.Context, tok *auth.Token, rel, addition,
 			return []byte(body + sep + addition), nil
 		},
 	})
-	if werr != nil {
-		return appendOutcome{}, werr
-	}
-	return appendOutcome{Path: res.Path, ETag: res.ETag, Created: res.Created}, nil
 }
 
 // withMinimalFrontmatter gives a markdown note that an append creates the
@@ -1158,18 +1125,27 @@ func (s *Server) handleDelete(ctx context.Context, req mcp.CallToolRequest) (*mc
 	return mcp.NewToolResultJSON(out)
 }
 
-func (s *Server) handleCreateProject(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+// authorizeProjectAdmin is the gate of the tools that create, rename and
+// delete projects: a token with write scope and no project scope, since a
+// scoped token is confined to its project(s). verb names the action
+// refused.
+func (s *Server) authorizeProjectAdmin(ctx context.Context, verb string) (*auth.Token, *mcp.CallToolResult) {
 	tok := s.tokenFromContext(ctx)
-	if tok == nil {
-		return mcp.NewToolResultError("unauthorized"), nil
+	switch {
+	case tok == nil:
+		return nil, mcp.NewToolResultError("unauthorized")
+	case !tok.HasScope(auth.ScopeWrite):
+		return nil, mcp.NewToolResultError("token lacks write scope")
+	case !tok.IsAdmin():
+		return nil, mcp.NewToolResultError("project-scoped tokens cannot " + verb + " projects")
 	}
-	if !tok.HasScope(auth.ScopeWrite) {
-		return mcp.NewToolResultError("token lacks write scope"), nil
-	}
-	// Only admin tokens may create projects — scoped tokens are confined to
-	// their existing project(s).
-	if !tok.IsAdmin() {
-		return mcp.NewToolResultError("project-scoped tokens cannot create projects"), nil
+	return tok, nil
+}
+
+func (s *Server) handleCreateProject(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	tok, errRes := s.authorizeProjectAdmin(ctx, "create")
+	if errRes != nil {
+		return errRes, nil
 	}
 	name, err := req.RequireString("name")
 	if err != nil {
@@ -1227,28 +1203,25 @@ func (s *Server) handleRenameNote(ctx context.Context, req mcp.CallToolRequest) 
 	if errRes := s.checkWriteLimits(ctx, tok, 0); errRes != nil {
 		return errRes, nil
 	}
-	// The extension was resolved above, so toRel already is the canonical path
-	// (this used to force .md, which mislabelled .html notes).
-	canonical := toRel
 	// Both ends, and the notes whose links it rewrites, stay locked until
 	// their records: it serializes rename-vs-update on the note moved and on
 	// the one it would land on, and git sync leaves out a file whose lock a
 	// writer holds (BUG-147, BUG-148).
 	mine, others := s.referrers(tok, fromRel)
 	var rewritten []string
-	err = s.underLock(append([]string{fromRel, canonical}, mine...), func() (err error) {
-		if rewritten, err = s.vault.RenameNoteRewriting(s.index, fromRel, canonical, inSet(mine)); err != nil {
+	err = s.underLock(append([]string{fromRel, toRel}, mine...), func() (err error) {
+		if rewritten, err = s.vault.RenameNoteRewriting(s.index, fromRel, toRel, inSet(mine)); err != nil {
 			return err
 		}
-		s.auditWrite(ctx, audit.ActionRename, fromRel, canonical, 0)
-		s.auditRewritten(ctx, fromRel, canonical, rewritten)
+		s.auditWrite(ctx, audit.ActionRename, fromRel, toRel, 0)
+		s.auditRewritten(ctx, fromRel, toRel, rewritten)
 		return nil
 	})
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("rename failed", err), nil
 	}
-	s.publishRename(fromRel, canonical, rewritten)
-	return renameResult(fromRel, canonical, rewritten, others)
+	s.publishRename(fromRel, toRel, rewritten)
+	return renameResult(fromRel, toRel, rewritten, others)
 }
 
 // referrers splits the notes linking to rel between those tok may write,
@@ -1313,7 +1286,9 @@ func (s *Server) handleMoveNote(ctx context.Context, req mcp.CallToolRequest) (*
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	project := req.GetString("project", "")
+	// Trimmed as MoveNoteRewriting trims it: the move, its authorization,
+	// lock, audit and event name the same path.
+	project := strings.TrimSpace(req.GetString("project", ""))
 	fromRel, err := s.vault.Rel(from)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("invalid path", err), nil
@@ -1322,11 +1297,7 @@ func (s *Server) handleMoveNote(ctx context.Context, req mcp.CallToolRequest) (*
 		return errRes, nil
 	}
 	// Compute destination and check scope on the target side as well.
-	target := strings.TrimSuffix(strings.TrimPrefix(fromRel, ""), "")
-	base := target
-	if i := strings.LastIndex(base, "/"); i >= 0 {
-		base = base[i+1:]
-	}
+	base := fromRel[strings.LastIndexByte(fromRel, '/')+1:]
 	dest := base
 	if project != "" {
 		dest = project + "/" + base
@@ -1358,15 +1329,9 @@ func (s *Server) handleMoveNote(ctx context.Context, req mcp.CallToolRequest) (*
 }
 
 func (s *Server) handleRenameProject(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	tok := s.tokenFromContext(ctx)
-	if tok == nil {
-		return mcp.NewToolResultError("unauthorized"), nil
-	}
-	if !tok.HasScope(auth.ScopeWrite) {
-		return mcp.NewToolResultError("token lacks write scope"), nil
-	}
-	if !tok.IsAdmin() {
-		return mcp.NewToolResultError("project-scoped tokens cannot rename projects"), nil
+	tok, errRes := s.authorizeProjectAdmin(ctx, "rename")
+	if errRes != nil {
+		return errRes, nil
 	}
 	from, err := req.RequireString("from")
 	if err != nil {
@@ -1470,15 +1435,9 @@ func renameProjectResult(from, to string, moved int, rewritten []string, others 
 }
 
 func (s *Server) handleDeleteProject(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	tok := s.tokenFromContext(ctx)
-	if tok == nil {
-		return mcp.NewToolResultError("unauthorized"), nil
-	}
-	if !tok.HasScope(auth.ScopeWrite) {
-		return mcp.NewToolResultError("token lacks write scope"), nil
-	}
-	if !tok.IsAdmin() {
-		return mcp.NewToolResultError("project-scoped tokens cannot delete projects"), nil
+	tok, errRes := s.authorizeProjectAdmin(ctx, "delete")
+	if errRes != nil {
+		return errRes, nil
 	}
 	name, err := req.RequireString("name")
 	if err != nil {
@@ -1539,10 +1498,10 @@ func (s *Server) handleBacklinks(ctx context.Context, req mcp.CallToolRequest) (
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("backlinks failed", err), nil
 	}
-	out := make([]backlinkEntry, 0, len(bl))
+	out, hidden := make([]backlinkEntry, 0, len(bl)), s.hiddenPaths()
 	for _, b := range bl {
-		if !tok.AllowsPath(b.Path) {
-			continue
+		if !tok.AllowsPath(b.Path) || hidden(b.Path) {
+			continue // a project hidden from MCP lists nothing (IMP-248)
 		}
 		out = append(out, backlinkEntry{Path: b.Path, Title: b.Title, Fields: b.Fields})
 	}
@@ -1726,10 +1685,10 @@ func (s *Server) handleBatchGet(ctx context.Context, req mcp.CallToolRequest) (*
 			}
 			rowHint := ""
 			if sc != nil && len(sc.RowViews) > 0 && sc.IsRow(p, parser.FrontmatterRawForPath(p, note.Content)) {
-				rowHint = s.rowViewsHint(tok, p, note.Content, "read it with memory_get and render_views:true")
+				rowHint = rowViewsHintOf(sc, "read it with memory_get and render_views:true")
 			}
-			entry.Hint = joinHints(joinHints(viewsHint(note.Content, "read it with memory_get and render_views:true"),
-				s.embedsHint(tok, p, note.Content, "read it with memory_get and render_views:true")), rowHint, chosenHint(entry.Version))
+			entry.Hint = joinHints(viewsHint(note.Content, "read it with memory_get and render_views:true"),
+				s.embedsHint(tok, p, note.Content, "read it with memory_get and render_views:true"), rowHint, chosenHint(entry.Version))
 		}
 		out = append(out, entry)
 	}
@@ -1747,39 +1706,31 @@ func (s *Server) handleRecent(ctx context.Context, req mcp.CallToolRequest) (*mc
 	if errRes != nil {
 		return errRes, nil
 	}
-	project, err := scopedProject(tok, req.GetString("project", ""))
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
+	project, errRes := s.projectArg(tok, req)
+	if errRes != nil {
+		return errRes, nil
 	}
 	limit := limitArg(ctx, req, 20, 500)
 
 	var since int64
 	if raw := strings.TrimSpace(req.GetString("since", "")); raw != "" {
-		// Try relative duration first (e.g. "24h", "7d"). We support 'd' as
-		// days by rewriting to hours, since time.ParseDuration doesn't.
-		dur := raw
-		if strings.HasSuffix(dur, "d") {
-			var days int
-			if _, err := fmt.Sscanf(dur, "%dd", &days); err == nil {
-				dur = fmt.Sprintf("%dh", days*24)
-			}
-		}
-		if d, err := time.ParseDuration(dur); err == nil {
-			since = time.Now().Add(-d).Unix()
-		} else if t, err := time.Parse(time.RFC3339, raw); err == nil {
-			since = t.Unix()
-		} else {
+		t, err := parseTimeBound(raw)
+		if err != nil {
 			return mcp.NewToolResultErrorf("since %q: expected duration (24h, 7d) or RFC3339 timestamp", raw), nil
 		}
+		since = t.Unix()
 	}
 
-	notes, err := s.index.RecentNotes(project, since, limit)
+	// The projects hidden from MCP stay out of the query, before its limit
+	// (IMP-248); the check below repeats it, as memory_search does.
+	hidden := s.hiddenProjects()
+	notes, err := s.index.RecentNotes(project, since, limit, hidden...)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("recent failed", err), nil
 	}
 	out := make([]recentNoteResponse, 0, len(notes))
 	for _, n := range notes {
-		if !tok.AllowsPath(n.Path) {
+		if !tok.AllowsPath(n.Path) || inProjects(hidden, n.Path) {
 			continue
 		}
 		out = append(out, recentNoteResponse{Path: n.Path, Title: n.Title, Mtime: n.Mtime})
@@ -1990,17 +1941,17 @@ func readNoteError(path string, err error) *mcp.CallToolResult {
 	return mcp.NewToolResultErrorf("cannot read %q: %v", path, err)
 }
 
-// writeNoteError is readNoteError's counterpart for the load-before-write of
-// memory_update / memory_edit: a non-note path points at the file tools.
-func writeNoteError(rel string, err error) *mcp.CallToolResult {
+// writeNoteError is readNoteError's counterpart for the load before a write
+// that replaces a note: a non-note path points at the file tools.
+func writeNoteError(rel string, err error) string {
 	if errors.Is(err, vault.ErrNotNote) && vault.IsBaseFile(rel) {
-		return mcp.NewToolResultErrorf("%q is an Obsidian base, read-only in gosidian: memory_get shows its views; it is edited in Obsidian", rel)
+		return fmt.Sprintf("%q is an Obsidian base, read-only in gosidian: memory_get shows its views; it is edited in Obsidian", rel)
 	}
 	if errors.Is(err, vault.ErrNotNote) && vault.IsCanvasFile(rel) {
-		return mcp.NewToolResultErrorf("%q is an Obsidian canvas, read-only in gosidian: memory_get shows its cards as text; it is edited in Obsidian", rel)
+		return fmt.Sprintf("%q is an Obsidian canvas, read-only in gosidian: memory_get shows its cards as text; it is edited in Obsidian", rel)
 	}
 	if errors.Is(err, vault.ErrNotNote) {
-		return mcp.NewToolResultErrorf("%q is not a note (.md, or .html when html notes are enabled) — files go through memory_ingest (bridge_filename, source_path, transfer:\"http\") or memory_upload_attachment", rel)
+		return fmt.Sprintf("%q is not a note (.md, or .html when html notes are enabled) — files go through memory_ingest (bridge_filename, source_path, transfer:\"http\") or memory_upload_attachment", rel)
 	}
-	return mcp.NewToolResultErrorf("note %q does not exist", rel)
+	return fmt.Sprintf("note %q does not exist", rel)
 }

@@ -191,7 +191,7 @@ func healthVersion(base string) string {
 }
 
 func machineInfo() machine {
-	m := machine{CPUs: runtime.NumCPU(), LoadBefore: loadAvg()}
+	m := machine{CPUs: runtime.NumCPU(), LoadBefore: loadAvg(), Slot: os.Getenv("PERF_SLOT")}
 	if b, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {
 		m.Kernel = strings.TrimSpace(string(b))
 	}

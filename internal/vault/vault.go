@@ -35,6 +35,8 @@ type Vault struct {
 	// wrote without syncing (durability.go).
 	durability Durability
 	batch      batchWrites
+	// files keeps the bases and canvases for the file tree (canvases.go).
+	files filesCache
 }
 
 // New returns a Vault rooted at the given directory. A 128-entry LRU load
@@ -774,7 +776,11 @@ func (v *Vault) projectDirs() ([]fs.DirEntry, error) {
 
 // Projects returns all top-level directories under the vault root, sorted by
 // name. Hidden directories and bookkeeping folders are skipped.
-func (v *Vault) Projects() ([]Project, error) {
+func (v *Vault) Projects() ([]Project, error) { return v.ProjectsWhere(nil) }
+
+// ProjectsWhere is Projects for the names keep accepts, nil for all: the
+// notes are counted, a walk of the project's folder, only in those.
+func (v *Vault) ProjectsWhere(keep func(name string) bool) ([]Project, error) {
 	entries, err := v.projectDirs()
 	if err != nil {
 		return nil, err
@@ -782,6 +788,9 @@ func (v *Vault) Projects() ([]Project, error) {
 	var out []Project
 	for _, e := range entries {
 		name := e.Name()
+		if keep != nil && !keep(name) {
+			continue
+		}
 		count, _ := v.countNotesIn(name)
 		var modTime time.Time
 		if info, err := e.Info(); err == nil {
@@ -847,7 +856,9 @@ func (v *Vault) DeleteProject(name string) ([]string, error) {
 		return nil
 	})
 
-	if err := os.RemoveAll(abs); err != nil {
+	err = os.RemoveAll(abs)
+	v.ForgetBasesAndCanvases() // what is gone, even after an error
+	if err != nil {
 		return nil, err
 	}
 	return notes, nil

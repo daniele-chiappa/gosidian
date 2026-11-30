@@ -30,7 +30,11 @@ func printTable(w io.Writer, rs []*result) error {
 	section := func(name string) { row("**"+name+"**", func(*result) string { return "" }) }
 
 	row("Date, runs, load", func(r *result) string {
-		return fmt.Sprintf("%s, %d, %.1f→%.1f", r.Date, r.Runs, r.Machine.LoadBefore, r.Machine.LoadAfter)
+		s := fmt.Sprintf("%s, %d, %.1f→%.1f", r.Date, r.Runs, r.Machine.LoadBefore, r.Machine.LoadAfter)
+		if r.Machine.outsideQueue() {
+			s += ", outside the queue"
+		}
+		return s
 	})
 	for _, r := range rs {
 		if len(r.Env) > 0 {

@@ -56,7 +56,7 @@ func TestMaintenance_Next(t *testing.T) {
 // Every allowed attachment format is either left without deltas or known to
 // be text: a new format has to take a side.
 func TestBinaryExts_CoverTheAttachmentFormats(t *testing.T) {
-	text := map[string]bool{"svg": true, "csv": true, "json": true, "txt": true}
+	text := map[string]bool{"svg": true, "csv": true, "json": true, "txt": true, "ics": true}
 	binary := map[string]bool{}
 	for _, e := range binaryExts {
 		binary[e] = true
