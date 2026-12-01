@@ -10,6 +10,25 @@ This file is the single source for per-release notes — each GitHub Release
 pulls its body from the matching section below. There are no separate
 `RELEASE_NOTES_*` files.
 
+## [2.178.15] — 2026-12-01 — "presets on OpenSSL 3.5.9-r2"
+
+The rag and storage presets on plugin images with Alpine's OpenSSL
+3.5.9-r2; gosidian's code is the same as 2.178.14, whose image already
+had it. Pull the images and restart; nothing to migrate. To take the
+presets' new plugins, pull their images and accept the changed manifests
+of database and storage (`gosidian plugin accept --pending`).
+
+### Security
+- **The rag and storage presets on plugins with OpenSSL 3.5.9-r2**
+  ([deployment](docs/deployment.md#presets)): images 0.2.5, chat 0.5.5,
+  database 0.6.5 and storage 0.2.7 are their images built again, whose
+  Alpine packages take OpenSSL 3.5.9-r2 (CVE-2026-107493 and
+  CVE-2026-124709, high). The plugins' code is the same, and their
+  manifests change in version and SHA only: the rag preset accepts
+  images' and chat's new ones by itself, as before, and database's and
+  storage's wait for `gosidian plugin accept --pending`. gosidian's own
+  image has had OpenSSL 3.5.9-r2 since 2.178.14.
+
 ## [2.178.14] — 2026-12-01 — "plugins without their advisories"
 
 The releases 2.178.13 and 2.178.14 in one: the presets on plugins that fix

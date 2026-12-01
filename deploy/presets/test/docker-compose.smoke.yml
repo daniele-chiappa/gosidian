@@ -5,13 +5,13 @@
 
 services:
   gosidian:
-    image: ${SMOKE_GOSIDIAN_IMAGE:-ghcr.io/daniele-chiappa/gosidian:v2.178.14}
+    image: ${SMOKE_GOSIDIAN_IMAGE:-ghcr.io/daniele-chiappa/gosidian:v2.178.15}
     depends_on:
       fake:
         condition: service_started
 
   database:
-    image: ${SMOKE_DATABASE_IMAGE:-ghcr.io/daniele-chiappa/gosidian-database:0.6.4}
+    image: ${SMOKE_DATABASE_IMAGE:-ghcr.io/daniele-chiappa/gosidian-database:0.6.5}
 
   fake:
     image: python:3.13-alpine
