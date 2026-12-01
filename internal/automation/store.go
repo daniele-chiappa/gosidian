@@ -5,9 +5,10 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/gosidian/gosidian/internal/statefile"
 )
 
 // MaxLog caps the runs the state keeps.
@@ -84,6 +85,14 @@ func (s *Store) Load() (*State, error) {
 	if st.Rules == nil {
 		st.Rules = map[string]*RuleState{}
 	}
+	// An empty fired is left out of the file (omitempty): a rule whose only
+	// action is still queued comes back without one, and the run that
+	// settles it writes there before any tick could make it.
+	for _, rs := range st.Rules {
+		if rs.Fired == nil {
+			rs.Fired = map[string]time.Time{}
+		}
+	}
 	return st, nil
 }
 
@@ -96,23 +105,8 @@ func (s *Store) Save(st *State) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".automations-*.json")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), s.path)
+	_, err = statefile.Write(s.path, data, 0o600)
+	return err
 }
 
 // rule returns the state of the rule at key, created as first seen now.
@@ -121,9 +115,6 @@ func (st *State) rule(key string, now time.Time) *RuleState {
 	if rs == nil {
 		rs = &RuleState{FirstSeen: now, Fired: map[string]time.Time{}}
 		st.Rules[key] = rs
-	}
-	if rs.Fired == nil {
-		rs.Fired = map[string]time.Time{}
 	}
 	return rs
 }

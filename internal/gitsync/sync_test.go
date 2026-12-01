@@ -523,6 +523,9 @@ func TestClassifyGitFailure(t *testing.T) {
 		{"fetch first", errors.New("git push: To ../remote.git\n ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs"), failureOther},
 		{"hook declined", errors.New("git push: remote: protected branch        \nTo ../remote.git\n ! [remote rejected] main -> main (pre-receive hook declined)\nerror: failed to push some refs to '../remote.git'"), failureOther},
 		{"nothing to commit", errors.New("nothing to commit, working tree clean"), failureOther},
+		// A path git quotes is no signature, whatever its name.
+		{"a corrupt path", errors.New("git add: error: unable to index file 'p/corrupted.md'\nfatal: updating files failed"), failureOther},
+		{"a path named object file", errors.New("git add: error: open(\"p/bad object file.md\"): Permission denied\nerror: unable to index file 'p/bad object file.md'"), failureOther},
 		{"network", errors.New("git push: could not resolve host"), failureOther},
 		{"nil", nil, failureOther},
 	}
@@ -877,5 +880,71 @@ func TestGitignoreFile(t *testing.T) {
 		if got := gitignoreFile(in); got != want {
 			t.Errorf("gitignoreFile(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// A tracked IN file renamed and grown past the cap in the same round is
+// still left out: git reads it as a rename (R), and only the files added or
+// modified (A, M) were looked at.
+func TestSync_INFileRenamedPastTheCap(t *testing.T) {
+	requireGit(t)
+	dir := t.TempDir()
+	pstore, err := projects.Open(filepath.Join(t.TempDir(), "projects.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "p", "IN"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "p", "a.md"), []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	size := func(path string, n int64) {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString("a scanned manual\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(n); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+	}
+	before, after := filepath.Join(dir, "p", "IN", "doc.bin"), filepath.Join(dir, "p", "IN", "doc 2.bin")
+	size(before, INMaxTrackedBytes*4/5)
+	if err := pstore.Set("p", projects.Flags{UseIN: true, TrackINInGit: true}); err != nil {
+		t.Fatal(err)
+	}
+	s := New(dir, testCfg())
+	s.SetProjects(pstore)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	files := func() string {
+		s.TriggerCommit()
+		s.Flush()
+		out, err := exec.Command("git", "-C", dir, "ls-files").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	if out := files(); !strings.Contains(out, "p/IN/doc.bin") {
+		t.Fatalf("the file under the cap is not tracked:\n%s", out)
+	}
+	if err := os.Rename(before, after); err != nil {
+		t.Fatal(err)
+	}
+	size(after, INMaxTrackedBytes+1)
+	if out := files(); strings.Contains(out, "doc") {
+		t.Errorf("renamed past the cap, still tracked:\n%s", out)
+	}
+	ignore, _ := os.ReadFile(filepath.Join(dir, ".gitignore"))
+	if !strings.Contains(string(ignore), `/p/IN/doc\ 2.bin`+"\n") && !strings.Contains(string(ignore), "/p/IN/doc 2.bin\n") {
+		t.Errorf("the renamed file is not in .gitignore:\n%s", ignore)
 	}
 }

@@ -65,12 +65,9 @@ func (h automationHost) Databases(project string) ([]automation.Database, error)
 		}
 		proj, _, _ := strings.Cut(hit.Path, "/")
 		db := automation.Database{Path: hit.Path, Project: proj, Rules: rules, Errors: errs}
-		sc, err := dbschema.Parse(hit.Path, fm)
-		if err != nil {
+		if _, err := dbschema.Parse(hit.Path, fm); err != nil {
 			db.Rules = nil
 			db.Errors = append(db.Errors, fmt.Errorf("the database's schema does not parse: %w", err))
-		} else {
-			db.Source = sc.Source
 		}
 		out = append(out, db)
 	}

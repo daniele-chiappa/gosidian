@@ -45,11 +45,14 @@ func openSecrets(sdir string) (*secrets.Store, error) {
 	return secrets.Open(filepath.Join(sdir, secrets.FileName), key)
 }
 
-// startRunner opens jobs.db and starts the job runner (IMP-166), for the
-// pipelines' runs and the automations' actions. The returned stop waits
-// for the runner to put down its steps (ctx must be done), calls before
-// while the jobs database is still open, and closes it.
-func startRunner(ctx context.Context, cfg *config.Config, sdir string) (*jobs.Runner, func(time.Duration, func())) {
+// openRunner opens jobs.db and makes the job runner (IMP-166), for the
+// pipelines' runs and the automations' actions. The returned start starts
+// it, once every kind has its executor and the plugins their limits: it
+// takes back at once the steps the last process left running, and one
+// whose kind had no executor yet failed. The returned stop waits for the
+// runner to put down its steps (ctx must be done), calls before while the
+// jobs database is still open, and closes it.
+func openRunner(ctx context.Context, cfg *config.Config, sdir string) (*jobs.Runner, func(), func(time.Duration, func())) {
 	pc := cfg.Pipelines
 	dbPath := filepath.Join(sdir, "jobs.db")
 	store, err := jobs.Open(dbPath)
@@ -67,12 +70,14 @@ func startRunner(ctx context.Context, cfg *config.Config, sdir string) (*jobs.Ru
 		Fair: pc.FairOn(),
 	})
 	done := make(chan struct{})
-	go func() { runner.Start(ctx); close(done) }()
-	log.Printf("job runner: on (%d workers, retention %s, state %s)", max(pc.Workers, 1), pc.Retention, dbPath)
+	start := func() {
+		go func() { runner.Start(ctx); close(done) }()
+		log.Printf("job runner: on (%d workers, retention %s, state %s)", max(pc.Workers, 1), pc.Retention, dbPath)
+	}
 	// stop waits up to d for the steps to end, then calls before (the last
 	// git commit: the runs of its commit pipelines are queued for the next
 	// start) while the jobs database is still open, and closes it.
-	return runner, func(d time.Duration, before func()) {
+	return runner, start, func(d time.Duration, before func()) {
 		select {
 		case <-done:
 		case <-time.After(d):

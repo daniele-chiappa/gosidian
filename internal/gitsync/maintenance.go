@@ -73,16 +73,16 @@ var autoMaintenanceOff = [][2]string{{"gc.auto", "0"}, {"maintenance.auto", "fal
 func (s *Sync) ensureMaintenance(m maintenance) error {
 	for _, kv := range autoMaintenanceOff {
 		if !m.auto {
-			if err := s.run("git", "config", "--local", kv[0], kv[1]); err != nil {
+			if err := s.run("config", "--local", kv[0], kv[1]); err != nil {
 				return err
 			}
 			continue
 		}
-		cur, err := s.capture("git", "config", "--local", "--get", kv[0])
+		cur, err := s.capture("config", "--local", "--get", kv[0])
 		if err != nil || strings.TrimSpace(cur) != kv[1] {
 			continue // unset (exit 1), or the operator's
 		}
-		if err := s.run("git", "config", "--local", "--unset", kv[0]); err != nil {
+		if err := s.run("config", "--local", "--unset", kv[0]); err != nil {
 			return err
 		}
 	}
@@ -94,7 +94,7 @@ func (s *Sync) ensureMaintenance(m maintenance) error {
 // case. The file is the repository's own, not the vault's: it is not
 // committed and does not reach the remote. Lines outside the markers stay.
 func (s *Sync) refreshAttributes() error {
-	out, err := s.capture("git", "rev-parse", "--git-path", "info/attributes")
+	out, err := s.capture("rev-parse", "--git-path", "info/attributes")
 	if err != nil {
 		return err
 	}
@@ -102,34 +102,15 @@ func (s *Sync) refreshAttributes() error {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(s.vaultDir, path)
 	}
-	old, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	lines := []string{
-		gitignoreManagedBegin,
-		"# Managed by gosidian — do not edit between these markers.",
-		"# Formats already compressed: no delta search when git packs them.",
-	}
+	lines := []string{"# Formats already compressed: no delta search when git packs them."}
 	for _, ext := range binaryExts {
 		lines = append(lines, "*."+anyCase(ext)+" -delta")
-	}
-	lines = append(lines, gitignoreManagedEnd)
-	combined := strings.Join(lines, "\n") + "\n"
-	if user := strings.TrimSpace(stripManagedBlock(string(old))); user != "" {
-		combined += "\n" + user + "\n"
-	}
-	if combined == string(old) {
-		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(combined), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	_, err = writeManaged(path, lines)
+	return err
 }
 
 // anyCase is a glob matching ext in any case: png → [pP][nN][gG].
@@ -165,7 +146,7 @@ func (s *Sync) runMaintenance() {
 	s.workMu.Lock()
 	defer s.workMu.Unlock()
 	start := time.Now()
-	if err := s.run("git", "gc", "--quiet"); err != nil {
+	if err := s.run("gc", "--quiet"); err != nil {
 		log.Printf("gitsync: maintenance: %v", err)
 		return
 	}

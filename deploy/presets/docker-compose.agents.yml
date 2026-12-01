@@ -55,7 +55,7 @@ services:
   # bears AGENTS_AT_ONCE steps (its manifest says so, and gosidian queues
   # the others).
   pi:
-    image: ghcr.io/daniele-chiappa/gosidian-pi:0.4.3
+    image: ghcr.io/daniele-chiappa/gosidian-pi:0.4.6
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -84,7 +84,7 @@ services:
   # A role's checks (npm test && npm run build) on the agent's branch, in a
   # sandbox whose network reaches the registries of exec.yaml.
   exec:
-    image: ghcr.io/daniele-chiappa/gosidian-exec:0.1.4
+    image: ghcr.io/daniele-chiappa/gosidian-exec:0.1.6
     restart: unless-stopped
     read_only: true
     # The steps' folders: they run what they build.
@@ -113,7 +113,7 @@ services:
   # preview: it waits. The screenshot needs a Playwright server
   # (PREVIEW_PLAYWRIGHT_WS); without one, a role with a preview goes back.
   preview:
-    image: ghcr.io/daniele-chiappa/gosidian-preview:0.1.4
+    image: ghcr.io/daniele-chiappa/gosidian-preview:0.1.6
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -137,7 +137,7 @@ services:
   # ntfy, email), with a reply page that their browsers reach at
   # NOTIFY_PUBLIC_URL.
   notify:
-    image: ghcr.io/daniele-chiappa/gosidian-notify:0.2.3
+    image: ghcr.io/daniele-chiappa/gosidian-notify:0.2.5
     restart: unless-stopped
     read_only: true
     tmpfs:

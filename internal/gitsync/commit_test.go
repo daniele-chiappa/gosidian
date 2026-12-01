@@ -103,3 +103,16 @@ func TestParseNameStatus(t *testing.T) {
 		}
 	}
 }
+
+// lastCommit reads a commit that changes no file: diff-tree prints its
+// header only with --always.
+func TestSync_LastCommitOfAnEmptyCommit(t *testing.T) {
+	s, dir, write := startWrites(t)
+	write("p/a.md", "a\n")
+	flushNow(s)
+	gitOut(t, dir, "commit", "-q", "--allow-empty", "-m", "nothing")
+	c, err := s.lastCommit()
+	if err != nil || len(c.SHA) != 40 || c.Date.IsZero() || len(c.Files) != 0 {
+		t.Errorf("lastCommit = %+v, %v; want the empty commit's SHA and date, no files", c, err)
+	}
+}

@@ -335,8 +335,15 @@ function onDragEnd() {
 // The menu of "Move to…" (F-12): opened on the card's column, the arrows
 // choose, Enter or a click moves, Esc closes without moving, and the focus
 // goes back to the card's button.
+//
+// The menu takes the focus once, when it opens: Vue calls a function ref at
+// every render, and a render while the menu was open (a save that ended, the
+// view again from the server) took the focus back to the card's column, so
+// Enter moved nothing (BUG-164).
+const focusedMenus = new WeakSet<HTMLElement>()
 function focusMenu(el: unknown) {
-  if (!(el instanceof HTMLElement)) return
+  if (!(el instanceof HTMLElement) || focusedMenus.has(el)) return
+  focusedMenus.add(el)
   const items = [...el.querySelectorAll<HTMLElement>('[role="menuitem"]')]
   ;(items.find((i) => i.getAttribute('aria-current') === 'true') ?? items[0])?.focus()
 }

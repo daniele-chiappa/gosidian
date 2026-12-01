@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/gosidian/gosidian/internal/layout"
@@ -114,9 +115,6 @@ func (s *Sync) TagNote(ctx context.Context, rel, sha, label, message, by string)
 	if len(message) > MaxCommitMessage || strings.ContainsRune(message, 0) || !utf8.ValidString(message) {
 		return TagDone{}, fmt.Errorf("%w: its message is not text, or too long", ErrBadLabel)
 	}
-	if s.run("git", "check-ref-format", "refs/tags/"+name) != nil {
-		return TagDone{}, fmt.Errorf("%w: git does not take %q as a tag", ErrBadLabel, name)
-	}
 	if err := s.CommitWrites(); err != nil {
 		return TagDone{}, err
 	}
@@ -151,12 +149,11 @@ func (s *Sync) TagNote(ctx context.Context, rel, sha, label, message, by string)
 		s.succeeded()
 		return done, nil
 	}
-	if err := s.push(ctx, "refs/tags/"+name); err != nil {
-		done.PushError = s.failed(err).Error()
+	if err := s.pushed(ctx, "refs/tags/"+name); err != nil {
+		done.PushError = err.Error()
 		return done, nil
 	}
 	done.Pushed = true
-	s.succeeded()
 	return done, nil
 }
 
@@ -229,7 +226,7 @@ func (s *Sync) NoteTags(rel string) ([]NoteTag, error) {
 
 // tags reads every tag of the vault: Path is the note it names, if any.
 func (s *Sync) tags() ([]NoteTag, error) {
-	out, err := s.capture("git", "for-each-ref", "refs/tags",
+	out, err := s.capture("for-each-ref", "refs/tags",
 		"--format=%(refname:strip=2)%00%(objectname)%00%(*objectname)%00%(taggerdate:iso-strict)%00%(taggername)%00%(contents)%1e")
 	if err != nil {
 		return nil, err
@@ -271,18 +268,29 @@ func splitNoteLine(message string) (text, path string) {
 }
 
 // tagged reads what a tag says: its commit, and the note it names, if any.
-// A tag that is not there is ErrNoVersion.
+// A tag that is not there is ErrNoVersion. for-each-ref takes its pattern
+// as a prefix or a glob, so only the ref of that very name counts: the
+// note's tags under note/<path>/ are no tag note/<path>.
 func (s *Sync) tagged(tag string) (Commit, string, error) {
-	if tag == "" || s.run("git", "check-ref-format", "refs/tags/"+tag) != nil {
-		return Commit{}, "", ErrNoVersion
+	if tag == "" || strings.ContainsAny(tag, "*?[\\") || strings.ContainsFunc(tag, unicode.IsControl) {
+		return Commit{}, "", ErrNoVersion // no ref has them, and a NUL is no argument
 	}
-	out, err := s.capture("git", "for-each-ref", "refs/tags/"+tag,
-		"--format=%(objectname)%00%(*objectname)%00%(*authorname) %(*authoremail)%00%(*authordate:iso-strict)%00%(*subject)%00%(contents)")
+	ref := "refs/tags/" + tag
+	// A record ends with a NUL and the newline for-each-ref puts after it:
+	// a tag's message holds no NUL.
+	out, err := s.capture("for-each-ref", ref,
+		"--format=%(refname)%00%(objectname)%00%(*objectname)%00%(*authorname) %(*authoremail)%00%(*authordate:iso-strict)%00%(*subject)%00%(contents)%00")
 	if err != nil {
 		return Commit{}, "", err
 	}
-	f := strings.SplitN(strings.TrimRight(out, "\n"), "\x00", 6)
-	if len(f) != 6 {
+	var f []string
+	for rec := range strings.SplitSeq(out, "\x00\n") {
+		if g := strings.SplitN(rec, "\x00", 7); len(g) == 7 && g[0] == ref {
+			f = g[1:]
+			break
+		}
+	}
+	if f == nil {
 		return Commit{}, "", ErrNoVersion
 	}
 	if f[1] == "" || len(f[1]) < 7 {
@@ -420,7 +428,7 @@ func (s *Sync) FileAt(sha, rel string, max int64) ([]byte, error) {
 		return nil, ErrDisabled
 	}
 	object := sha + ":" + rel
-	size, err := s.capture("git", "cat-file", "-s", object)
+	size, err := s.capture("cat-file", "-s", object)
 	if err != nil {
 		return nil, ErrNoVersion
 	}
@@ -431,7 +439,7 @@ func (s *Sync) FileAt(sha, rel string, max int64) ([]byte, error) {
 	if max > 0 && n > max {
 		return nil, ErrNoVersion
 	}
-	data, err := s.capture("git", "cat-file", "blob", object)
+	data, err := s.capture("cat-file", "blob", object)
 	if err != nil {
 		return nil, err
 	}
@@ -503,7 +511,7 @@ func (s *Sync) RestoreFiles(v Version, vlt *vault.Vault, allowedExt map[string]b
 	if !ok || v.Content == nil {
 		return nil, nil
 	}
-	out, err := s.capture("git", "--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", v.SHA, "--", project+"/")
+	out, err := s.capture("--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", v.SHA, "--", project+"/")
 	if err != nil {
 		return nil, err
 	}

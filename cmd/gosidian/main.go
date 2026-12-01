@@ -640,9 +640,10 @@ func main() {
 	// actions, on with either of them; [pipelines] enabled governs only the
 	// pipelines.
 	var runner *jobs.Runner
+	startJobs := func() {}
 	stopRunner := func(_ time.Duration, before func()) { before() }
 	if cfg.Automations.Enabled || cfg.Pipelines.Enabled {
-		runner, stopRunner = startRunner(ctx, cfg, sdir)
+		runner, startJobs, stopRunner = openRunner(ctx, cfg, sdir)
 	}
 	// The automations of database notes (IMP-127 iteration 3): after the
 	// scan, so the first run sees every row.
@@ -742,6 +743,9 @@ func main() {
 			return out
 		})
 	}
+	// The job runner starts with its executors registered (the automations'
+	// above, the pipelines' in startPipelines) and the plugins' limits set.
+	startJobs()
 	// A token owned by a web account is narrowed on every request to what
 	// that account may currently read and write (BUG-055): the resolver maps
 	// the token's owner id to its live role; a disabled account fails closed.

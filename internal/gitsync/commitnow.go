@@ -13,8 +13,9 @@ import (
 // tag, doc/<code>/<revision>, so that `git show <tag>:<path>` gives that
 // revision back.
 
-// ErrDisabled is the error of CommitNow, History and Version while git
-// sync is off.
+// ErrDisabled is the error of what reads or makes commits and tags at once
+// (CommitNow, CommitWrites, TagNote, History, Version, …) while git sync is
+// off.
 var ErrDisabled = errors.New("git sync is off")
 
 // MaxCommitMessage caps the message of CommitNow, in bytes.
@@ -61,29 +62,10 @@ func (s *Sync) CommitNow(ctx context.Context, message, tag string) (CommitResult
 			return CommitResult{}, err
 		}
 	}
-	s.mu.Lock()
-	down, why := s.initFailed, s.status.LastError
-	s.mu.Unlock()
-	if down {
-		return CommitResult{}, fmt.Errorf("git sync did not start: %s", why)
+	if err := s.takeOver(); err != nil {
+		return CommitResult{}, err
 	}
-	if tag != "" && s.run("git", "check-ref-format", "refs/tags/"+tag) != nil {
-		return CommitResult{}, fmt.Errorf("tag %q: git does not take it as a tag name", tag)
-	}
-	s.mu.Lock()
-	if s.timer != nil {
-		s.timer.Stop()
-		s.timer = nil
-	}
-	s.mu.Unlock()
-
-	s.workMu.Lock()
 	defer s.workMu.Unlock()
-	// What a write triggers from now on goes to the next commit, as with
-	// a flush.
-	s.mu.Lock()
-	s.pending = false
-	s.mu.Unlock()
 
 	committed, err := s.commit(message)
 	if err != nil {
@@ -114,12 +96,11 @@ func (s *Sync) CommitNow(ctx context.Context, message, tag string) (CommitResult
 	if tag != "" {
 		refs = []string{"refs/tags/" + tag}
 	}
-	if err := s.push(ctx, refs...); err != nil {
-		res.PushError = s.failed(err).Error()
+	if err := s.pushed(ctx, refs...); err != nil {
+		res.PushError = err.Error()
 		return res, nil
 	}
 	res.Pushed = true
-	s.succeeded()
 	return res, nil
 }
 
@@ -132,6 +113,31 @@ func (s *Sync) CommitWrites() error {
 	if !s.cfg.Enabled {
 		return ErrDisabled
 	}
+	if err := s.takeOver(); err != nil {
+		return err
+	}
+	committed, err := s.commit("")
+	s.workMu.Unlock()
+	if err != nil {
+		return s.failed(err)
+	}
+	if !committed || !s.cfg.Push {
+		s.succeeded()
+		return nil
+	}
+	go func() {
+		s.workMu.Lock()
+		defer s.workMu.Unlock()
+		_ = s.pushed(context.Background())
+	}()
+	return nil
+}
+
+// takeOver makes way for a commit made at once: the debounced one waiting
+// is called off, and what a write triggers from now on goes to the next
+// commit, as with a flush. It returns holding workMu, for the caller to
+// release; a sync that did not start is an error, without it.
+func (s *Sync) takeOver() error {
 	s.mu.Lock()
 	down, why := s.initFailed, s.status.LastError
 	if !down && s.timer != nil {
@@ -146,30 +152,12 @@ func (s *Sync) CommitWrites() error {
 	s.mu.Lock()
 	s.pending = false
 	s.mu.Unlock()
-	committed, err := s.commit("")
-	s.workMu.Unlock()
-	if err != nil {
-		return s.failed(err)
-	}
-	if !committed || !s.cfg.Push {
-		s.succeeded()
-		return nil
-	}
-	go func() {
-		s.workMu.Lock()
-		defer s.workMu.Unlock()
-		if err := s.push(context.Background()); err != nil {
-			s.failed(err)
-			return
-		}
-		s.succeeded()
-	}()
 	return nil
 }
 
 // head reads HEAD's SHA and its abbreviation.
 func (s *Sync) head() (sha, short string, err error) {
-	out, err := s.capture("git", "log", "-1", "--format=%H %h")
+	out, err := s.capture("log", "-1", "--format=%H %h")
 	if err != nil {
 		return "", "", err
 	}
@@ -189,7 +177,7 @@ func (s *Sync) tag(name, sha, message string) error {
 
 // tagBy is tag in the name of by, with the configured email.
 func (s *Sync) tagBy(by, name, sha, message string) error {
-	if have, err := s.capture("git", "rev-parse", "-q", "--verify", "refs/tags/"+name+"^{commit}"); err == nil {
+	if have, err := s.capture("rev-parse", "-q", "--verify", "refs/tags/"+name+"^{commit}"); err == nil {
 		have = strings.TrimSpace(have)
 		if have == sha {
 			return nil
@@ -200,7 +188,7 @@ func (s *Sync) tagBy(by, name, sha, message string) error {
 	if by = authorName(by); by != "" {
 		env = []string{"GIT_COMMITTER_NAME=" + by}
 	}
-	if err := s.runEnv(context.Background(), env, "git", "tag", "-a", "-m", message, name, sha); err != nil {
+	if err := s.runEnv(context.Background(), env, "tag", "-a", "-m", message, name, sha); err != nil {
 		return fmt.Errorf("git tag %s: %w", name, err)
 	}
 	return nil

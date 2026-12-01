@@ -15,9 +15,3 @@
 id = "GO-2026-6911"
 ignoreUntil = 2027-02-08
 reason = "gosidian's one MCP client, to its plugins, passes its own http.Client, whose CheckRedirect refuses every redirect (internal/plugins/registry.go), so no Location header is followed; the plugins do not use the client. Until mcp-go has a fix."
-
-# Alpine's zlib, in every Alpine image.
-[[IgnoredVulns]]
-id = "CVE-2026-4738"
-ignoreUntil = 2026-12-08
-reason = "The flaw is in GDAL's bundled copy of zlib's contrib/infback9 (inftree9.c), which Alpine's libz does not build, and nothing in the images uses infback9. An Alpine image tag lags its repository (alpine:3.24 still had zlib 1.3.2-r1 on 2026-11-20), so Alpine's zlib 1.4-r0 comes with the images that upgrade their base's packages: the plugins' released on 2026-11-23, and gosidian's from its next version."

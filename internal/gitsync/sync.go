@@ -18,6 +18,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,13 +31,7 @@ import (
 	"github.com/gosidian/gosidian/internal/metrics"
 	"github.com/gosidian/gosidian/internal/projects"
 	"github.com/gosidian/gosidian/internal/vault"
-	"github.com/prometheus/client_golang/prometheus"
 )
-
-// statusGauge is overridable so tests can observe metric transitions without
-// going through the global default registry. In production, Set() on the real
-// metrics.GitSyncStatus gauge.
-var statusGauge prometheus.Gauge = metrics.GitSyncStatus
 
 // Sync owns the debounce timer and git state for a single vault.
 type Sync struct {
@@ -57,11 +53,12 @@ type Sync struct {
 	stagingRels []string
 	// untracked holds the ignored folders a commit has taken out of git's
 	// index in this process: the state dir, the projects with git sync off.
-	// The ignore lines keep them out afterwards. Used by commitAndPush only.
+	// The ignore lines keep them out afterwards. Under workMu, as the
+	// commits.
 	untracked map[string]bool
 	// bigIN holds the files over INMaxTrackedBytes of the IN folders git
 	// tracks (track_in_git), taken out of a commit in this process: the
-	// managed .gitignore names them afterwards. Used by commitAndPush only.
+	// managed .gitignore names them afterwards. Under workMu.
 	bigIN map[string]bool
 	// ignoreChanged says refreshGitignore changed the file since the last
 	// commit, and retracked holds the folders git tracks again since then
@@ -75,9 +72,8 @@ type Sync struct {
 	// last changes were left out (BUG-115, S5-6).
 	workMu sync.Mutex
 
-	// tokens (optional) is the on-disk token fallback used by authToken when
-	// the env var is unset. Allows the operator to rotate the PAT from the
-	// web UI without restarting the container.
+	// tokens (optional) is the token file authToken falls back to when the
+	// env var is unset: the operator changes it without a restart.
 	tokens *TokenStore
 
 	// onCommit are told of each commit git sync makes (OnCommit).
@@ -113,7 +109,8 @@ type Sync struct {
 // Status is a point-in-time snapshot of the gitsync subsystem health. Intended
 // for /healthz and metrics. Safe to copy.
 type Status struct {
-	// Enabled mirrors cfg.Enabled. When false, all other fields are zero.
+	// Enabled mirrors cfg.Enabled. When false, Healthy is true and the
+	// other fields are zero.
 	Enabled bool `json:"enabled"`
 	// Healthy is true when the last relevant operation (Start or commit)
 	// succeeded. A disabled Sync is considered healthy (nothing to break).
@@ -122,8 +119,9 @@ type Status struct {
 	LastError string `json:"last_error,omitempty"`
 	// LastErrorAt is the time LastError was recorded. Zero when no error yet.
 	LastErrorAt time.Time `json:"last_error_at,omitempty"`
-	// LastCommitAt is the time of the most recent successful commit. Zero if
-	// none since the process started.
+	// LastCommitAt is the time of the last round that went well: a commit,
+	// or a flush that found nothing to commit. Zero if none since the
+	// process started.
 	LastCommitAt time.Time `json:"last_commit_at,omitempty"`
 }
 
@@ -170,7 +168,7 @@ func (s *Sync) OnCommit(fn func(CommitChanges)) {
 }
 
 // SetProjects wires the per-project flag store. When non-nil, refreshGitignore
-// renders one `<name>/` line per project marked SkipGitSync inside the
+// renders one `/<name>/` line, escaped, per project marked SkipGitSync in the
 // managed block of .gitignore. Safe to call before Start; ignored if the
 // store is nil (current behaviour preserved).
 func (s *Sync) SetProjects(p *projects.Store) {
@@ -222,8 +220,8 @@ func (s *Sync) SetTokenStore(t *TokenStore) {
 }
 
 // Start initializes the repository if needed and launches a background
-// goroutine that stops the timer when ctx is cancelled. Safe to call multiple
-// times.
+// goroutine that stops the timer when ctx is cancelled. Call it once: each
+// call starts the maintenance of its own.
 //
 // Returns an error only when gitsync is enabled AND the repo init failed. The
 // caller is expected to treat that error as non-fatal and log it — the Sync's
@@ -234,7 +232,7 @@ func (s *Sync) Start(ctx context.Context) error {
 		s.mu.Lock()
 		s.status = Status{Enabled: false, Healthy: true}
 		s.mu.Unlock()
-		statusGauge.Set(statusCodeDisabled)
+		metrics.GitSyncStatus.Set(statusCodeDisabled)
 		return nil
 	}
 	err := CheckBranch(s.cfg.Branch)
@@ -259,7 +257,7 @@ func (s *Sync) Start(ctx context.Context) error {
 	s.status.LastError = ""
 	s.status.LastErrorAt = time.Time{}
 	s.mu.Unlock()
-	statusGauge.Set(statusCodeHealthy)
+	metrics.GitSyncStatus.Set(statusCodeHealthy)
 	// How git packs the images, and when (IMP-209): what fails here costs
 	// time, not commits, so it is logged and the sync goes on.
 	if err := s.refreshAttributes(); err != nil {
@@ -311,7 +309,7 @@ func (s *Sync) recordError(err error) {
 	s.status.LastError = err.Error()
 	s.status.LastErrorAt = time.Now().UTC()
 	s.mu.Unlock()
-	statusGauge.Set(statusCodeDegraded)
+	metrics.GitSyncStatus.Set(statusCodeDegraded)
 }
 
 // recordCommitSuccess marks the sync as healthy again after a successful
@@ -324,7 +322,7 @@ func (s *Sync) recordCommitSuccess() {
 	s.status.LastErrorAt = time.Time{}
 	s.status.LastCommitAt = time.Now().UTC()
 	s.mu.Unlock()
-	statusGauge.Set(statusCodeHealthy)
+	metrics.GitSyncStatus.Set(statusCodeHealthy)
 }
 
 // repoCorruptionSignatures are substrings git emits when a repository is
@@ -338,6 +336,9 @@ var repoCorruptionSignatures = []string{
 	"loose object", // "error: loose object .. is corrupt"
 	"corrupt",
 }
+
+// quotedRe matches a part of a git message in quotes, on one line.
+var quotedRe = regexp.MustCompile(`'[^'\n]*'|"[^"\n]*"`)
 
 // gitFailure classifies a failed commit or push for the hint /healthz shows.
 type gitFailure int
@@ -395,6 +396,9 @@ func classifyGitFailure(err error) gitFailure {
 }
 
 func hasCorruptionSignature(s string) bool {
+	// What git quotes, paths above all, is no signature: a note named
+	// corrupted.md that git could not add is no broken repository.
+	s = quotedRe.ReplaceAllString(s, "''")
 	for _, sig := range repoCorruptionSignatures {
 		if strings.Contains(s, sig) {
 			return true
@@ -463,8 +467,8 @@ func (s *Sync) schedule() {
 	s.timer = t
 }
 
-// Flush forces an immediate commit attempt (no debounce). Useful from tests
-// and from graceful shutdown.
+// Flush commits at once, without the debounce, what is pending: nothing
+// when no change asked for a commit. Used at shutdown, and by tests.
 func (s *Sync) Flush() {
 	if !s.cfg.Enabled {
 		return
@@ -495,8 +499,13 @@ func (s *Sync) flush() {
 	s.pending = false
 	s.mu.Unlock()
 
-	if err := s.commitAndPush(); err != nil {
+	committed, err := s.commit("")
+	if err != nil {
 		s.failed(err)
+		return
+	}
+	if committed && s.cfg.Push {
+		_ = s.pushed(context.Background())
 		return
 	}
 	s.succeeded()
@@ -540,7 +549,7 @@ func (s *Sync) ensureRepo() error {
 	gitDir := filepath.Join(s.vaultDir, ".git")
 	fresh := false
 	if _, err := os.Lstat(gitDir); errors.Is(err, fs.ErrNotExist) {
-		if err := s.run("git", "init", "-q", "--initial-branch="+s.cfg.Branch); err != nil {
+		if err := s.run("init", "-q", "--initial-branch="+s.cfg.Branch); err != nil {
 			return err
 		}
 		fresh = true
@@ -557,11 +566,11 @@ func (s *Sync) ensureRepo() error {
 	if fresh {
 		// Absorb the fresh .gitignore into an initial commit so a subsequent
 		// no-op TriggerCommit doesn't accidentally commit it.
-		if err := s.run("git", "add", ".gitignore"); err != nil {
+		if err := s.run("add", ".gitignore"); err != nil {
 			return err
 		}
 		author := fmt.Sprintf("%s <%s>", s.cfg.AuthorName, s.cfg.AuthorEmail)
-		if err := s.run("git", "commit", "-q", "--author", author, "-m", "chore: init gosidian vault"); err != nil {
+		if err := s.run("commit", "-q", "--author", author, "-m", "chore: init gosidian vault"); err != nil {
 			return err
 		}
 	}
@@ -574,15 +583,15 @@ func (s *Sync) ensureRemote() error {
 	if strings.TrimSpace(s.cfg.Remote) == "" {
 		return nil
 	}
-	current, err := s.capture("git", "remote", "get-url", "origin")
+	current, err := s.capture("remote", "get-url", "origin")
 	if err != nil {
 		// No origin yet — add it.
-		return s.run("git", "remote", "add", "origin", s.cfg.Remote)
+		return s.run("remote", "add", "origin", s.cfg.Remote)
 	}
 	if strings.TrimSpace(current) == s.cfg.Remote {
 		return nil
 	}
-	return s.run("git", "remote", "set-url", "origin", s.cfg.Remote)
+	return s.run("remote", "set-url", "origin", s.cfg.Remote)
 }
 
 // CheckBranch refuses a branch name git would not take as one, or would
@@ -617,21 +626,7 @@ const (
 // project flagged SkipGitSync via the projects.Store. Idempotent — safe to
 // call on every sync. User-added lines outside the markers survive.
 func (s *Sync) refreshGitignore() error {
-	path := filepath.Join(s.vaultDir, ".gitignore")
-	old, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-
-	var managedLines []string
-	managedLines = append(managedLines,
-		gitignoreManagedBegin,
-		"# Managed by gosidian — do not edit between these markers.",
-		".gosidian/",
-		"*.tmp",
-		"*.swp",
-		".DS_Store",
-	)
+	managedLines := []string{".gosidian/", "*.tmp", "*.swp", ".DS_Store"}
 	if s.stateRel != "" {
 		managedLines = append(managedLines, gitignoreDir(s.stateRel))
 	}
@@ -656,30 +651,35 @@ func (s *Sync) refreshGitignore() error {
 			managedLines = append(managedLines, gitignoreFile(p))
 		}
 	}
-	managedLines = append(managedLines, gitignoreManagedEnd)
-
-	managed := strings.Join(managedLines, "\n") + "\n"
-
-	// Strip any existing managed block from the old file content so we can
-	// regenerate it. Lines outside the markers are preserved.
-	user := stripManagedBlock(string(old))
-	user = strings.TrimSpace(user)
-
-	var combined string
-	if user == "" {
-		combined = managed
-	} else {
-		combined = managed + "\n" + user + "\n"
+	changed, err := writeManaged(filepath.Join(s.vaultDir, ".gitignore"), managedLines)
+	if changed {
+		s.ignoreChanged = true
 	}
-	if combined == string(old) {
-		return nil
+	return err
+}
+
+// writeManaged puts lines in the file at path as its gosidian-managed
+// block, between the markers and first in the file, and keeps the lines
+// outside the markers after it. It says whether the file was to change:
+// unchanged, it is not written.
+func writeManaged(path string, lines []string) (bool, error) {
+	old, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
 	}
-	s.ignoreChanged = true
+	content := gitignoreManagedBegin + "\n# Managed by gosidian — do not edit between these markers.\n" +
+		strings.Join(lines, "\n") + "\n" + gitignoreManagedEnd + "\n"
+	if user := strings.TrimSpace(stripManagedBlock(string(old))); user != "" {
+		content += "\n" + user + "\n"
+	}
+	if content == string(old) {
+		return false, nil
+	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(combined), 0o644); err != nil {
-		return err
+	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
+		return true, err
 	}
-	return os.Rename(tmp, path)
+	return true, os.Rename(tmp, path)
 }
 
 // gitignoreDir is the .gitignore line for the vault folder rel and nothing
@@ -731,36 +731,41 @@ func (s *Sync) bigINUnder(projects []string) []string {
 	return out
 }
 
+// stagedChanges reads what the index holds over HEAD, renames found.
+func (s *Sync) stagedChanges() ([]Change, error) {
+	out, err := s.capture("diff", "--cached", "--name-status", "-z", "-M")
+	if err != nil {
+		return nil, fmt.Errorf("git diff: %w", err)
+	}
+	return parseNameStatus(out), nil
+}
+
 // unstageBigIN takes out of the commit being made the files over
 // INMaxTrackedBytes that `git add -A` staged in the IN folders git tracks,
-// and names them in the managed .gitignore from then on.
-func (s *Sync) unstageBigIN() error {
+// added, modified or renamed there, and names them in the managed
+// .gitignore from then on. It says whether it left any out: the index has
+// changed.
+func (s *Sync) unstageBigIN(staged []Change) (bool, error) {
 	if s.projects == nil {
-		return nil
+		return false, nil
 	}
 	_, tracked := s.projects.INFoldersForGit()
 	if len(tracked) == 0 {
-		return nil
-	}
-	args := []string{"diff", "--cached", "--name-only", "-z", "--diff-filter=AM", "--"}
-	for _, name := range tracked {
-		args = append(args, ":(literal)"+name+"/"+vault.INFolder)
-	}
-	out, err := s.capture("git", args...)
-	if err != nil {
-		return fmt.Errorf("staged IN files: %w", err)
+		return false, nil
 	}
 	var big []string
-	for _, p := range strings.Split(out, "\x00") {
-		if p == "" {
+	for _, c := range staged {
+		if c.Status == "deleted" || !slices.ContainsFunc(tracked, func(name string) bool {
+			return strings.HasPrefix(c.Path, name+"/"+vault.INFolder+"/")
+		}) {
 			continue
 		}
-		if st, err := os.Lstat(filepath.Join(s.vaultDir, filepath.FromSlash(p))); err == nil && st.Size() > INMaxTrackedBytes {
-			big = append(big, p)
+		if st, err := os.Lstat(filepath.Join(s.vaultDir, filepath.FromSlash(c.Path))); err == nil && st.Size() > INMaxTrackedBytes {
+			big = append(big, c.Path)
 		}
 	}
 	if len(big) == 0 {
-		return nil
+		return false, nil
 	}
 	rm := []string{"rm", "-q", "--cached", "--ignore-unmatch", "--"}
 	for _, p := range big {
@@ -771,13 +776,13 @@ func (s *Sync) unstageBigIN() error {
 		s.bigIN[p] = true
 		log.Printf("gitsync: %s is over %d MiB: left out of git", p, INMaxTrackedBytes>>20)
 	}
-	if err := s.run("git", rm...); err != nil {
-		return fmt.Errorf("untrack big IN files: %w", err)
+	if err := s.run(rm...); err != nil {
+		return true, fmt.Errorf("untrack big IN files: %w", err)
 	}
 	if err := s.refreshGitignore(); err != nil {
-		return fmt.Errorf("refresh gitignore: %w", err)
+		return true, fmt.Errorf("refresh gitignore: %w", err)
 	}
-	return s.run("git", "add", "--", ".gitignore")
+	return true, s.run("add", "--", ".gitignore")
 }
 
 // stripManagedBlock removes the gosidian-managed marker block (and everything
@@ -805,21 +810,13 @@ func stripManagedBlock(s string) string {
 }
 
 func (s *Sync) ensureConfig() error {
-	if err := s.run("git", "config", "--local", "user.name", s.cfg.AuthorName); err != nil {
+	if err := s.run("config", "--local", "user.name", s.cfg.AuthorName); err != nil {
 		return err
 	}
-	if err := s.run("git", "config", "--local", "user.email", s.cfg.AuthorEmail); err != nil {
+	if err := s.run("config", "--local", "user.email", s.cfg.AuthorEmail); err != nil {
 		return err
 	}
 	return nil
-}
-
-func (s *Sync) commitAndPush() error {
-	committed, err := s.commit("")
-	if err != nil || !committed || !s.cfg.Push {
-		return err
-	}
-	return s.push(context.Background())
 }
 
 // commit stages what changed in the vault and commits it, then tells the
@@ -843,37 +840,32 @@ func (s *Sync) commit(msg string) (bool, error) {
 		return false, err
 	}
 
-	// Detect whether there is anything to commit.
-	out, err := s.capture("git", "status", "--porcelain")
-	if err != nil {
-		return false, fmt.Errorf("git status: %w", err)
-	}
-	if strings.TrimSpace(out) == "" {
-		s.forgetWrites(from, nil)
-		s.ownCommitted()
-		return false, nil
-	}
-
-	if err := s.run("git", "add", "-A"); err != nil {
+	// What there is to commit is what add stages: no status before it, a
+	// scan of the vault more for every round.
+	if err := s.run("add", "-A"); err != nil {
 		return false, fmt.Errorf("git add: %w", err)
 	}
-	if err := s.unstageBigIN(); err != nil {
+	staged, err := s.stagedChanges()
+	if err != nil {
 		return false, err
 	}
-	if s.run("git", "diff", "--cached", "--quiet") == nil {
+	if left, err := s.unstageBigIN(staged); err != nil {
+		return false, err
+	} else if left {
+		if staged, err = s.stagedChanges(); err != nil {
+			return false, err
+		}
+	}
+	if len(staged) == 0 {
 		s.forgetWrites(from, nil)
 		s.ownCommitted()
-		return false, nil // all it staged was left out
+		return false, nil // nothing changed, or all it staged was left out
 	}
 
-	staged, err := s.capture("git", "diff", "--cached", "--name-status", "-z", "-M")
-	if err != nil {
-		return false, fmt.Errorf("git diff: %w", err)
-	}
-	ours, theirs := s.splitOutOfGit(parseNameStatus(staged))
+	ours, theirs := s.splitOutOfGit(staged)
 	changes, left := s.leaveOut(theirs, from)
 	if len(changes) == 0 && len(ours) == 0 {
-		if err := s.run("git", "reset", "-q"); err != nil {
+		if err := s.run("reset", "-q"); err != nil {
 			return false, fmt.Errorf("git reset: %w", err)
 		}
 		s.forgetWrites(from, left)
@@ -894,12 +886,12 @@ func (s *Sync) commit(msg string) (bool, error) {
 		// A commit per group, and none for what is left out: the index is
 		// staged again a group at a time, from the tree of what git read. The
 		// disk may hold a write that came since, whose writer is not known yet.
-		out, err := s.capture("git", "write-tree")
+		out, err := s.capture("write-tree")
 		if err != nil {
 			return false, fmt.Errorf("git write-tree: %w", err)
 		}
 		tree = strings.TrimSpace(out)
-		if err := s.run("git", "reset", "-q"); err != nil {
+		if err := s.run("reset", "-q"); err != nil {
 			return false, fmt.Errorf("git reset: %w", err)
 		}
 	}
@@ -934,7 +926,7 @@ func (s *Sync) commit(msg string) (bool, error) {
 // email, and tells the listeners.
 func (s *Sync) commitStaged(name, msg string) error {
 	author := fmt.Sprintf("%s <%s>", name, s.cfg.AuthorEmail)
-	if err := s.run("git", "commit", "-q", "--author", author, "-m", msg); err != nil {
+	if err := s.run("commit", "-q", "--author", author, "-m", msg); err != nil {
 		return fmt.Errorf("git commit: %w", err)
 	}
 	log.Printf("gitsync: committed %q", firstLine(msg))
@@ -990,16 +982,28 @@ func (s *Sync) untrackIgnored() error {
 			s.retracked[dir] = true
 		}
 	}
+	// One git rm for all the folders: each call rewrites the index.
+	var dirs []string
+	args := []string{"rm", "-r", "-q", "--cached", "--ignore-unmatch", "--"}
 	for dir := range want {
-		if s.untracked[dir] {
-			continue
+		if !s.untracked[dir] {
+			dirs = append(dirs, dir)
+			args = append(args, ":(literal)"+dir)
 		}
-		if err := s.run("git", "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", ":(literal)"+dir); err != nil {
-			return fmt.Errorf("untrack %s: %w", dir, err)
-		}
-		if s.untracked == nil {
-			s.untracked = map[string]bool{}
-		}
+	}
+	if len(dirs) == 0 {
+		return nil
+	}
+	if err := s.run(args...); err != nil {
+		// Quoted: a folder named "corrupt…" is no sign of corruption
+		// (hasCorruptionSignature).
+		sort.Strings(dirs)
+		return fmt.Errorf("untrack %q: %w", dirs, err)
+	}
+	if s.untracked == nil {
+		s.untracked = map[string]bool{}
+	}
+	for _, dir := range dirs {
 		s.untracked[dir] = true
 	}
 	return nil
@@ -1020,9 +1024,19 @@ func (s *Sync) push(ctx context.Context, refs ...string) error {
 		}
 	}
 	args := append([]string{"push", "-q", "--follow-tags", "origin", s.cfg.Branch}, refs...)
-	if err := s.runEnv(ctx, env, "git", args...); err != nil {
+	if err := s.runEnv(ctx, env, args...); err != nil {
 		return fmt.Errorf("git push: %w", err)
 	}
+	return nil
+}
+
+// pushed pushes as push does and records the outcome in the status: nil,
+// or the error as recorded.
+func (s *Sync) pushed(ctx context.Context, refs ...string) error {
+	if err := s.push(ctx, refs...); err != nil {
+		return s.failed(err)
+	}
+	s.succeeded()
 	return nil
 }
 
@@ -1053,8 +1067,8 @@ func pushAuthEnv(tok string) ([]string, error) {
 //  1. The env var named by cfg.TokenEnv, when non-empty. This preserves the
 //     original behaviour and gives operators a one-shot override for
 //     debugging or CI without touching the on-disk file.
-//  2. The TokenStore on-disk value (file under <vault>/.gosidian), when
-//     wired. Lets the web UI settings rotate the token without a restart.
+//  2. The TokenStore's file (gitsync.json in the state dir), when wired:
+//     the operator changes it without a restart.
 //
 // Empty result = unauthenticated push (let git fail naturally so the user
 // sees a clear "credentials required" rather than a silent skip).
@@ -1070,50 +1084,73 @@ func (s *Sync) authToken() string {
 	return ""
 }
 
-// run executes a git command in the vault dir, propagating stdout/stderr
-// to the server log via errors when it fails.
-func (s *Sync) run(cmd string, args ...string) error {
-	return s.runEnv(context.Background(), nil, cmd, args...)
+// run runs git with args in the vault; a failure is git's own message.
+func (s *Sync) run(args ...string) error {
+	_, err := gitIn(context.Background(), s.vaultDir, nil, "", args...)
+	return err
+}
+
+// capture is run, with what git wrote.
+func (s *Sync) capture(args ...string) (string, error) {
+	return gitIn(context.Background(), s.vaultDir, nil, "", args...)
 }
 
 // runEnv is run with env added to the process environment, killed when
 // ctx ends: only for a push, which leaves no lock behind.
-func (s *Sync) runEnv(ctx context.Context, env []string, cmd string, args ...string) error {
-	c := exec.CommandContext(ctx, cmd, args...)
-	c.Dir = s.vaultDir
+func (s *Sync) runEnv(ctx context.Context, env []string, args ...string) error {
+	_, err := gitIn(ctx, s.vaultDir, env, "", args...)
+	return err
+}
+
+// gitIn runs git with args in dir, env added to the process environment and
+// stdin on its input, killed when ctx ends, and gives what it wrote. A
+// failure is git's own message (its stderr), which unwraps to the error of
+// the process, or that error alone when git said nothing.
+func gitIn(ctx context.Context, dir string, env []string, stdin string, args ...string) (string, error) {
+	c := exec.CommandContext(ctx, "git", args...)
+	c.Dir = dir
 	if len(env) > 0 {
 		c.Env = append(os.Environ(), env...)
 	}
-	var stderr bytes.Buffer
-	c.Stderr = &stderr
-	if err := c.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			return err
-		}
-		return errors.New(msg)
+	if stdin != "" {
+		c.Stdin = strings.NewReader(stdin)
 	}
-	return nil
+	var stdout, stderr bytes.Buffer
+	c.Stdout, c.Stderr = &stdout, &stderr
+	if err := c.Run(); err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return stdout.String(), &gitError{msg: msg, err: err}
+		}
+		return stdout.String(), err
+	}
+	return stdout.String(), nil
 }
 
-// lastCommit reads HEAD: its SHA, date and changed files. -z keeps the
-// paths as they are (no quoting of accents), -M finds the renames, --root
-// lists the files of a first commit.
+// gitError is git's message for a failure, over the process's error.
+type gitError struct {
+	msg string
+	err error
+}
+
+func (e *gitError) Error() string { return e.msg }
+func (e *gitError) Unwrap() error { return e.err }
+
+// lastCommit reads HEAD: its SHA, date and changed files, in one call. -z
+// keeps the paths as they are (no quoting of accents) and ends the header
+// with a NUL, -M finds the renames, --root lists the files of a first
+// commit.
 func (s *Sync) lastCommit() (CommitChanges, error) {
-	head, err := s.capture("git", "log", "-1", "--format=%H %ct")
+	out, err := s.capture("diff-tree", "-r", "-z", "-M", "--root", "--always", "--name-status", "--format=%H %ct", "HEAD")
 	if err != nil {
 		return CommitChanges{}, err
 	}
+	head, files, _ := strings.Cut(out, "\x00")
 	sha, secs, ok := strings.Cut(strings.TrimSpace(head), " ")
 	n, err := strconv.ParseInt(secs, 10, 64)
 	if !ok || err != nil {
-		return CommitChanges{}, fmt.Errorf("git log: %q", head)
+		return CommitChanges{}, fmt.Errorf("git diff-tree: %q", head)
 	}
-	out, err := s.capture("git", "diff-tree", "--no-commit-id", "--name-status", "-r", "-z", "-M", "--root", sha)
-	if err != nil {
-		return CommitChanges{}, err
-	}
-	return CommitChanges{SHA: sha, Date: time.Unix(n, 0).UTC(), Files: parseNameStatus(out)}, nil
+	return CommitChanges{SHA: sha, Date: time.Unix(n, 0).UTC(), Files: parseNameStatus(strings.TrimPrefix(files, "\n"))}, nil
 }
 
 // parseNameStatus reads `git diff-tree --name-status -z`: a status, then
@@ -1149,20 +1186,4 @@ func parseNameStatus(out string) []Change {
 		i += 2
 	}
 	return changes
-}
-
-func (s *Sync) capture(cmd string, args ...string) (string, error) {
-	c := exec.Command(cmd, args...)
-	c.Dir = s.vaultDir
-	var stdout, stderr bytes.Buffer
-	c.Stdout = &stdout
-	c.Stderr = &stderr
-	if err := c.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			return "", err
-		}
-		return "", errors.New(msg)
-	}
-	return stdout.String(), nil
 }

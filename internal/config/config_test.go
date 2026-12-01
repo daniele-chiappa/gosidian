@@ -1151,3 +1151,59 @@ func TestCalendarFeeds(t *testing.T) {
 		t.Error("0 accepted")
 	}
 }
+
+// The automations' interval from the environment: 0 or less is no
+// interval, as in the file, where it becomes 5m; it reached
+// time.NewTicker, which panics on it, and the server did not start.
+func TestApplyEnvAutomationsInterval(t *testing.T) {
+	t.Setenv("GOSIDIAN_AUTOMATIONS_INTERVAL", "90s")
+	c := Default()
+	if err := c.ApplyEnv(); err != nil || c.Automations.Interval != 90*time.Second {
+		t.Fatalf("90s: %v, %v", c.Automations.Interval, err)
+	}
+	for _, bad := range []string{"0", "0s", "-1m", "soon"} {
+		t.Setenv("GOSIDIAN_AUTOMATIONS_INTERVAL", bad)
+		err := Default().ApplyEnv()
+		if err == nil || !strings.Contains(err.Error(), "GOSIDIAN_AUTOMATIONS_INTERVAL") {
+			t.Errorf("%q: %v, want an error naming the variable", bad, err)
+		}
+	}
+}
+
+// ApplyEnv on a copy of the config leaves the original as it was: the web
+// UI's settings check the languages on a copy with the environment applied,
+// then save the original. The copy shared the plugins and LLM providers
+// with it, and the environment written into them went into config.toml:
+// the env's URL, token_env in place of token_secret, accept_sha, and the
+// env's default provider.
+func TestApplyEnvLeavesTheOriginal(t *testing.T) {
+	c := Default()
+	c.Pipelines.Plugins = []PluginConfig{{Name: "conv", URL: "http://file:8000/mcp", TokenSecret: "conv-token"}}
+	c.Pipelines.LLM = []LLMProvider{{Name: "default", BaseURL: "http://file-llm/v1", Model: "file-model"}}
+	t.Setenv("GOSIDIAN_PIPELINES_PLUGINS", "conv=http://env:8000/mcp")
+	t.Setenv("GOSIDIAN_PLUGIN_CONV_TOKEN", "from-env")
+	t.Setenv("GOSIDIAN_PLUGIN_CONV_ACCEPT", "0123abcd")
+	t.Setenv("GOSIDIAN_PLUGIN_CONV_MAX_CONCURRENT", "3")
+	t.Setenv("GOSIDIAN_PIPELINES_LLM_URL", "http://env-llm/v1")
+	t.Setenv("GOSIDIAN_PIPELINES_LLM_MODEL", "env-model")
+
+	eff := *c
+	if err := eff.ApplyEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if p := eff.Pipelines.Plugins[0]; p.URL != "http://env:8000/mcp" || p.TokenEnv != "GOSIDIAN_PLUGIN_CONV_TOKEN" ||
+		p.TokenSecret != "" || p.AcceptSHA != "0123abcd" || p.MaxConcurrent != 3 {
+		t.Errorf("the copy: %+v, want the environment's", p)
+	}
+	if l := eff.Pipelines.LLM[0]; l.BaseURL != "http://env-llm/v1" {
+		t.Errorf("the copy's LLM: %+v, want the environment's", l)
+	}
+	want := PluginConfig{Name: "conv", URL: "http://file:8000/mcp", TokenSecret: "conv-token"}
+	if p := c.Pipelines.Plugins[0]; p.URL != want.URL || p.TokenSecret != want.TokenSecret || p.TokenEnv != "" ||
+		p.AcceptSHA != "" || p.MaxConcurrent != 0 {
+		t.Errorf("the original: %+v, want the file's", p)
+	}
+	if l := c.Pipelines.LLM[0]; l.BaseURL != "http://file-llm/v1" || l.Model != "file-model" {
+		t.Errorf("the original's LLM: %+v, want the file's", l)
+	}
+}

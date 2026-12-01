@@ -96,7 +96,7 @@ Settings come from four sources, in decreasing precedence:
 | `GOSIDIAN_PIPELINES_MCP_URL` | `pipelines.mcp_url` | `files_url` (else the public URL) with `/mcp`: gosidian's MCP endpoint as the plugins reach it, for the nodes that ask for it with a token of the call ([plugins](plugins.md#gosidians-mcp-for-a-call)); a plugin's own `mcp_url` wins |
 | `GOSIDIAN_PIPELINES_TIMEZONE` | `pipelines.timezone` | the automations' zone, else `TZ` (the days and times of the `schedule` triggers and the days of the `<pipeline>-runs.md` lines) |
 | `GOSIDIAN_PIPELINES_LLM_URL`, `_LLM_MODEL`, `_LLM_KEY_SECRET`, `_LLM_KEY_ENV` | `[[pipelines.llm]]` | none (one OpenAI-compatible provider named `default`: its URL up to `/v1`, its model, and its key, as the name of a secret or the name of the variable that holds it (`api_key_env` in the file; an empty variable is no key); more providers in the file) |
-| `GOSIDIAN_PIPELINES_PLUGINS` | `[[pipelines.plugins]]` | none (comma-separated `name=url` entries: [plugins](plugins.md) whose MCP endpoint is the url, without a token; an entry replaces the url of the file's plugin of the same name) |
+| `GOSIDIAN_PIPELINES_PLUGINS` | `[[pipelines.plugins]]` | none (comma-separated `name=url` entries: [plugins](plugins.md) whose MCP endpoint is the url, their token from `GOSIDIAN_PLUGIN_<NAME>_TOKEN`; an entry replaces the url of the file's plugin of the same name) |
 | `GOSIDIAN_PLUGIN_<NAME>_URL`, `_TOKEN`, `_ACCEPT` | `url`, `token_env`, `accept_sha` of `[[pipelines.plugins]]` | none (a plugin registered from its own variables, `<NAME>` in upper case with `_` for `-`: its MCP endpoint, its bearer token in place of a `token_secret`, and the manifest the installer expects, which the server then accepts by itself: [plugins](plugins.md#registering-a-plugin)) |
 | `GOSIDIAN_PLUGIN_<NAME>_MAX_CONCURRENT`, `_RESOURCES` | `max_concurrent`, `resources` of `[[pipelines.plugins]]` | its manifest's suggestion, else no limit; none (the plugin's calls at once, the steps' and the agents' together, and the shared resources it takes a place in: [calls at once](pipelines.md#calls-at-once)) |
 | `GOSIDIAN_PIPELINES_RESOURCES` | `[[pipelines.resources]]` | none (comma-separated `name=calls`: resources several plugins or providers share, such as one GPU) |
@@ -128,6 +128,7 @@ Settings come from four sources, in decreasing precedence:
 | `GOSIDIAN_TRUSTED_PROXIES` | `webauth.trusted_proxies` | empty (comma-separated IPs/CIDRs of the reverse proxies whose `X-Forwarded-For` the login rate limiter may trust; empty = the header is ignored and the peer address is used) |
 | `GOSIDIAN_TOTP_MODE` | `webauth.totp_mode` | `off` (`optional`, `required`; any case, `require` too; another value reads `required`, with a line in the log) |
 | `GOSIDIAN_AUTO_OWNER` | `webauth.auto_owner` | `true` (at the first start, with no account at all, create the owner `admin` with a random password, shown once in the log and kept in `<state-dir>/initial-admin-password` until the owner chooses its own at the first sign-in; `false` leaves the owner to `gosidian user setup`) |
+| `GOSIDIAN_OPEN_MODE` | `webauth.open_mode` | `off` (`readonly`: a request without a token reads the public projects as the guest role, read only; MCP always wants a token. Anyone who reaches the server reads the public projects: a public showcase) |
 | `GOSIDIAN_LDAP_ENABLED` | `ldap.enabled` | `false` |
 | `GOSIDIAN_LDAP_URL` | `ldap.url` | empty (`ldap://host:389`, `ldaps://host:636`) |
 | `GOSIDIAN_LDAP_START_TLS` | `ldap.start_tls` | `false` |
@@ -149,6 +150,9 @@ Settings come from four sources, in decreasing precedence:
 | `GOSIDIAN_SELF_IMPROVE_COOLDOWN_MINUTES` | `self_improve.cooldown_minutes` | `120` |
 | `GOSIDIAN_SELF_IMPROVE_MAX_NUDGES_PER_SESSION` | `self_improve.max_nudges_per_session` | `1` |
 | `GOSIDIAN_SELF_IMPROVE_NOTIFY_EMAIL` | `self_improve.notify_email` | empty (scheduled digest off) |
+| `GOSIDIAN_SELF_IMPROVE_DIGEST_INTERVAL` | `self_improve.digest_interval` | `0` (how often the digest is compiled, a duration such as `24h`; `0` leaves the scheduler off) |
+| `GOSIDIAN_SELF_IMPROVE_SMTP_HOST`, `_SMTP_PORT`, `_SMTP_FROM` | `self_improve.smtp_host`, `smtp_port`, `smtp_from` | empty, `587`, empty (the mail server of the digest; no host, no email, and the digest note is still written) |
+| `GOSIDIAN_SELF_IMPROVE_SMTP_USERNAME`, `_SMTP_PASSWORD` | `self_improve.smtp_username`, `smtp_password` | empty (the login to the mail server; keep the password in the environment rather than in the file) |
 | `GOSIDIAN_GLOBAL_ENABLED` | `global.enabled` | `false` |
 | `GOSIDIAN_GLOBAL_PUBLIC_PROJECT` | `global.public_project` | `global` |
 | `GOSIDIAN_GLOBAL_PRIVATE_PROJECT` | `global.private_project` | `global-private` |

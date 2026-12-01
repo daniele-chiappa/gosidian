@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -18,7 +19,6 @@ import (
 type Database struct {
 	Path    string // the database note
 	Project string
-	Source  string // folder of its rows
 	Rules   []Rule
 	Errors  []error // rules that do not parse
 }
@@ -236,22 +236,32 @@ func (e *Engine) fire(db Database, r Rule, now time.Time) (Run, bool) {
 // or past it, earliest first.
 func (e *Engine) comeIn(r Rule, rows []Row, now time.Time) []Row {
 	today := day(now, e.loc)
-	var out []Row
+	type keyed struct {
+		row Row
+		key string
+	}
+	var in []keyed
 	for _, row := range rows {
 		d, ok := parseDay(row.Due, e.loc)
 		if !ok {
 			continue
 		}
 		if !today.Before(d.AddDate(0, 0, -r.Before)) {
-			out = append(out, row)
+			key, _ := clock.SortKey(row.Due)
+			in = append(in, keyed{row, key})
 		}
 	}
-	// By instant, as a query orders dates: 22:04+02:00 before 20:30Z.
-	sort.SliceStable(out, func(i, j int) bool {
-		a, _ := clock.SortKey(out[i].Due)
-		b, _ := clock.SortKey(out[j].Due)
-		return a < b
-	})
+	// By instant, as a query orders dates: 22:04+02:00 before 20:30Z. The
+	// key once per row: in the comparison, it was two parses of a date
+	// for each of the n log n comparisons.
+	if len(in) == 0 {
+		return nil
+	}
+	slices.SortStableFunc(in, func(a, b keyed) int { return strings.Compare(a.key, b.key) })
+	out := make([]Row, len(in))
+	for i, k := range in {
+		out[i] = k.row
+	}
 	return out
 }
 

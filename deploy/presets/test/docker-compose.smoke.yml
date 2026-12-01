@@ -5,7 +5,7 @@
 
 services:
   gosidian:
-    image: ${SMOKE_GOSIDIAN_IMAGE:-ghcr.io/daniele-chiappa/gosidian:v2.178.12}
+    image: ${SMOKE_GOSIDIAN_IMAGE:-ghcr.io/daniele-chiappa/gosidian:v2.178.14}
     depends_on:
       fake:
         condition: service_started

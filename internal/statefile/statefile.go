@@ -1,8 +1,9 @@
-// Package statefile reads and replaces the JSON files the access stores
-// keep in the state directory (MCP tokens, web sessions, accounts,
-// projects), and tells a store when the file on disk is no longer the one
-// it holds. The CLI changes the same files while the server runs (a token
-// revoked, an account disabled), so a store checks before it answers.
+// Package statefile reads and replaces the JSON files of the state
+// directory (MCP tokens, web sessions, accounts, projects, the push token,
+// the automations' memory), and tells a store when the file on disk is no
+// longer the one it holds. The CLI changes some of them while the server
+// runs (a token revoked, an account disabled), so a store checks before it
+// answers.
 package statefile
 
 import (

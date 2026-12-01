@@ -1,12 +1,15 @@
-// Package config loads the TOML configuration file stored at
-// <vault>/.gosidian/config.toml. Absent or empty file means "defaults"; no
-// feature requires the file to exist.
+// Package config loads the TOML configuration file, config.toml in the
+// state dir, and applies the GOSIDIAN_* environment over it (ApplyEnv).
+// Absent or empty file means "defaults"; no feature requires the file to
+// exist.
 package config
 
 import (
 	"bytes"
 	"errors"
 	"fmt"
+	"iter"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -223,8 +226,10 @@ type FrontmatterTagVocabulary struct {
 	ExtraAllowed []string `toml:"extra_allowed"`
 }
 
-// WebauthConfig tunes the web login behaviour. All fields have sane defaults
-// and may be left at zero; env vars GOSIDIAN_LOGIN_* override.
+// WebauthConfig tunes the web login behaviour. The environment overrides
+// it: GOSIDIAN_LOGIN_*, GOSIDIAN_TOTP_MODE, GOSIDIAN_TRUSTED_PROXIES,
+// GOSIDIAN_OPEN_MODE and GOSIDIAN_AUTO_OWNER. Left at zero, a field takes
+// its default, but for AutoOwner, on unless set off.
 type WebauthConfig struct {
 	SessionTTL       time.Duration `toml:"session_ttl"`        // default 24h
 	LoginWindow      time.Duration `toml:"login_window"`       // default 15m
@@ -259,7 +264,8 @@ type WebauthConfig struct {
 	AutoOwner bool `toml:"auto_owner"`
 }
 
-// VaultConfig tunes the vault read cache.
+// VaultConfig tunes the vault: its read cache, the kinds of note it reads
+// besides markdown, and when writes reach the disk.
 type VaultConfig struct {
 	CacheSize  int  `toml:"cache_size"`  // LRU entries; 0 disables; default 128
 	HTMLNotes  bool `toml:"html_notes"`  // treat single-file .html as first-class notes; default false (ADR-011)
@@ -603,7 +609,8 @@ type LLMProvider struct {
 
 // MCPConfig caps how aggressively an MCP client may mutate the vault.
 // The write rate counts per MCP session, the note size per write. Zero
-// values mean "use defaults".
+// values mean "use defaults", but for the shrink guard's, where 0 turns it
+// off.
 type MCPConfig struct {
 	WritePerMinute int   `toml:"write_per_minute"` // default 60, per MCP session; a token gets 5× (IMP-141)
 	MaxNoteBytes   int64 `toml:"max_note_bytes"`   // default 1 MiB
@@ -671,7 +678,7 @@ type WebConfig struct {
 // GitConfig controls the auto-sync of the vault to a git remote.
 type GitConfig struct {
 	Enabled     bool          `toml:"enabled"`
-	Remote      string        `toml:"remote"`          // optional: only used to git init a fresh repo
+	Remote      string        `toml:"remote"`          // optional: origin, added or updated at every start
 	Branch      string        `toml:"branch"`          // default "main"
 	AuthorName  string        `toml:"author_name"`     // default "Gosidian"
 	AuthorEmail string        `toml:"author_email"`    // default "gosidian@localhost"
@@ -819,14 +826,14 @@ func (c *Config) ApplyEnv() error {
 	if v := os.Getenv("GOSIDIAN_GIT_DEBOUNCE"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
-			return err
+			return fmt.Errorf("GOSIDIAN_GIT_DEBOUNCE: %w", err)
 		}
 		c.Git.Debounce = d
 	}
 	if v := os.Getenv("GOSIDIAN_GIT_MAX_WAIT"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
-			return err
+			return fmt.Errorf("GOSIDIAN_GIT_MAX_WAIT: %w", err)
 		}
 		c.Git.MaxWait = d
 	}
@@ -923,14 +930,7 @@ func (c *Config) ApplyEnv() error {
 		c.MCP.Open = envBool(v)
 	}
 	if v := os.Getenv("GOSIDIAN_MCP_ALLOWED_UPLOAD_ROOTS"); v != "" {
-		var roots []string
-		for _, r := range strings.Split(v, ",") {
-			r = strings.TrimSpace(r)
-			if r != "" {
-				roots = append(roots, r)
-			}
-		}
-		c.MCP.AllowedUploadRoots = roots
+		c.MCP.AllowedUploadRoots = listEnv(v)
 	}
 	if v := os.Getenv("GOSIDIAN_MCP_BRIDGE_DIR"); v != "" {
 		c.MCP.BridgeDir = strings.TrimSpace(v)
@@ -959,23 +959,10 @@ func (c *Config) ApplyEnv() error {
 		c.OAuth.RefreshTTL = d
 	}
 	if v := os.Getenv("GOSIDIAN_OAUTH_ALLOWED_REDIRECT_HOSTS"); v != "" {
-		var hosts []string
-		for _, h := range strings.Split(v, ",") {
-			if h = strings.TrimSpace(h); h != "" {
-				hosts = append(hosts, h)
-			}
-		}
-		c.OAuth.AllowedRedirectHosts = hosts
+		c.OAuth.AllowedRedirectHosts = listEnv(v)
 	}
 	if v := os.Getenv("GOSIDIAN_INGEST_URL_ALLOWLIST"); v != "" {
-		var prefixes []string
-		for _, p := range strings.Split(v, ",") {
-			p = strings.TrimSpace(p)
-			if p != "" {
-				prefixes = append(prefixes, p)
-			}
-		}
-		c.MCP.IngestURLAllowlist = prefixes
+		c.MCP.IngestURLAllowlist = listEnv(v)
 	}
 	if err := c.applyPipelinesEnv(); err != nil {
 		return err
@@ -1000,8 +987,8 @@ func (c *Config) ApplyEnv() error {
 	}
 	if v := os.Getenv("GOSIDIAN_AUTOMATIONS_INTERVAL"); v != "" {
 		d, err := time.ParseDuration(v)
-		if err != nil {
-			return fmt.Errorf("GOSIDIAN_AUTOMATIONS_INTERVAL: %w", err)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("GOSIDIAN_AUTOMATIONS_INTERVAL: %q is no duration", v)
 		}
 		c.Automations.Interval = d
 	}
@@ -1053,13 +1040,7 @@ func (c *Config) ApplyEnv() error {
 		c.Webauth.TOTPMode, c.totpWarning = TOTPModeOf(v)
 	}
 	if v := os.Getenv("GOSIDIAN_TRUSTED_PROXIES"); v != "" {
-		var proxies []string
-		for _, p := range strings.Split(v, ",") {
-			if p = strings.TrimSpace(p); p != "" {
-				proxies = append(proxies, p)
-			}
-		}
-		c.Webauth.TrustedProxies = proxies
+		c.Webauth.TrustedProxies = listEnv(v)
 	}
 	if v := os.Getenv("GOSIDIAN_OPEN_MODE"); v != "" {
 		switch v {
@@ -1392,8 +1373,8 @@ func (c *Config) applyDefaults() {
 }
 
 // parsePluginsEnv reads GOSIDIAN_PIPELINES_PLUGINS: name=url entries,
-// comma-separated, for plugins without a token (a token needs
-// [[pipelines.plugins]] token_secret in config.toml).
+// comma-separated; a plugin's token comes from GOSIDIAN_PLUGIN_<NAME>_TOKEN
+// (applyPluginEnv) or token_secret in config.toml.
 func parsePluginsEnv(v string) ([]PluginConfig, error) {
 	var out []PluginConfig
 	for _, e := range strings.Split(v, ",") {
@@ -1427,9 +1408,6 @@ func mergePlugins(file, env []PluginConfig) []PluginConfig {
 	return file
 }
 
-// applyPipelinesEnv reads the GOSIDIAN_PIPELINES_* variables. One LLM
-// provider can come from the environment too, named "default", for a
-// compose file that has no config.toml.
 // applyWebEnv reads the limits of the web UI's views (IMP-190).
 func (c *Config) applyWebEnv() error {
 	if err := envPositiveInts(map[string]*int{
@@ -1457,7 +1435,7 @@ func (c *Config) applyWebEnv() error {
 // applyINEnv reads the caps of the uploads into the IN folders (IMP-172):
 // a number of bytes, or of files, 0 for no cap.
 func (c *Config) applyINEnv() error {
-	for env, dst := range map[string]*int64{
+	for env, dst := range inOrder(map[string]*int64{
 		"GOSIDIAN_IN_RESERVE_BYTES":        &c.IN.ReserveBytes,
 		"GOSIDIAN_IN_MAX_IN_BYTES":         &c.IN.MaxINBytes,
 		"GOSIDIAN_IN_ZIP_MAX_BYTES":        &c.IN.ZipMaxBytes,
@@ -1465,7 +1443,7 @@ func (c *Config) applyINEnv() error {
 		"GOSIDIAN_IN_WEB_MAX_UPLOAD_BYTES": &c.IN.Web.MaxUploadBytes,
 		"GOSIDIAN_IN_MCP_MAX_FILE_BYTES":   &c.IN.MCP.MaxFileBytes,
 		"GOSIDIAN_IN_MCP_MAX_UPLOAD_BYTES": &c.IN.MCP.MaxUploadBytes,
-	} {
+	}) {
 		v := os.Getenv(env)
 		if v == "" {
 			continue
@@ -1476,10 +1454,10 @@ func (c *Config) applyINEnv() error {
 		}
 		*dst = n
 	}
-	for env, dst := range map[string]*int{
+	for env, dst := range inOrder(map[string]*int{
 		"GOSIDIAN_IN_ZIP_MAX_ENTRIES": &c.IN.ZipMaxEntries,
 		"GOSIDIAN_IN_ZIP_MAX_RATIO":   &c.IN.ZipMaxRatio,
-	} {
+	}) {
 		v := os.Getenv(env)
 		if v == "" {
 			continue
@@ -1519,10 +1497,23 @@ func normalizeExtensions(in []string) []string {
 	return out
 }
 
+// inOrder gives the settings of vars by the names of their variables:
+// of two wrong ones, the same is told at every start, where a map gave
+// either.
+func inOrder[T any](vars map[string]T) iter.Seq2[string, T] {
+	return func(yield func(string, T) bool) {
+		for _, k := range slices.Sorted(maps.Keys(vars)) {
+			if !yield(k, vars[k]) {
+				return
+			}
+		}
+	}
+}
+
 // envPositiveInts sets each setting whose variable is set, to a number
 // above 0: a cap of 0 would refuse everything.
 func envPositiveInts(vars map[string]*int) error {
-	for env, dst := range vars {
+	for env, dst := range inOrder(vars) {
 		v := os.Getenv(env)
 		if v == "" {
 			continue
@@ -1536,7 +1527,15 @@ func envPositiveInts(vars map[string]*int) error {
 	return nil
 }
 
+// applyPipelinesEnv reads the GOSIDIAN_PIPELINES_* variables. One LLM
+// provider can come from the environment too, named "default", for a
+// compose file that has no config.toml.
 func (c *Config) applyPipelinesEnv() error {
+	// The plugins and the LLM providers are changed in place below: on a
+	// copy of the config (the web UI's settings check one, then save the
+	// original) they would change the original's too.
+	c.Pipelines.Plugins = slices.Clone(c.Pipelines.Plugins)
+	c.Pipelines.LLM = slices.Clone(c.Pipelines.LLM)
 	if v := os.Getenv("GOSIDIAN_PIPELINES_ENABLED"); v != "" {
 		c.Pipelines.Enabled = envBool(v)
 	}
@@ -1629,13 +1628,7 @@ func (c *Config) applyPipelinesEnv() error {
 		c.Pipelines.StarlarkSteps = n
 	}
 	if v := os.Getenv("GOSIDIAN_PIPELINES_HTTP_ALLOWLIST"); v != "" {
-		var prefixes []string
-		for _, p := range strings.Split(v, ",") {
-			if p = strings.TrimSpace(p); p != "" {
-				prefixes = append(prefixes, p)
-			}
-		}
-		c.Pipelines.HTTPAllowlist = prefixes
+		c.Pipelines.HTTPAllowlist = listEnv(v)
 	}
 	if v := os.Getenv("GOSIDIAN_PIPELINES_PUBLIC_URL"); v != "" {
 		c.Pipelines.PublicURL = v
@@ -1778,14 +1771,14 @@ var resourceName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // applyAgentsEnv reads the GOSIDIAN_AGENTS_* variables (IMP-195), then
 // checks [agents], from the file too.
 func (c *Config) applyAgentsEnv() error {
-	for env, dst := range map[string]*int{
+	for env, dst := range inOrder(map[string]*int{
 		"GOSIDIAN_AGENTS_MAX_RUNNING":       &c.Agents.MaxRunning,
 		"GOSIDIAN_AGENTS_MAX_ATTEMPTS":      &c.Agents.MaxAttempts,
 		"GOSIDIAN_AGENTS_MAX_TASKS":         &c.Agents.MaxTasks,
 		"GOSIDIAN_AGENTS_MAX_REPORT":        &c.Agents.MaxReport,
 		"GOSIDIAN_AGENTS_MAX_PROMPT_REPORT": &c.Agents.MaxPromptReport,
 		"GOSIDIAN_AGENTS_MAX_PROMPT_NOTES":  &c.Agents.MaxPromptNotes,
-	} {
+	}) {
 		v := os.Getenv(env)
 		if v == "" {
 			continue

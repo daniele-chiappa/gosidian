@@ -475,6 +475,32 @@ describe('ViewBoard, the menu of "Move to…" (IMP-216, F-12)', () => {
     expect(titles(w, 'Idee')).toEqual(['A'])
     w.unmount()
   })
+
+  it('keeps the item chosen when the board is drawn again meanwhile (BUG-164)', async () => {
+    const w = mountBoard(cards(), document.body)
+    await w.find('li[data-card="p/tasks/a.md"] button').trigger('click')
+    const menu = w.find('li[data-card="p/tasks/a.md"] [data-move-menu]')
+    await menu.trigger('keydown', { key: 'ArrowDown' })
+    await menu.trigger('keydown', { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(menu.find('[data-move-to="Idee"]').element)
+    // The view again from the server, as after a write: the same rows.
+    await w.setProps({ view: cards() })
+    await flushPromises()
+    expect(w.find('li[data-card="p/tasks/a.md"] [data-move-menu]').exists()).toBe(true)
+    expect(document.activeElement).toBe(w.find('li[data-card="p/tasks/a.md"] [data-move-to="Idee"]').element)
+    w.unmount()
+  })
+
+  it('takes the focus again when it opens again', async () => {
+    const w = mountBoard(cards(), document.body)
+    const open = () => w.find('li[data-card="p/tasks/a.md"] button').trigger('click')
+    await open()
+    await w.find('[data-move-menu]').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    await open()
+    expect(document.activeElement).toBe(w.find('[data-move-menu] [data-move-to="Pronto"]').element)
+    w.unmount()
+  })
 })
 
 // The state of a board (IMP-216 phase 2): its head, its stale cards, the

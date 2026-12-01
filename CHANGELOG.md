@@ -10,6 +10,105 @@ This file is the single source for per-release notes — each GitHub Release
 pulls its body from the matching section below. There are no separate
 `RELEASE_NOTES_*` files.
 
+## [2.178.14] — 2026-12-01 — "plugins without their advisories"
+
+The releases 2.178.13 and 2.178.14 in one: the presets on plugins that fix
+their advisories, among them a critical one of cross-spawn that only
+Windows reaches; a git sync round with fewer git commands; and fixes, of
+an automation still queued that stopped the server at its next start, of
+the languages' settings that wrote the environment into `config.toml`, of
+a pipeline's step taken up again after a restart, of the board's "Move
+to…" menu from the keyboard, and several of git sync. Pull the image and
+restart; nothing to migrate. To take the presets' new plugins, pull their
+images and accept the changed manifests (`gosidian plugin accept
+--pending`).
+
+### Changed
+- **A git sync round runs two git commands fewer**: no `git status`
+  before `git add`, one `git diff --cached` instead of two. On a
+  5,000-note vault a round of one note took 46 ms of git, now 36. The
+  commit read for the pipelines' listeners is one call, the folders git
+  sync takes out of git one `git rm`, and the rows of a due automation
+  are sorted on keys made once (a rule of 10,000 rows: 107 ms to 18).
+  What is committed and pushed is the same.
+
+### Fixed
+- **The board's "Move to…" menu keeps the column chosen**: with the menu
+  open from the keyboard, a board drawn again meanwhile (a save that
+  ended, the view again after a write) took the focus back to the card's
+  own column, and Enter left the card where it was.
+- **An automation whose first action is still queued no longer stops
+  the server at its next start**: its state was saved without the map of
+  what it fired, and the run that ended meanwhile was written into it
+  before any tick made it again: a panic at every start, until the jobs
+  database forgot the run.
+- **`GOSIDIAN_AUTOMATIONS_INTERVAL` of 0 or less is refused**, naming
+  the variable, as the other durations are: it reached the ticker, which
+  panicked, and the server did not start. In `config.toml` the same value
+  still means the default, 5m.
+- **Saving the languages in the settings no longer writes the
+  environment into `config.toml`**: for a plugin of the file that the
+  environment also configures, the saved file took the environment's
+  URL, `token_env` in place of `token_secret`, `accept_sha` and
+  `max_concurrent`, and the environment's `default` LLM provider took the
+  place of the file's.
+- **A pipeline's step taken up again after a restart finds its
+  executor**: the job runner started before the automations' and the
+  pipelines' executors were registered, and a step it took back at once
+  could fail with "no executor for kind". It now starts once both are
+  in place, with the plugins' limits.
+- **Git sync**:
+  - a tag is read by its very name: `note/<path>`, no tag, read as the
+    last of the note's tags under it (`memory_versions`, a valid version);
+    a tag holding a control character is no version, not an error that
+    stopped `memory_gc_attachments`;
+  - a tracked IN file renamed and grown past 50 MB in the same round
+    stays out of git, as one added or modified does;
+  - a note named `corrupted.md` that git could not add no longer reads
+    as "repository corruption detected" in `/healthz`;
+  - the push token file (`gitsync.json`) is read again when it is
+    rewritten within the same second as before;
+  - a git sync that failed to start no longer keeps every write in
+    memory until a restart.
+- **Of two wrong values in the environment, the same is told at every
+  start**, and `GOSIDIAN_GIT_DEBOUNCE` and `GOSIDIAN_GIT_MAX_WAIT` name
+  themselves when wrong.
+
+### Security
+- **The agents preset on plugins with cross-spawn 7.1.2, and on pi
+  1.5.2** ([deployment](docs/deployment.md#presets)): pi 0.4.6, exec
+  0.1.6, preview 0.1.6 and notify 0.2.5 take cross-spawn 7.1.2, which the
+  MCP SDK and pi bring: a critical advisory (GHSA-ghv9-86vm-4v8m) that only
+  Windows reaches, where an argument passed to a batch file through
+  `cmd.exe` could break out of its quotes; the plugins run in Linux
+  images. They also take hono 4.13.18 and its Node server 2.1.7, under
+  the HTTP transport of the MCP SDK: two moderate advisories of the
+  server (GHSA-jpvv-r467-5p4w, GHSA-qv5m-9pm6-hqp3) and five of hono, four
+  moderate and one low. pi 0.4.6 also brings pi 1.5.2, whose minimatch
+  11.0.3 fixes a moderate advisory (GHSA-g3hv-75wg-m249: a pattern of
+  many brace groups expanded into an amplified set of parts). Its
+  breaking changes are for pi's extensions, themes and SDK, which the
+  plugin does not use; an OpenAI-compatible endpoint no longer gets
+  `"tools": []` once a step's tools are off, which vLLM 0.20 and later
+  refused. The plugins' code is the same, and their manifests change in
+  version and SHA only: an install on the earlier images keeps working,
+  and to take these pulls them and accepts the changed manifests
+  (`gosidian plugin accept --pending`).
+- **The rag and storage presets on plugins without their images'
+  advisories** ([deployment](docs/deployment.md#presets)): docling 0.5.8
+  takes Debian's fixes of gpgme, krb5 and glibc (high) and
+  opentelemetry-api 1.45.2; images 0.2.4 takes libxml2 2.13.9-r5 (high)
+  and expat 2.11.0; storage 0.2.6 takes OpenTelemetry for Go 1.47.0 and
+  golang.org/x/net 0.62.0. The manifests change in version and SHA only:
+  the rag preset accepts docling's and images' new ones by itself, as
+  before, and storage's waits for `gosidian plugin accept --pending`.
+  storage 0.2.6's arm64 image also starts on arm64, where up to 0.2.5 it
+  held the amd64 binary.
+- **cross-spawn 7.1.2 in the web UI's build tools**: ESLint and glob
+  bring it, and 7.0.6 had the same critical advisory (GHSA-ghv9-86vm-4v8m),
+  which only Windows reaches. It is not in the image; only a build of the
+  web UI on Windows ran it.
+
 ## [2.178.12] — 2026-11-30 — "calendars in the notes"
 
 The releases from 2.171.0 to 2.178.12 in one: calendars written in the

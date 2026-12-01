@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -36,11 +37,22 @@ func docker(args ...string) (string, error) {
 // gives them the test's cores: without it the measured server would run
 // on the cores the rest of the host shares. `-e NAME` without a value
 // copies the bench's own, and outside a slot sets nothing.
+//
+// The queue looks every 2 s, so a container shorter than that (a server
+// timed at its start, a helper) is never seen, and a longer one spends its
+// first moments where containerd-shim is, on the shared cores. With the
+// quiet room on, the client sets PERF_SLOT_CPUS to the test's cores, and
+// the container is created on them; off, or outside a slot, it is empty
+// and nothing changes.
 func inSlot(args []string) []string {
 	if len(args) == 0 || (args[0] != "run" && args[0] != "create") {
 		return args
 	}
-	return append([]string{args[0], "-e", "PERF_SLOT_TICKET"}, args[1:]...)
+	opts := []string{args[0], "-e", "PERF_SLOT_TICKET"}
+	if cpus := os.Getenv("PERF_SLOT_CPUS"); cpus != "" {
+		opts = append(opts, "--cpuset-cpus="+cpus)
+	}
+	return append(opts, args[1:]...)
 }
 
 // volume is a docker volume the bench owns and removes.

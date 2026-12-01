@@ -21,7 +21,7 @@ services:
       GOSIDIAN_PLUGIN_STORAGE_TOKEN: ${STORAGE_TOKEN:?run ./init.sh first}
 
   storage:
-    image: ghcr.io/daniele-chiappa/gosidian-storage:0.2.5
+    image: ghcr.io/daniele-chiappa/gosidian-storage:0.2.6
     restart: unless-stopped
     read_only: true
     tmpfs:

@@ -1,7 +1,7 @@
 package gitsync
 
 import (
-	"bytes"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -57,7 +57,7 @@ func (s *Sync) history(relPath string, limit int, more ...string) ([]Commit, err
 		args = append(args, "-n", strconv.Itoa(limit))
 	}
 	args = append(args, more...)
-	out, err := s.capture("git", append(args, "--", relPath)...)
+	out, err := s.capture(append(args, "--", relPath)...)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +120,7 @@ func (s *Sync) Version(relPath, sha string, max int64) (Version, error) {
 	// with a day more for a clock that was off: on 4,820 commits, 5 ms for
 	// a version of yesterday where the whole history of a note took 155.
 	// An unknown or ambiguous sha has no date.
-	date, err := s.capture("git", "show", "-s", "--format=%ct", sha+"^{commit}", "--")
+	date, err := s.capture("show", "-s", "--format=%ct", sha+"^{commit}", "--")
 	if err != nil {
 		return Version{}, ErrNoVersion
 	}
@@ -147,7 +147,7 @@ func (s *Sync) readVersion(c Commit, max int64) (Version, error) {
 		return v, nil
 	}
 	object := c.SHA + ":" + c.Path
-	size, err := s.capture("git", "cat-file", "-s", object)
+	size, err := s.capture("cat-file", "-s", object)
 	if err != nil {
 		return Version{}, err
 	}
@@ -157,7 +157,7 @@ func (s *Sync) readVersion(c Commit, max int64) (Version, error) {
 	if v.Size > max {
 		return v, nil
 	}
-	content, err := s.capture("git", "cat-file", "blob", object)
+	content, err := s.capture("cat-file", "blob", object)
 	if err != nil {
 		return Version{}, err
 	}
@@ -180,21 +180,12 @@ func Diff(old, new []byte) (string, error) {
 	if err := os.WriteFile(filepath.Join(dir, "b"), new, 0o600); err != nil {
 		return "", err
 	}
-	c := exec.Command("git", "diff", "--no-index", "--no-color", "--no-ext-diff", "--text", "-U3", "--", "a", "b")
-	c.Dir = dir
-	var stdout, stderr bytes.Buffer
-	c.Stdout = &stdout
-	c.Stderr = &stderr
-	err = c.Run()
+	out, err := gitIn(context.Background(), dir, nil, "", "diff", "--no-index", "--no-color", "--no-ext-diff", "--text", "-U3", "--", "a", "b")
 	// Exit status 1 is a difference found, not a failure.
 	var exit *exec.ExitError
 	if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1) {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return "", errors.New(msg)
-		}
 		return "", err
 	}
-	out := stdout.String()
 	// The header names the temporary files: the hunks start at the first
 	// line with @@, which no line of the text can start with (each has its
 	// mark, a space, + or -).

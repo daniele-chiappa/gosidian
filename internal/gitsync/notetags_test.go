@@ -496,3 +496,29 @@ func TestSync_ForMCP(t *testing.T) {
 		t.Errorf("no git sync: %+v", v)
 	}
 }
+
+// A tag's name is read as that name, not as a prefix: refs/tags/note/p/a.md
+// is no tag, though the note's own tags sit under it, and the last of
+// them was read in its place.
+func TestSync_TagVersionOfAPrefix(t *testing.T) {
+	s, _, write := startWrites(t)
+	ctx := context.Background()
+	write("p/a.md", "V1\n")
+	if _, err := s.TagNote(ctx, "p/a.md", "", "V1", "", "ann"); err != nil {
+		t.Fatal(err)
+	}
+	write("p/a.md", "V2\n")
+	if _, err := s.TagNote(ctx, "p/a.md", "", "V2", "", "ann"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tag := range []string{"note/p/a.md", "note/p", "note/p/a.md/V*", "note/p/a.md/V?", "note/p/a.md/V1\x00x", "note/p/a.md/V1\n"} {
+		if v, err := s.TagVersion("p/a.md", tag, 1<<20); !errors.Is(err, ErrNoVersion) {
+			t.Errorf("TagVersion(%q) = %q %v, want ErrNoVersion", tag, string(v.Content), err)
+		}
+	}
+	for tag, want := range map[string]string{"note/p/a.md/V1": "V1\n", "note/p/a.md/V2": "V2\n"} {
+		if v, err := s.TagVersion("p/a.md", tag, 1<<20); err != nil || string(v.Content) != want {
+			t.Errorf("TagVersion(%q) = %q %v, want %q", tag, string(v.Content), err, want)
+		}
+	}
+}

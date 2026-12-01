@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -912,5 +913,47 @@ func TestSync_CommitNowLeavesAWriteOnItsWayOut(t *testing.T) {
 func TestSync_CommitWritesOff(t *testing.T) {
 	if err := New(t.TempDir(), config.GitConfig{}).CommitWrites(); !errors.Is(err, ErrDisabled) {
 		t.Errorf("off = %v, want ErrDisabled", err)
+	}
+}
+
+// A sync whose start failed commits nothing, so nothing would ever forget
+// the writes it noted: every audited write until a restart stayed in
+// memory. It notes none.
+func TestSync_NoWritesNotedAfterAFailedStart(t *testing.T) {
+	requireGit(t)
+	cfg := testCfg()
+	cfg.Maintenance = "nightly"
+	s := New(t.TempDir(), cfg)
+	if err := s.Start(context.Background()); err == nil {
+		t.Fatal("start did not fail")
+	}
+	for i := range 100 {
+		s.RecordWrite("update", "p/n"+strconv.Itoa(i)+".md", "", "ann")
+	}
+	if w, _ := s.pendingWrites(); len(w) != 0 {
+		t.Errorf("%d writes noted, want none", len(w))
+	}
+}
+
+// A sync whose context has ended still takes the writes of the shutdown:
+// the last Flush commits them, each in its writer's name.
+func TestSync_WritesNotedAfterTheContextEnds(t *testing.T) {
+	s, dir, write := startWrites(t)
+	write("p/a.md", "a\n")
+	flushNow(s)
+	s.mu.Lock()
+	s.stopped = true // as Start's goroutine sets it when ctx ends
+	s.mu.Unlock()
+	write("p/a.md", "b\n")
+	s.RecordWrite("update", "p/a.md", "", "ann")
+	if w, _ := s.pendingWrites(); len(w) != 1 {
+		t.Fatalf("%d writes noted after the context ended, want 1", len(w))
+	}
+	s.mu.Lock()
+	s.pending = true
+	s.mu.Unlock()
+	s.Flush()
+	if got := gitOut(t, dir, "log", "-1", "--format=%an|%s"); !strings.HasPrefix(got, "ann|update p/a.md") {
+		t.Errorf("the last commit is %q, want ann's update", got)
 	}
 }

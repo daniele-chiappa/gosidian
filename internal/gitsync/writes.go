@@ -1,11 +1,9 @@
 package gitsync
 
 import (
-	"bytes"
 	"cmp"
-	"errors"
+	"context"
 	"maps"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,13 +32,19 @@ type write struct {
 // RecordWrite notes a write until the commit that takes its file, and asks
 // for that commit, debounced, unless one is on its way: the watcher asks
 // for notes only, so an attachment, or a folder deleted or restored, waited
-// for the next write of a note, off the remote meanwhile (BUG-148). Safe
-// from any goroutine.
+// for the next write of a note, off the remote meanwhile (BUG-148). A sync
+// that failed to start commits nothing that would forget the writes: it
+// notes none. One whose context ended still does: the last Flush, at
+// shutdown, commits them in their writers' names. Safe from any goroutine.
 func (s *Sync) RecordWrite(action, path, to, by string) {
 	if !s.cfg.Enabled {
 		return
 	}
 	s.mu.Lock()
+	if s.initFailed {
+		s.mu.Unlock()
+		return
+	}
 	s.writeSeq++
 	s.writes = append(s.writes, write{seq: s.writeSeq, action: action, path: path, to: to, by: authorName(by)})
 	s.mu.Unlock()
@@ -392,16 +396,7 @@ func (g group) paths() []string {
 // path tree does not hold is staged as deleted. The "--" keeps a file
 // named like the tree's id from being read as the tree.
 func (s *Sync) stage(tree string, paths []string) error {
-	c := exec.Command("git", "--literal-pathspecs", "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", tree, "--")
-	c.Dir = s.vaultDir
-	c.Stdin = strings.NewReader(strings.Join(paths, "\x00"))
-	var stderr bytes.Buffer
-	c.Stderr = &stderr
-	if err := c.Run(); err != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return errors.New(msg)
-		}
-		return err
-	}
-	return nil
+	_, err := gitIn(context.Background(), s.vaultDir, nil, strings.Join(paths, "\x00"),
+		"--literal-pathspecs", "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", tree, "--")
+	return err
 }

@@ -111,6 +111,7 @@ func TestAssetRef_FirstLoadOnly(t *testing.T) {
 }
 
 func TestInSlot_TheContainersTheBenchStarts(t *testing.T) {
+	t.Setenv("PERF_SLOT_CPUS", "")
 	for _, c := range []struct{ in, want string }{
 		{"run --rm alpine:3.20 true", "run -e PERF_SLOT_TICKET --rm alpine:3.20 true"},
 		{"create --name s img", "create -e PERF_SLOT_TICKET --name s img"},
@@ -124,6 +125,20 @@ func TestInSlot_TheContainersTheBenchStarts(t *testing.T) {
 	}
 	if got := inSlot(nil); len(got) != 0 {
 		t.Fatalf("no args: %q", got)
+	}
+}
+
+// With the quiet room on, a container is created on the test's cores.
+func TestInSlot_OnTheTestsCores(t *testing.T) {
+	t.Setenv("PERF_SLOT_CPUS", "4-7,12-15")
+	for _, c := range []struct{ in, want string }{
+		{"run --rm --cpus=2 alpine:3.20 true", "run -e PERF_SLOT_TICKET --cpuset-cpus=4-7,12-15 --rm --cpus=2 alpine:3.20 true"},
+		{"create --name s img", "create -e PERF_SLOT_TICKET --cpuset-cpus=4-7,12-15 --name s img"},
+		{"exec s sh -c true", "exec s sh -c true"},
+	} {
+		if got := strings.Join(inSlot(strings.Fields(c.in)), " "); got != c.want {
+			t.Fatalf("%s: %s", c.in, got)
+		}
 	}
 }
 

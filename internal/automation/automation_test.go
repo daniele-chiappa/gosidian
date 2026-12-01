@@ -181,7 +181,7 @@ func demoHost(t *testing.T) *fakeHost {
 		t.Fatal(errs)
 	}
 	return &fakeHost{
-		dbs: []Database{{Path: "demo/tasks.md", Project: "demo", Source: "demo/tasks", Rules: rules}},
+		dbs: []Database{{Path: "demo/tasks.md", Project: "demo", Rules: rules}},
 		rows: []Row{
 			{Path: "demo/tasks/late.md", Title: "Late", Due: "2026-10-04"},
 			{Path: "demo/tasks/today.md", Title: "Today", Due: "2026-10-05"},

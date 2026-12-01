@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -284,4 +286,43 @@ func TestSync_CommitWritesPushes(t *testing.T) {
 	// folder races it ("directory not empty").
 	s.workMu.Lock()
 	s.workMu.Unlock()
+}
+
+// Every name CheckTag takes, git takes as a tag: CommitNow and TagNote no
+// longer ask git check-ref-format after it. The names are made of the
+// pieces git's rules are about, from a fixed seed, and the ones CheckTag
+// takes are asked to git.
+func TestCheckTagIsNoLooserThanGit(t *testing.T) {
+	requireGit(t)
+	benign := []string{"a", "B", "à", "1", "x", "doc", "-", "_", "x.y", "é"}
+	pieces := append(slices.Repeat(benign, 4), ".", "..", "lock", ".lock", "@", "{", "}", "-", "_", "x.", ".x", "a.lock", "é@", "@{u}", "~", "^", ":", "?", "*", "[", "\\", " ", "\t", "\x7f")
+	seps := []string{"/", "/", "/", "//"}
+	r := rand.New(rand.NewPCG(7, 13))
+	names := []string{"a/@", "@/a", "a/b.", "a./b", "a/.b", "a/b.lock", "a.lock/b", "a/b@", "a/@b", "a/b@{", "a/-b", "-a/b"}
+	for range 6000 {
+		var b strings.Builder
+		for i := range 2 + r.IntN(3) {
+			if i > 0 {
+				b.WriteString(seps[r.IntN(len(seps))])
+			}
+			for range 1 + r.IntN(3) {
+				b.WriteString(pieces[r.IntN(len(pieces))])
+			}
+		}
+		names = append(names, b.String())
+	}
+	taken := 0
+	for _, name := range names {
+		if CheckTag(name) != nil {
+			continue
+		}
+		taken++
+		if out, err := exec.Command("git", "check-ref-format", "refs/tags/"+name).CombinedOutput(); err != nil {
+			t.Errorf("CheckTag takes %q, git does not: %v %s", name, err, out)
+		}
+	}
+	if taken < 100 {
+		t.Errorf("only %d names taken: the test asks git too little", taken)
+	}
+	t.Logf("%d of %d names taken, and by git too", taken, len(names))
 }

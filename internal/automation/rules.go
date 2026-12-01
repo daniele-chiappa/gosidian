@@ -220,7 +220,7 @@ func parseRule(project string, n *yaml.Node) (Rule, error) {
 			return r, fmt.Errorf("snapshot: %q is not a markdown note of the project", r.Snapshot)
 		}
 	}
-	if r.Handoff != "" && !slugRe(r.Handoff) {
+	if r.Handoff != "" && !isSlug(r.Handoff) {
 		return r, fmt.Errorf("handoff: %q is not an agent's slug (letters, digits, - and _)", r.Handoff)
 	}
 	return r, nil
@@ -250,7 +250,9 @@ func days(v any) (int, error) {
 	return n, nil
 }
 
-func slugRe(s string) bool {
+// isSlug says whether s may name a handoff's agent: 1 to 64 ASCII
+// letters, digits, - and _.
+func isSlug(s string) bool {
 	if s == "" || len(s) > 64 {
 		return false
 	}

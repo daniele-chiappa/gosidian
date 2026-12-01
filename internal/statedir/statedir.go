@@ -29,10 +29,12 @@ const (
 	MarkerFile = "STATE-MOVED-TO"
 )
 
-// Files lists the entries that belong to the state directory and migrate
-// out of <vault>/.gosidian when a custom state dir is configured. The index
-// files travel together (WAL/SHM sidecars are only meaningful next to the
-// database they belong to).
+// Files lists the entries that migrate out of <vault>/.gosidian when a
+// custom state dir is configured. Each moves on its own: a sidecar of the
+// index (WAL, SHM) moves even when its database is in both places and
+// stays; the index is rebuilt from the vault. The files of later features
+// (jobs.db, secrets.json, plugins.json, marks.db, in.db and others) are
+// not listed, and stay behind.
 var Files = []string{
 	"auth.json",
 	"initial-admin-password", // webauth.InitialPasswordFile, while the first owner has not changed it
