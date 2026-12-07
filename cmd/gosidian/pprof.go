@@ -6,9 +6,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/pprof"
-	"os"
 	"runtime"
 	"time"
+
+	"github.com/gosidian/gosidian/internal/config"
 )
 
 // servePprof opens Go's profiler on GOSIDIAN_PPROF_ADDR (IMP-185), to see
@@ -21,7 +22,7 @@ import (
 // The blocking and mutex profiles are sampled too while it is on: the time a
 // write spends waiting does not show in the CPU profile.
 func servePprof() {
-	addr := os.Getenv("GOSIDIAN_PPROF_ADDR")
+	addr := config.Env("GOSIDIAN_PPROF_ADDR")
 	if addr == "" {
 		return
 	}

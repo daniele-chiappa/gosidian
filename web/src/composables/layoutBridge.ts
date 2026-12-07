@@ -563,9 +563,13 @@ function editedOf(raw: unknown): { n: string; preview: string }[] {
   }
 }
 
+/** A note's frontmatter, after a byte order mark if there is one, as the
+ *  server reads it (IMP-258). */
+const frontmatterRe = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/
+
 /** A field of a note's frontmatter, without its quotes: '' without it. */
 export function noteField(content: string, key: string): string {
-  const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content)
+  const fm = frontmatterRe.exec(content)
   if (!fm) return ''
   const m = new RegExp(`^${key}:[ \\t]*["']?([^"'\\r\\n]*?)["']?[ \\t]*$`, 'm').exec(fm[1] ?? '')
   return m?.[1] ?? ''
@@ -583,7 +587,7 @@ export const DRAFT_PDF = 'draft'
  *  path" and quoted, as the server writes them; an older layout_pdf is the
  *  draft's. */
 export function notePdfs(content: string): NotePdf[] {
-  const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content)?.[1] ?? ''
+  const fm = frontmatterRe.exec(content)?.[1] ?? ''
   const line = /^layout_pdfs:[ \t]*(\[.*\])[ \t]*$/m.exec(fm)?.[1]
   let items: unknown = []
   try {

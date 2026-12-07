@@ -211,3 +211,28 @@ func TestBuild_CaseCollision(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// A markdown file that starts with a byte order mark, as an editor on
+// Windows writes it, keeps its frontmatter: a new one went in front of the
+// mark and hid it. One without a frontmatter gets one after the mark, with
+// the title of its first heading, which the mark hid (IMP-258).
+func TestBuild_MarkdownAfterABOM(t *testing.T) {
+	es := []Entry{
+		{Path: "a.md", Data: []byte("\uFEFF---\ntitle: Orig\n---\n\nText.\n")},
+		{Path: "b.md", Data: []byte("\uFEFF# Heading B\n\nText.\n")},
+	}
+	p, err := Build(es, nil, opts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Notes) != 2 {
+		t.Fatalf("notes = %+v", p.Notes)
+	}
+	if a := p.Notes[0]; a.FrontmatterAdded || string(a.Data) != "\uFEFF---\ntitle: Orig\n---\n\nText.\n" {
+		t.Errorf("a: added %v, %q", a.FrontmatterAdded, a.Data)
+	}
+	if b := p.Notes[1]; !b.FrontmatterAdded || !strings.HasPrefix(string(b.Data), "\uFEFF---\ntitle: \"Heading B\"\n") ||
+		strings.Count(string(b.Data), "\uFEFF") != 1 {
+		t.Errorf("b: added %v, %q", b.FrontmatterAdded, b.Data)
+	}
+}

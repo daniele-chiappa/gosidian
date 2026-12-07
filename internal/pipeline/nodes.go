@@ -13,6 +13,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/gosidian/gosidian/internal/frontmatter"
 	"github.com/gosidian/gosidian/internal/jobs"
 	"github.com/gosidian/gosidian/internal/parser"
 	"github.com/gosidian/gosidian/internal/vault"
@@ -435,26 +436,34 @@ func noteWrite(_ context.Context, env *Env, with map[string]any) (any, error) {
 	if merge && mode == WriteCreate {
 		return nil, errors.New("with.frontmatter_merge: a note that create writes has no frontmatter to merge into")
 	}
-	fm := map[string]any{}
+	given := map[string]any{} // the keys the node sets
 	if m, ok := with["frontmatter"].(map[string]any); ok {
 		for k, v := range m {
-			fm[k] = v
+			given[k] = v
 		}
 	}
 	if t := str(with, "title"); t != "" {
-		fm["title"] = t
+		given["title"] = t
 	}
 	// Where the note comes from (ADR-035): the pipeline, the run and, for
 	// a document that arrived, the document.
-	fm["pipeline"] = "[[" + strings.TrimSuffix(env.Run.Ref, ".md") + "]]"
-	fm["pipeline_run"] = env.Run.ID
+	prov := map[string]any{
+		"pipeline":     "[[" + strings.TrimSuffix(env.Run.Ref, ".md") + "]]",
+		"pipeline_run": env.Run.ID,
+	}
 	if src, _ := env.Scope["trigger"].(map[string]any); src != nil {
 		if f, _ := src["file"].(string); f != "" {
 			if in := env.inFile(f); in != "" {
-				fm["in_file"] = in
+				prov["in_file"] = in
 			} else {
-				fm["source"] = "[[" + f + "]]"
+				prov["source"] = "[[" + f + "]]"
 			}
+		}
+	}
+	fm := map[string]any{}
+	for _, m := range []map[string]any{given, prov} {
+		for k, v := range m {
+			fm[k] = v
 		}
 	}
 	if mode != WriteAppend && !merge {
@@ -486,16 +495,74 @@ func noteWrite(_ context.Context, env *Env, with map[string]any) (any, error) {
 			}
 		}
 		oldBody := parser.BodyAfterFrontmatter(existing)
+		newBody := oldBody
 		switch {
 		case mode == WriteAppend:
 			if strings.TrimSpace(body) != "" {
-				oldBody = strings.TrimRight(oldBody, "\n") + "\n\n" + strings.TrimLeft(body, "\n")
+				newBody = strings.TrimRight(oldBody, "\n") + "\n\n" + strings.TrimLeft(body, "\n")
 			}
 		case hasBody:
-			oldBody = body
+			newBody = body
 		}
-		return withFrontmatter(mergeFrontmatter(old, fm), oldBody)
+		// A note that is there keeps its frontmatter as written (a date
+		// stays a date, the order and the quoting stay): only the keys the
+		// node sets change, line by line. The provenance goes only on a
+		// note a pipeline made, one that names its pipeline: appending to
+		// a person's diary does not make it the pipeline's. A value a line
+		// cannot hold (a map) takes the frontmatter through YAML whole.
+		set := map[string]any{} // a key set to null stays, to go
+		for k, v := range given {
+			set[k] = v
+		}
+		if _, made := old["pipeline"]; made {
+			for k, v := range prov {
+				set[k] = v
+			}
+		}
+		head := existing[:len(existing)-len(oldBody)]
+		content := append([]byte{}, head...)
+		if len(head) > 0 && head[len(head)-1] != '\n' && newBody != "" {
+			// A frontmatter that ends the note: its closing --- has no
+			// newline, and the body went onto its line.
+			content = append(content, '\n')
+		}
+		content = append(content, newBody...)
+		if out, ok := setKeysInPlace(content, set); ok {
+			return out, nil
+		}
+		return withFrontmatter(mergeFrontmatter(old, set), newBody)
 	}, Actor(env.Run.Ref))
+}
+
+// setKeysInPlace writes set into content's frontmatter line by line (a key
+// set to null goes); false when a value is a map, or a line cannot hold
+// one, for the caller to write the frontmatter whole.
+func setKeysInPlace(content []byte, set map[string]any) ([]byte, bool) {
+	if len(set) == 0 {
+		return content, true
+	}
+	keys := make([]string, 0, len(set))
+	for k := range set {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var fields []frontmatter.Field
+	var unset []string
+	for _, k := range keys {
+		switch v := set[k].(type) {
+		case nil:
+			unset = append(unset, k)
+		case map[string]any:
+			return nil, false
+		default:
+			fields = append(fields, frontmatter.Field{Key: k, Value: v})
+		}
+	}
+	out, err := frontmatter.SetKeys(content, fields, unset)
+	if err != nil {
+		return nil, false
+	}
+	return out, true
 }
 
 // mergeFrontmatter merges set into fm: a key set to a map merges into the

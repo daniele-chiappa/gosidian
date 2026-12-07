@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -175,7 +176,7 @@ func runPluginCmd(args []string) {
 		case st.Accepted == nil:
 			fmt.Printf("\nNot accepted yet. Its nodes run, its sources may be bound and its tools exposed, once accepted:\n  gosidian plugin accept %s %s\n", m.Name, sha[:12])
 		case st.Accepted.SHA == sha:
-			fmt.Printf("\nAccepted %s by %s.\n", st.Accepted.At.Format("2006-01-02 15:04"), orDash(st.Accepted.By))
+			fmt.Printf("\nAccepted %s by %s.\n", cliTime(st.Accepted.At), orDash(st.Accepted.By))
 		default:
 			fmt.Printf("\nThe accepted manifest is another one (version %s, sha %s): the nodes and the sources stop until you accept this one:\n  gosidian plugin accept %s %s\n",
 				st.Accepted.Manifest.Version, st.Accepted.SHA[:12], m.Name, sha[:12])
@@ -422,6 +423,27 @@ func printManifestBody(m *plugins.Manifest) {
 	}
 	printTools("\nTools (for the agents of the projects it is exposed in):", false)
 	printTools("\nInternal tools (only gosidian calls them, no agent is offered them):", true)
+	if s := m.Settings; s != nil {
+		fmt.Printf("\nSettings (the owner edits them in the Settings, tab %s; the plugin keeps them):\n", m.Name)
+		fields, _ := s.Fields()
+		names := make([]string, 0, len(fields))
+		for name := range fields {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if fields[name].Secret {
+				fmt.Printf("  %s (secret: the plugin keeps it, gosidian never shows it)\n", name)
+			} else {
+				fmt.Printf("  %s (%s)\n", name, fields[name].Type)
+			}
+		}
+		how := "read with " + s.Get + ", saved with " + s.Set
+		if s.Test != "" {
+			how += ", checked with " + s.Test
+		}
+		fmt.Printf("  %s\n", how)
+	}
 	if len(m.Graphs) > 0 {
 		fmt.Println("\nGraphs (for the graph views of the projects it is exposed in):")
 		for _, g := range m.Graphs {
@@ -530,7 +552,7 @@ func printBindings(reg *plugins.Registry) {
 		if b.Write {
 			mode = "yes"
 		}
-		fmt.Fprintf(w, "%s\tIN/%s\t%s\t%s\t%s\t%s %s\n", b.Project, b.Folder, b.ID(), mode, b.Interval(), b.At.Format("2006-01-02 15:04"), orDash(b.By))
+		fmt.Fprintf(w, "%s\tIN/%s\t%s\t%s\t%s\t%s %s\n", b.Project, b.Folder, b.ID(), mode, b.Interval(), cliTime(b.At), orDash(b.By))
 	}
 	w.Flush()
 }
@@ -549,7 +571,7 @@ func printExposures(reg *plugins.Registry) {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "PLUGIN\tPROJECT\tEXPOSED")
 	for _, e := range list {
-		fmt.Fprintf(w, "%s\t%s\t%s %s\n", e.Plugin, e.Project, e.At.Format("2006-01-02 15:04"), orDash(e.By))
+		fmt.Fprintf(w, "%s\t%s\t%s %s\n", e.Plugin, e.Project, cliTime(e.At), orDash(e.By))
 	}
 	w.Flush()
 }

@@ -92,7 +92,8 @@
           "pipeline_run": "pipeline started",
           "pipeline_resume": "pipeline resumed",
           "pipeline_cancel": "pipeline canceled",
-          "plugin_call": "plugin tool called"
+          "plugin_call": "plugin tool called",
+          "plugin_settings": "plugin settings changed"
         },
         "server": {
           "settings_update": "server settings changed",

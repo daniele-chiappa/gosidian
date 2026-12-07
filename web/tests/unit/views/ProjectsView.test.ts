@@ -140,3 +140,18 @@ describe('ProjectsView, a project chosen in the palette (BUG-160)', () => {
     w.unmount()
   })
 })
+
+describe('ProjectsView, a change refused', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('puts the visibility back', async () => {
+    vi.mocked(listProjects).mockResolvedValue([alpha])
+    vi.mocked(updateProject).mockRejectedValue(new Error('no'))
+    const w = mountView()
+    await flushPromises()
+    const select = w.find('select[aria-label^="Visibility"]')
+    await select.setValue('internal')
+    await flushPromises()
+    expect((select.element as HTMLSelectElement).value).toBe('private')
+  })
+})

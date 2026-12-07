@@ -46,10 +46,12 @@ type Spec struct {
 	Desc    bool
 	Columns []string
 	Limit   int
-	As      string // "table", "list", "board" or "count"
-	// GroupBy is the field whose values make the columns of a board, or
-	// the groups of a count.
+	As      string // "table", "list", "board", "count" or "chart"
+	// GroupBy is the field whose values make the columns of a board, the
+	// groups of a count, or the series of a chart.
 	GroupBy string
+	// Chart is what a view with as: chart draws (IMP-171).
+	Chart *ChartSpec
 	// SortOrder orders the sort field by the options of its select in the
 	// schema of the database the view lists; compute sets it.
 	SortOrder []string
@@ -126,6 +128,12 @@ type rawSpec struct {
 	Limit   int      `yaml:"limit"`
 	As      string   `yaml:"as"`
 	GroupBy string   `yaml:"group_by"`
+	// The keys of a chart (IMP-171).
+	Chart     string `yaml:"chart"`
+	X         string `yaml:"x"`
+	Y         any    `yaml:"y"`
+	Aggregate string `yaml:"aggregate"`
+	Band      any    `yaml:"band"`
 }
 
 // Parse reads a view spec.
@@ -192,15 +200,22 @@ func parseRaw(r rawSpec, c Context) (*Spec, error) {
 	switch s.As {
 	case "":
 		s.As = "table"
-	case "table", "list", "board", "count":
+	case "table", "list", "board", "count", "chart":
 	default:
-		return nil, fmt.Errorf("as: %q is not table, list, board or count", s.As)
+		return nil, fmt.Errorf("as: %q is not table, list, board, count or chart", s.As)
 	}
 	switch {
 	case s.As == "board" && s.GroupBy == "":
 		return nil, errors.New("as: board needs group_by: the select or checkbox field whose values make the columns")
-	case s.As != "board" && s.As != "count" && s.GroupBy != "":
-		return nil, errors.New("group_by works only with as: board or as: count")
+	case s.As != "board" && s.As != "count" && s.As != "chart" && s.GroupBy != "":
+		return nil, errors.New("group_by works only with as: board, as: count or as: chart")
+	}
+	if s.As == "chart" {
+		if err := parseChart(r, s, strings.TrimSpace(sortSrc) != ""); err != nil {
+			return nil, err
+		}
+	} else if r.Chart != "" || r.X != "" || r.Y != nil || r.Aggregate != "" || r.Band != nil {
+		return nil, errors.New("chart, x, y, aggregate and band work only with as: chart")
 	}
 	if len(s.Columns) == 0 {
 		s.Columns = append([]string{"title"}, withoutBuiltins(index.DefaultQueryFields(s.Where, index.SortString(s.SortKeys())))...)
@@ -383,6 +398,8 @@ type Result struct {
 	// Schema is the database the view lists, when it lists the rows of one
 	// (Context.Schema), or nil.
 	Schema *dbschema.Schema
+
+	chart *Chart // computed by Chart
 }
 
 // countRowsCap bounds the rows a count per group reads: the groups of a
@@ -611,8 +628,11 @@ func (r *Result) countText() string {
 // table, so the same text serves agents and the web UI.
 func (r *Result) Markdown() string {
 	var b strings.Builder
-	if r.Spec.As == "count" {
+	switch r.Spec.As {
+	case "count":
 		return r.countText() + "\n"
+	case "chart":
+		return r.chartMarkdown(0)
 	}
 	if len(r.Hits) == 0 {
 		return "_No matching notes._\n"
@@ -708,6 +728,9 @@ func (r *Result) MarkdownWithin(budget int) string {
 	full := r.Markdown()
 	if budget <= 0 || len(full) <= budget {
 		return full
+	}
+	if r.Spec.As == "chart" {
+		return r.chartMarkdown(budget)
 	}
 	tail := func(shown int) string {
 		return fmt.Sprintf("\n_Showing %d of %d notes, cut to fit: all of them with %s._\n", shown, r.Total, r.QueryCall())

@@ -23,6 +23,8 @@ func (l stubLDAP) Authenticate(username, password string) error {
 	return errors.New("invalid credentials")
 }
 
+func (stubLDAP) Decoy(string) {}
+
 func bearerHdr(token string) map[string]string {
 	return map[string]string{"Authorization": "Bearer " + token}
 }

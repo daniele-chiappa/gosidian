@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gosidian/gosidian/internal/attach"
 	"github.com/gosidian/gosidian/internal/audit"
 	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/gosidian/gosidian/internal/authz"
@@ -729,6 +731,7 @@ func (s *Server) Handler(basePath string) http.Handler {
 	opts := []server.SSEOption{
 		server.WithSSEContextFunc(ctxFn),
 		server.WithSSEDisableLocalhostProtection(s.dnsRebindingOff),
+		server.WithSSEMaxRequestBodyBytes(s.requestBodyCap()),
 	}
 	if basePath != "" {
 		opts = append(opts, server.WithStaticBasePath(basePath))
@@ -767,12 +770,25 @@ func (s *Server) Handler(basePath string) http.Handler {
 			server.WithHTTPContextFunc(ctxFn),
 			server.WithDisableStreaming(true),
 			server.WithDisableLocalhostProtection(s.dnsRebindingOff),
+			server.WithMaxRequestBodyBytes(s.requestBodyCap()),
 		)
 		// Exact path only: the subtree below stays with the SSE server.
 		mux.Handle(basePath, s.transport(s.endListensOnClose(streamable)))
 	}
 	mux.Handle("/", s.transport(s.refuseStreamsWhenClosed(sse)))
 	return mux
+}
+
+// requestBodyCap bounds the body of a JSON-RPC request, on both
+// transports. mcp-go puts 4 MiB since 1.5, under what a tool takes in its
+// arguments: base64 data up to an attachment (uploads.max_attachment_bytes,
+// 10 MiB by default) or a package (mcp.package_max_bytes, 20 MiB), a note's
+// body (mcp.max_note_bytes) with JSON's escapes, six bytes at most for one.
+// The bound is the largest of them and 1 MiB for the rest of the request,
+// so it follows those settings, which are read before the handler is made.
+func (s *Server) requestBodyCap() int64 {
+	data := max(attach.MaxBytes(), s.packageMaxBytes)
+	return max(int64(base64.StdEncoding.EncodedLen(int(data))), 6*s.maxNoteBytes) + 1<<20
 }
 
 // refuseStreamsWhenClosed answers 503 to a new HTTP+SSE stream once

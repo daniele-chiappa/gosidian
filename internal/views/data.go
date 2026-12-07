@@ -29,8 +29,11 @@ type Data struct {
 	Board *BoardState `json:"board,omitempty"`
 	// Counts are the groups of a count view (as: count with group_by).
 	Counts []Count `json:"counts,omitempty"`
-	Rows   []Row   `json:"rows,omitempty"`
-	Total  int     `json:"total"`
+	// Chart is the chart of a view with as: chart (IMP-171); Group is its
+	// group_by field, and it has no rows.
+	Chart *Chart `json:"chart,omitempty"`
+	Rows  []Row  `json:"rows,omitempty"`
+	Total int    `json:"total"`
 	// Database and Source name the database the view lists, when it lists
 	// the rows of one.
 	Database string `json:"database,omitempty"`
@@ -106,6 +109,15 @@ func (r *Result) Data(c Context) Data {
 			d.Group = &g
 			d.Counts = r.Counts()
 		}
+		return d
+	}
+	if r.Spec.As == "chart" {
+		d.Columns = nil
+		if r.Spec.GroupBy != "" {
+			g := r.column(r.Spec.GroupBy)
+			d.Group = &g
+		}
+		d.Chart = r.Chart()
 		return d
 	}
 	if r.Spec.As == "board" {

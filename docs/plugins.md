@@ -545,7 +545,10 @@ for the notes of a type, such as the page-layout editor (the plugin
   manifest. An app of the bridge `layout/2` also lays out the notes no app
   claims, from **Lay out this note**.
 - `bridge` is the contract of the messages between the page and the
-  window (`postMessage`), a name and a version. The window takes a
+  window (`postMessage`), a name and a version: `layout/2` (a page
+  layout, [page layouts](vault/layouts.md)), `office/1` (a team's map,
+  [below](#the-bridge-office1)) or `tools/1` (an app that reads its
+  plugin's tools, [below](#the-bridge-tools1)). The window takes a
   message only from its frame and from the origin of the address it
   opened, and writes
   only to the note it opened, with the rights of whoever is logged in:
@@ -715,6 +718,51 @@ blank lines too, and so do the fields the map does not know. The answer:
 
 A change that cannot be made answers 422, with `details.op` the index of
 the change; a save on another `etag` 412; a save with problems 422.
+
+#### The bridge tools/1
+
+An app of the bridge `tools/1` shows what its plugin keeps: a watch's
+health data (the plugin `zepp`), an archive's statistics. Its page asks
+the window, and the window calls the plugin's **read tools** in the
+project of the note it opened, with the rights of whoever is logged in:
+the page holds no credentials, reaches no other plugin and writes
+nothing. Every message is an object with `bridge: "tools/1"` and a
+`type`, and the window takes one only from its frame and from the app's
+origin.
+
+From the page:
+
+| `type` | |
+|---|---|
+| `ready` | the page is loaded: the window answers with `note` |
+| `refresh` | the page asks for a fresh `note` |
+| `call` | `id` (a string of at most 64 characters, or a number), `tool` (the plugin's tool, as its manifest names it), `arguments` (an object, at most 16 KiB of JSON): the window answers with `result`. At most 4 calls are under way at once; one more is answered `busy` |
+| `open` | with `path`: the window opens that note of the note's project |
+
+From the window:
+
+| `type` | |
+|---|---|
+| `note` | `note`: `path`, `project`, `title`, `etag` and `frontmatter` (the note's, as JSON; `{}` without one), which says what the page shows (a view, a window of days); `theme`: `light` or `dark`; `lang`: the web UI's language. It comes after `ready`, after a `refresh`, when the note changes, and when the theme or the language does |
+| `result` | `id`, the call's; `ok`: `true` with `result`, the tool's structured content (else its text read as JSON, else `{"text": …}`), or `false` with `error`, the server's or the plugin's message (`busy`, `invalid call` for a call that is not one) |
+| `error` | `message`: the note could not be read |
+
+`POST /api/v1/plugins/<plugin>/tools/<tool>` with `{"project": …,
+"arguments": {…}}` serves the window, for whoever may read the project,
+and answers `{"result": …}`:
+
+- only a plugin whose accepted manifest has an app of the bridge
+  `tools/1`, exposed in the project (`gosidian plugin expose`), as its
+  tools are for the agents;
+- only its `read` tools, and none that takes files or is `internal`;
+- the call carries `gosidian/project`, `gosidian/caller` (`web:<user>`)
+  and `gosidian/access` (`read`) in its `_meta`, waits in the plugin's
+  calls at once with the steps' and the agents' (`max_concurrent`), and
+  lasts at most `[web] plugin_timeout`;
+- the tool's own error answers 422 (`plugin.refused`) with its message; a
+  result over `[mcp] max_plugin_result` (1 MiB) answers 502;
+- each call is in the audit log as `plugin_call`, the project and the
+  tool.
 
 ### What gosidian does not do for a plugin
 

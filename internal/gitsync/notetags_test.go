@@ -203,7 +203,7 @@ func TestNoteTagName(t *testing.T) {
 	for _, c := range []struct{ rel, want string }{
 		{"p/a.md", "note/p/a.md/V3"},
 		{"p/a/V3.md", "note/p/a/V3.md/V3"},
-		{"libretti/città/scuotitore.md", "note/libretti/città/scuotitore.md/V3"},
+		{"opuscoli/città/scuotitore.md", "note/opuscoli/città/scuotitore.md/V3"},
 		{"p/my note.md", "note/p/my-note.md-"},
 		{"p/my-note [1].md", "note/p/my-note--1].md-"},
 		{"p/a..b.md", "note/"},
@@ -520,5 +520,27 @@ func TestSync_TagVersionOfAPrefix(t *testing.T) {
 		if v, err := s.TagVersion("p/a.md", tag, 1<<20); err != nil || string(v.Content) != want {
 			t.Errorf("TagVersion(%q) = %q %v, want %q", tag, string(v.Content), err, want)
 		}
+	}
+}
+
+// A tag's message is text as a commit's is: no control character but the
+// line end and the tab (IMP-253).
+func TestSync_TagNoteMessageRefusals(t *testing.T) {
+	s, dir, write := startWrites(t)
+	write("p/a.md", "a\n")
+	flushNow(s)
+	for _, msg := range []string{"a\x1b[2Jb", "a\x00b", "a\x7fb", "a\u009bb", "a\u202eb", "a\u2028b"} {
+		if _, err := s.TagNote(context.Background(), "p/a.md", "", "V1", msg, "alice"); !errors.Is(err, ErrBadLabel) {
+			t.Errorf("TagNote with message %q: %v", msg, err)
+		}
+	}
+	if got := gitOut(t, dir, "tag", "-l"); got != "" {
+		t.Errorf("a refused TagNote tagged: %s", got)
+	}
+	if _, err := s.TagNote(context.Background(), "p/a.md", "", "V1", "first\r\n\r\nthe\tbody", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitOut(t, dir, "tag", "-l", "--format=%(contents:subject)|%(contents:body)", "note/p/a.md/V1"); !strings.HasPrefix(got, "first|the\tbody") {
+		t.Errorf("tag message %q", got)
 	}
 }

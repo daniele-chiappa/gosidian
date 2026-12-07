@@ -11,7 +11,16 @@ vi.mock('plancia', async (orig) => ({
   useWindowsStore: () => windows,
   usePlanciaFocus: () => ({ focusWindow: vi.fn(async () => true) }),
 }))
-vi.mock('@/composables/useSSE', () => ({ useSSE: () => ({ on: vi.fn() }) }))
+// The sidebar's event listeners, for a test to fire.
+const sse = vi.hoisted(() => ({ handlers: {} as Record<string, (p: unknown) => void> }))
+vi.mock('@/composables/useSSE', () => ({
+  useSSE: () => ({
+    on: (topic: string, fn: (p: unknown) => void) => {
+      sse.handlers[topic] = fn
+      return () => {}
+    },
+  }),
+}))
 vi.mock('@/composables/useRecentlyViewed', () => ({
   useRecentlyViewed: () => ({
     entries: ref([
@@ -22,10 +31,12 @@ vi.mock('@/composables/useRecentlyViewed', () => ({
     record: vi.fn(),
   }),
 }))
-vi.mock('@/stores/tree', () => ({
+vi.mock('@/stores/tree', async (orig) => ({
+  ...(await orig<typeof import('@/stores/tree')>()),
   useTreeStore: () => ({ byProject: {}, loading: {}, error: {}, load: vi.fn(), refresh: vi.fn() }),
 }))
-vi.mock('@/stores/access', () => ({ useAccessStore: () => ({ load: vi.fn() }) }))
+const access = vi.hoisted(() => ({ load: vi.fn(), projects: { p: { name: 'p', level: 'write' } } as Record<string, unknown> }))
+vi.mock('@/stores/access', () => ({ useAccessStore: () => access }))
 
 import Sidebar from '@/components/layout/Sidebar.vue'
 
@@ -60,5 +71,22 @@ describe('Sidebar', () => {
     expect(cut).toHaveLength(1)
     expect(cut[0]!.find('[data-cut-tail]').text()).toBe('nota-delta')
     expect(cut[0]!.find('[title]').attributes('title')).toBe('20261031-004154-nota-delta.md')
+  })
+})
+
+describe('Sidebar, the levels read again', () => {
+  it('only for an event about the whole vault or a project it does not know, not for a note written', () => {
+    mountSidebar()
+    access.load.mockClear()
+    sse.handlers.tree!({ action: 'fs_change', path: 'p/notes/a.md' })
+    sse.handlers.tree!({ action: 'update', project: 'p', path: 'p/b.md' })
+    expect(access.load).not.toHaveBeenCalled()
+    sse.handlers.tree!({ action: 'fs_change', path: 'newone/a.md' })
+    expect(access.load).toHaveBeenCalledTimes(1)
+    sse.handlers.tree!({ action: 'rename_project', project: 'p' })
+    sse.handlers.tree!({ action: 'resync' })
+    expect(access.load).toHaveBeenCalledTimes(3)
+    sse.handlers.sidebar!({ action: 'update', project: 'p' })
+    expect(access.load).toHaveBeenCalledTimes(4)
   })
 })

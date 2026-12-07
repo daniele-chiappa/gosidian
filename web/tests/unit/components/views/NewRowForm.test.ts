@@ -153,3 +153,22 @@ describe("NewRowForm in the reader's language (IMP-220, F-23)", () => {
     expect(w.find('[data-row-values]').text()).toContain('Stato: inviato')
   })
 })
+
+describe('NewRowForm, the focus', () => {
+  beforeEach(() => {
+    suggest.mockReset().mockResolvedValue({ name: 'T-010', source: 'p/tasks', columns: COLUMNS, preset: ['owner'] })
+  })
+
+  it('puts the focus in the title once, and leaves it where the reader moves it', async () => {
+    const { w } = mountForm()
+    await flushPromises()
+    const title = w.find('[data-row-title]')
+    expect(document.activeElement).toBe(title.element)
+    const name = w.find('[data-row-name]')
+    ;(name.element as HTMLInputElement).focus()
+    await name.setValue('T-012')
+    await flushPromises()
+    expect(document.activeElement).toBe(name.element)
+    w.unmount()
+  })
+})

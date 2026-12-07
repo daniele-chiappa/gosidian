@@ -17,8 +17,6 @@ import (
 // Block is one fenced block of a note (parser.FencedBlock).
 type Block = parser.FencedBlock
 
-var fenceRe = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})\\s*([^`\\s]*)")
-
 // FindBlocks returns the blocks of body a read computes, in order: its
 // ```view blocks and its ```board blocks, which show a board's cards
 // (IMP-216). A block inside another fence (a code sample) is not one.

@@ -3,11 +3,6 @@
  * and the CodeMirror theme. Each preset overrides the same variables
  * so theme switching is a single class change on <html data-preset="...">.
  *
- * Phase 6 fills in Tokyo Night, Solarized Light, and the custom-driven
- * variant. Phase 0 ships Catppuccin Mocha (default dark) and Catppuccin
- * Latte (default light) so the SPA renders with proper colors out of
- * the box during scaffolding.
- *
  * Color values are stored as `R G B` triplets (no rgb() wrapper) so
  * Tailwind can compose alpha modifiers via `rgb(var(--color-x) / <alpha-value>)`.
  */

@@ -137,3 +137,33 @@ func TestVault_RenameProjectRewriting(t *testing.T) {
 		t.Errorf("backlinks of new/y.md = %+v, want new/x.md", backs)
 	}
 }
+
+// The notes of an IN folder and hidden notes are no referrers: no walk
+// lists what an IN folder holds (ADR-037), and a hidden note is no note.
+// They were read, and counted as not rewritten.
+func TestVault_ProjectReferrersSkipINAndHidden(t *testing.T) {
+	v := newTestVault(t)
+	v.SetINProjects(func(p string) bool { return p == "b" })
+	write(t, v.Root, "old/x.md", "# X")
+	write(t, v.Root, "b/link.md", "See [[old/x]].")
+	write(t, v.Root, "b/IN/draft.md", "See [[old/x]].")
+	write(t, v.Root, "b/.hidden.md", "See [[old/x]].")
+	got, err := v.ProjectReferrers("old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"b/link.md"}; !slices.Equal(got, want) {
+		t.Errorf("referrers = %q, want %q", got, want)
+	}
+}
+
+// A note that starts with a byte order mark has its frontmatter's pointers
+// followed by a project's rename, as the readers now read that frontmatter
+// (IMP-258).
+func TestProjectRefs_FrontmatterAfterABOM(t *testing.T) {
+	body := []byte("\uFEFF---\ntitle: img\nmedia: old/attachments/a.png\n---\nbody\n")
+	refs := projectRefs(body, "old")
+	if len(refs) != 1 || refs[0].rest != "attachments/a.png" {
+		t.Errorf("refs %+v, want the media pointer", refs)
+	}
+}

@@ -18,6 +18,7 @@ import { ChevronDown, ChevronRight } from 'lucide-vue-next'
 import { getRowViews, type RowView, type RowViews } from '@/api/notes'
 import { useSSE } from '@/composables/useSSE'
 import MarkdownPreview from '@/components/domain/MarkdownPreview.vue'
+import { ROW_VIEWS_FOLDED_KEY } from '@/composables/useSessionReset'
 
 const props = defineProps<{ path: string; etag?: string }>()
 const { t } = useI18n()
@@ -51,7 +52,7 @@ const shown = computed(() =>
 )
 
 // The folded sections, by database and title, kept in this browser.
-const STORAGE_FOLDED = 'gosidian.rowViews.folded'
+const STORAGE_FOLDED = ROW_VIEWS_FOLDED_KEY
 const folded = ref<string[]>(loadFolded())
 function loadFolded(): string[] {
   try {

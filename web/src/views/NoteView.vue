@@ -74,6 +74,7 @@ import TablePreview from '@/components/domain/TablePreview.vue'
 import CanvasPreview from '@/components/domain/CanvasPreview.vue'
 import { convertCanvas } from '@/components/domain/canvasConvert'
 import { useRecentlyViewed } from '@/composables/useRecentlyViewed'
+import { bareEtag } from '@/composables/noteChanges'
 import { planciaKey, base } from '@/composables/planciaKey'
 import { appForType } from '@/composables/pluginApps'
 import { noteField, notePdfs, noteTypeOf } from '@/composables/layoutBridge'
@@ -148,13 +149,28 @@ const previewViews = ref<ViewData[]>([])
 // The notes the links of its diagrams resolve to (IMP-169).
 const previewDiagramLinks = ref<Record<string, string>>({})
 
-/** Renders md for the preview pane: its HTML and its views as data. */
+/** Renders md for the preview pane: its HTML and its views as data. Only
+ *  the last render asked is drawn: an older one landing after it is
+ *  dropped, its failure too. */
+let renderGen = 0
+// The text last sent to be drawn, so that the same text is not sent twice.
+let askedText: string | null = null
 async function renderInto(md: string, notePath: string) {
-  const r = await renderPreviewData(md, notePath)
-  previewHTML.value = r.html
-  previewViews.value = r.views
-  previewDiagramLinks.value = r.diagramLinks
-  previewError.value = null
+  const gen = ++renderGen
+  askedText = md
+  try {
+    const r = await renderPreviewData(md, notePath)
+    if (gen !== renderGen) return
+    previewHTML.value = r.html
+    previewViews.value = r.views
+    previewDiagramLinks.value = r.diagramLinks
+    previewError.value = null
+  } catch (e) {
+    if (gen !== renderGen) return
+    // Not drawn: the same text may be asked again.
+    askedText = null
+    throw e
+  }
 }
 // A preview that failed: the note stays open, with the reason where the
 // preview would be (S6-13).
@@ -204,8 +220,9 @@ const sse = useSSE(['note'])
 const copied = ref(false)
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
 
-// Read by default; honour an explicit edit intent (legacy /notes/:path/edit
-// deep-link) only when the user may write.
+// Read by default; honour an explicit edit intent (an `edit:` window in
+// the address, a note just made, a piece of a design) only when the user
+// may write.
 const mode = ref<Mode>(
   props.mode === 'edit' && access.canWrite(props.path) && !/\.(base|canvas)$/i.test(props.path)
     ? 'edit'
@@ -552,8 +569,12 @@ watch(project, () => {
   void loadCollections()
 })
 
+// Only the last load is shown: an older one landing after it (two events
+// close together) would show the older version, and the next save get 412.
+let loadGen = 0
 async function load() {
   if (!path.value) return
+  const gen = ++loadGen
   // A reload of the note shown (an event of its own, a field saved from its
   // panel) keeps the window until the new version is there: blanked, it
   // lost the focus and the place (IMP-217, F-04).
@@ -563,7 +584,9 @@ async function load() {
   if (note.value?.path !== path.value) showDraft.value = false
   try {
     const fetched = await getNote(path.value)
-    versionNote.value = await validVersionOf(fetched)
+    const version = await validVersionOf(fetched)
+    if (gen !== loadGen) return
+    versionNote.value = version
     remoteChanged.value = false
     note.value = fetched
     draft.value = fetched.content
@@ -591,15 +614,18 @@ async function load() {
     }
     dirty.value = false
   } catch (e) {
+    if (gen !== loadGen) return
     notFound.value = axios.isAxiosError(e) && e.response?.status === 404
     error.value = errorText(e, t, t('note.load_failed'))
     note.value = null
   } finally {
-    loading.value = false
+    if (gen === loadGen) loading.value = false
   }
 }
 
 const refreshPreview = useDebounceFn(async () => {
+  // The text on its way already: a note just loaded fills the draft.
+  if (draft.value === askedText) return
   try {
     await renderInto(draft.value, path.value)
   } catch {
@@ -635,8 +661,6 @@ const refreshViews = useDebounceFn(
   800,
   { maxWait: 2000 },
 )
-
-const bareEtag = (e?: string) => (e ?? '').replace(/"/g, '')
 
 function onNoteEvent(p: { path?: string; etag?: string; action?: string }) {
   if (!note.value) return
@@ -830,6 +854,9 @@ async function enterView() {
   }
   void loadMarks()
   versionNote.value = await validVersionOf(note.value)
+  // The text drawn already, when nothing was saved nor typed since and its
+  // drawing did not fail: no request for the same preview.
+  if (readText.value === askedText && !previewError.value) return
   try {
     await renderInto(readText.value, note.value.path)
   } catch (e) {
@@ -866,6 +893,9 @@ async function save() {
       ifMatch: draftBase ?? note.value.etag,
     })
     note.value = updated
+    // Saved, the note is in the index: its views and links read again, so
+    // back in View the text is drawn again though the editor drew it.
+    askedText = null
     draftBase = null
     const after = draftAfterSave(sent, draft.value, updated.content)
     draft.value = after.draft
@@ -902,6 +932,7 @@ async function forceOverwrite() {
     const sent = draft.value
     const updated = await updateNote(note.value.path, { content: sent })
     note.value = updated
+    askedText = null
     draftBase = null
     const after = draftAfterSave(sent, draft.value, updated.content)
     draft.value = after.draft
@@ -934,11 +965,11 @@ async function destroy() {
   }
 }
 
-// Copy the raw note source the user sees in the editor (markdown or HTML).
-// `draft` always holds the current source: the saved content in view mode and
-// the live edits in edit mode.
+// Copy the source of the text the window shows: editing, the draft; in
+// View, what View shows (the note as saved, or the version readers see), as
+// Download does. The draft keeps the edits left unsaved in View too.
 async function copySource() {
-  const text = isReadOnlyFile.value ? (note.value?.source ?? '') : readingValid.value ? readText.value : draft.value
+  const text = isReadOnlyFile.value ? (note.value?.source ?? '') : mode.value === 'edit' ? draft.value : readText.value
   try {
     await navigator.clipboard.writeText(text)
   } catch {

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"os"
 	"reflect"
 	"sort"
 	"strings"
@@ -484,7 +483,7 @@ func applySettingsPatch(cfg *config.Config, body *updateSettingsRequest) string 
 		// The remote may come from GOSIDIAN_GIT_REMOTE rather than the file:
 		// check what the server will run with.
 		remote := cfg.Git.Remote
-		if env := os.Getenv("GOSIDIAN_GIT_REMOTE"); env != "" {
+		if env := config.Env("GOSIDIAN_GIT_REMOTE"); env != "" {
 			remote = env
 		}
 		if cfg.Git.Enabled && cfg.Git.Push && remote == "" {

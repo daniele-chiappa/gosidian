@@ -87,10 +87,6 @@ export async function listProjects(): Promise<Project[]> {
   return data.items
 }
 
-export async function getProject(slug: string): Promise<Project> {
-  const { data } = await client.get<Project>(`/projects/${encodeURIComponent(slug)}`)
-  return data
-}
 
 export async function createProject(name: string): Promise<Project> {
   const { data } = await client.post<Project>('/projects', { name })
@@ -122,12 +118,6 @@ export interface ProjectMember {
   level: GrantLevel
 }
 
-export async function listProjectMembers(slug: string): Promise<ProjectMember[]> {
-  const { data } = await client.get<{ items: ProjectMember[]; total: number }>(
-    `/projects/${encodeURIComponent(slug)}/members`,
-  )
-  return data.items
-}
 
 export async function setProjectMember(
   slug: string,

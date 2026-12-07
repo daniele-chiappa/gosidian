@@ -34,17 +34,13 @@ func (v *Vault) LoadCanvas(rel string) (*Note, error) {
 	return v.loadReadOnly(rel, IsCanvasFile, MaxCanvasBytes, ErrNotCanvas)
 }
 
-// ListCanvases returns the paths of the .canvas files of the vault, or of
-// the project when one is given, as ListBases does.
-func (v *Vault) ListCanvases(project string) ([]string, error) {
-	return v.listFiles(project, IsCanvasFile)
-}
-
 // isBaseOrCanvas reports whether name is a base or a canvas.
 func isBaseOrCanvas(name string) bool { return IsBaseFile(name) || IsCanvasFile(name) }
 
-// ListBasesAndCanvases is ListBases and ListCanvases in one walk of the
-// tree, for the file tree, which walked it once for each (IMP-160, S2-15).
+// ListBasesAndCanvases returns the paths of the .base and .canvas files of
+// the vault, or of the project when one is given, with the filters of
+// List, in one walk of the tree, for the file tree, which walked it once
+// for each (IMP-160, S2-15).
 // The walk is of the whole vault and kept (filesCache): the tree is asked
 // for again at every write in the vault (IMP-225), and the walk was a
 // quarter to two fifths of it (IMP-249 point 2).

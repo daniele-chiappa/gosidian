@@ -62,6 +62,8 @@ const label = ref('')
 const busy = ref(false)
 const error = ref('')
 
+// In the panel, the list just read; on the button, the note's state of now:
+// the list read at an earlier opening said nothing of a version gone since.
 const valid = computed(() => versions.value?.valid ?? props.valid ?? null)
 const canAdmin = computed(() => !!versions.value?.can_admin)
 const locked = computed(() => busy.value || !canAdmin.value)
@@ -115,6 +117,7 @@ async function show() {
   commit.value = ''
   showCommits.value = false
   commits.value = null
+  versions.value = null
   try {
     await load()
   } catch (e) {
@@ -219,9 +222,14 @@ async function toggleCommits() {
   }
 }
 
+// Another note: its versions are not the old one's.
 watch(
   () => props.path,
-  () => hide(),
+  () => {
+    hide()
+    versions.value = null
+    commits.value = null
+  },
 )
 </script>
 
@@ -236,7 +244,7 @@ watch(
       ref="button"
       type="button"
       class="inline-flex h-control-sm max-w-40 items-center gap-1 rounded border border-border px-2 text-xs hover:bg-surface-hover"
-      :class="{ 'text-warning': valid?.missing }"
+      :class="{ 'text-warning': props.valid?.missing }"
       :title="stateTitle"
       aria-haspopup="dialog"
       :aria-expanded="open ? 'true' : 'false'"

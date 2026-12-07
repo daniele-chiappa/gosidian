@@ -120,6 +120,9 @@ func (h pipelineHost) fromNote(rel string, content []byte) pipeline.Pipeline {
 	if !parser.HasType(raw, pipeline.NoteType) {
 		return pipeline.Pipeline{Path: rel, Project: proj, Title: title, Err: fmt.Errorf("%s is not a pipeline note (type: %s)", rel, pipeline.NoteType)}
 	}
+	if h.s.isTemplate(rel) {
+		return pipeline.Pipeline{Path: rel, Project: proj, Title: title, Err: errTemplate(rel)}
+	}
 	p := pipeline.FromNote(rel, proj, title, content, h.types())
 	if p.Err == nil && !h.Enabled(proj) {
 		p.Err = pipeline.ErrDisabled
@@ -142,6 +145,9 @@ func (h pipelineHost) Pipelines(project string) ([]pipeline.Pipeline, error) {
 	}
 	out := make([]pipeline.Pipeline, 0, len(hits))
 	for _, hit := range hits {
+		if h.s.isTemplate(hit.Path) {
+			continue
+		}
 		note, err := h.s.vault.Load(hit.Path)
 		if err != nil {
 			continue

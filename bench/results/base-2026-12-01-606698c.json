@@ -1,0 +1,476 @@
+{
+ "schema": 1,
+ "date": "2026-12-01",
+ "label": "guard",
+ "image": "gosidian:lab",
+ "image_id": "sha256:5811475ab839809cb8c3cb794c4e391dd740ec02776c7350e31b302b5dbfdc6e",
+ "version": "lab",
+ "ref": "606698c",
+ "runs": 3,
+ "machine": {
+  "cpu": "AMD Ryzen 7 5700G with Radeon Graphics",
+  "cpus": 8,
+  "kernel": "7.0.14-28-pve",
+  "load_before": 2.37,
+  "load_after": 1.54,
+  "slot": "granted"
+ },
+ "limits": {
+  "cpus": "2",
+  "memory": "2g"
+ },
+ "vault": {
+  "notes": 87,
+  "bytes": 65965
+ },
+ "start": {
+  "cold_ms": [
+   412.5,
+   442.9,
+   442.5
+  ],
+  "warm_ms": [
+   211.7,
+   210.5,
+   213.2
+  ]
+ },
+ "retrieval": {
+  "any_of": {
+   "n": 45,
+   "r_at_1": 0.733,
+   "r_at_5": 0.956,
+   "mrr": 0.832,
+   "miss": 1,
+   "by_category": {
+    "cross-lingual": {
+     "n": 4,
+     "r_at_1": 0.75,
+     "r_at_5": 1,
+     "mrr": 0.875,
+     "miss": 0
+    },
+    "lexical": {
+     "n": 10,
+     "r_at_1": 0.8,
+     "r_at_5": 1,
+     "mrr": 0.9,
+     "miss": 0
+    },
+    "multi-hop": {
+     "n": 7,
+     "r_at_1": 0.857,
+     "r_at_5": 1,
+     "mrr": 0.929,
+     "miss": 0
+    },
+    "paraphrase": {
+     "n": 12,
+     "r_at_1": 0.5,
+     "r_at_5": 0.833,
+     "mrr": 0.635,
+     "miss": 1
+    },
+    "temporal": {
+     "n": 5,
+     "r_at_1": 0.8,
+     "r_at_5": 1,
+     "mrr": 0.9,
+     "miss": 0
+    },
+    "typed": {
+     "n": 7,
+     "r_at_1": 0.857,
+     "r_at_5": 1,
+     "mrr": 0.905,
+     "miss": 0
+    }
+   },
+   "ranks": {
+    "D1": 1,
+    "D2": 2,
+    "D3": 1,
+    "D4": 1,
+    "D5": 1,
+    "L1": 1,
+    "L10": 1,
+    "L2": 2,
+    "L3": 1,
+    "L4": 1,
+    "L5": 2,
+    "L6": 1,
+    "L7": 1,
+    "L8": 1,
+    "L9": 1,
+    "M1": 1,
+    "M2": 1,
+    "M3": 1,
+    "M4": 1,
+    "M5": 2,
+    "M6": 1,
+    "M7": 1,
+    "P1": 1,
+    "P10": 2,
+    "P11": 6,
+    "P12": 1,
+    "P2": 1,
+    "P3": 5,
+    "P4": 1,
+    "P5": 2,
+    "P6": 1,
+    "P7": 4,
+    "P8": 0,
+    "P9": 1,
+    "T1": 1,
+    "T2": 3,
+    "T3": 1,
+    "T4": 1,
+    "T5": 1,
+    "T7": 1,
+    "T8": 1,
+    "X1": 1,
+    "X2": 1,
+    "X3": 1,
+    "X4": 2
+   }
+  },
+  "query": {
+   "n": 45,
+   "r_at_1": 0.511,
+   "r_at_5": 0.8,
+   "mrr": 0.628,
+   "miss": 8,
+   "by_category": {
+    "cross-lingual": {
+     "n": 4,
+     "r_at_1": 0.25,
+     "r_at_5": 0.5,
+     "mrr": 0.333,
+     "miss": 2
+    },
+    "lexical": {
+     "n": 10,
+     "r_at_1": 0.3,
+     "r_at_5": 0.8,
+     "mrr": 0.529,
+     "miss": 1
+    },
+    "multi-hop": {
+     "n": 7,
+     "r_at_1": 0.714,
+     "r_at_5": 1,
+     "mrr": 0.857,
+     "miss": 0
+    },
+    "paraphrase": {
+     "n": 12,
+     "r_at_1": 0.5,
+     "r_at_5": 0.583,
+     "mrr": 0.542,
+     "miss": 5
+    },
+    "temporal": {
+     "n": 5,
+     "r_at_1": 0.6,
+     "r_at_5": 1,
+     "mrr": 0.74,
+     "miss": 0
+    },
+    "typed": {
+     "n": 7,
+     "r_at_1": 0.714,
+     "r_at_5": 1,
+     "mrr": 0.779,
+     "miss": 0
+    }
+   },
+   "ranks": {
+    "D1": 1,
+    "D2": 5,
+    "D3": 2,
+    "D4": 1,
+    "D5": 1,
+    "L1": 1,
+    "L10": 1,
+    "L2": 2,
+    "L3": 0,
+    "L4": 3,
+    "L5": 2,
+    "L6": 1,
+    "L7": 2,
+    "L8": 8,
+    "L9": 3,
+    "M1": 1,
+    "M2": 1,
+    "M3": 1,
+    "M4": 1,
+    "M5": 2,
+    "M6": 2,
+    "M7": 1,
+    "P1": 1,
+    "P10": 0,
+    "P11": 0,
+    "P12": 1,
+    "P2": 1,
+    "P3": 0,
+    "P4": 1,
+    "P5": 1,
+    "P6": 2,
+    "P7": 1,
+    "P8": 0,
+    "P9": 0,
+    "T1": 1,
+    "T2": 5,
+    "T3": 4,
+    "T4": 1,
+    "T5": 1,
+    "T7": 1,
+    "T8": 1,
+    "X1": 3,
+    "X2": 1,
+    "X3": 0,
+    "X4": 0
+   }
+  }
+ },
+ "surface": {
+  "tools_full": 66,
+  "tools_core": 14,
+  "tools_list_bytes_full": 81754,
+  "tools_list_bytes_core": 21388,
+  "bootstrap_bytes": 21894,
+  "bootstrap_reply_bytes": 44579,
+  "search_bytes": 1835
+ },
+ "latency": {
+  "memory_append": {
+   "n": 120,
+   "p50_ms": 4.155,
+   "p95_ms": 5.569,
+   "p99_ms": 15.384,
+   "mean_ms": 4.647
+  },
+  "memory_bootstrap": {
+   "n": 90,
+   "p50_ms": 3.041,
+   "p95_ms": 3.702,
+   "p99_ms": 3.914,
+   "mean_ms": 3.127
+  },
+  "memory_create": {
+   "n": 120,
+   "p50_ms": 3.993,
+   "p95_ms": 7.28,
+   "p99_ms": 13.479,
+   "mean_ms": 4.503
+  },
+  "memory_edit": {
+   "n": 120,
+   "p50_ms": 4.003,
+   "p95_ms": 4.342,
+   "p99_ms": 15.413,
+   "mean_ms": 4.34
+  },
+  "memory_get": {
+   "n": 450,
+   "p50_ms": 0.354,
+   "p95_ms": 0.523,
+   "p99_ms": 0.64,
+   "mean_ms": 0.377
+  },
+  "memory_list_notes": {
+   "n": 150,
+   "p50_ms": 0.527,
+   "p95_ms": 0.767,
+   "p99_ms": 0.805,
+   "mean_ms": 0.561
+  },
+  "memory_query": {
+   "n": 300,
+   "p50_ms": 0.981,
+   "p95_ms": 1.344,
+   "p99_ms": 1.531,
+   "mean_ms": 1.052
+  },
+  "memory_search": {
+   "n": 450,
+   "p50_ms": 1.04,
+   "p95_ms": 1.628,
+   "p99_ms": 1.8,
+   "mean_ms": 1.07
+  }
+ },
+ "resources": {
+  "idle_anon": [
+   22708224,
+   18182144,
+   17620992
+  ],
+  "idle_file": [
+   2310144,
+   2310144,
+   2310144
+  ],
+  "idle_current": [
+   27668480,
+   23400448,
+   22065152
+  ],
+  "cpu_idle_pct": [
+   0.288,
+   0.282,
+   0.286
+  ],
+  "load_anon": [
+   22306816,
+   21958656,
+   21422080
+  ],
+  "peak": [
+   35409920,
+   30912512,
+   30359552
+  ],
+  "cpu_per_call_us": [
+   1142.5,
+   1144,
+   1153
+  ]
+ },
+ "sizes": {
+  "image": 104668024,
+  "binary": 53112992,
+  "state": 2166784,
+  "index_db": 4096
+ },
+ "spa": {
+  "files": 13,
+  "bytes": 154016,
+  "gzip_bytes": 158893,
+  "served_gzip": true,
+  "fcp_ms": [
+   74,
+   78,
+   72
+  ],
+  "load_ms": [
+   44.8,
+   46.8,
+   45.2
+  ]
+ },
+ "git_sync": {
+  "debounce_ms": 100,
+  "rounds": 10,
+  "first_ms": [
+   89.1,
+   94.5,
+   87.5
+  ],
+  "round_ms": [
+   23.9,
+   24.6,
+   23.9
+  ]
+ },
+ "large": {
+  "notes": 5087,
+  "cold_ms": [
+   2636.3,
+   2600,
+   2641
+  ],
+  "warm_ms": [
+   270.4,
+   273.5,
+   274.4
+  ],
+  "idle_anon": [
+   23146496,
+   23285760,
+   22839296
+  ],
+  "index_db": 28278784,
+  "state": 39452672,
+  "search": {
+   "n": 450,
+   "p50_ms": 1.564,
+   "p95_ms": 3.026,
+   "p99_ms": 3.479,
+   "mean_ms": 1.693
+  },
+  "changed_notes": 100,
+  "changed_ms": [
+   319.1,
+   321.1,
+   323.1
+  ]
+ },
+ "code": {
+  "ref": "606698c",
+  "go_lines": 111658,
+  "go_test_lines": 84671,
+  "base_lines": 87707,
+  "branch_lines": 23951,
+  "packages": {
+   "cmd/gosidian": 3785,
+   "internal/api": 16118,
+   "internal/attach": 423,
+   "internal/audit": 490,
+   "internal/auth": 1414,
+   "internal/authz": 264,
+   "internal/automation": 1342,
+   "internal/calendar": 5020,
+   "internal/calfeed": 236,
+   "internal/canvas": 324,
+   "internal/chatbot": 1409,
+   "internal/clock": 159,
+   "internal/config": 1978,
+   "internal/dbschema": 952,
+   "internal/diagram": 1327,
+   "internal/fleet": 4130,
+   "internal/fonts": 427,
+   "internal/frontmatter": 536,
+   "internal/gitsync": 2928,
+   "internal/graphspec": 215,
+   "internal/i18n": 146,
+   "internal/index": 4833,
+   "internal/infolder": 4272,
+   "internal/initprompt": 832,
+   "internal/insights": 184,
+   "internal/jobs": 1942,
+   "internal/layout": 1051,
+   "internal/ldap": 244,
+   "internal/linkgraph": 355,
+   "internal/lint": 2187,
+   "internal/marks": 232,
+   "internal/mcp": 18122,
+   "internal/metrics": 197,
+   "internal/mirror": 534,
+   "internal/oauth": 1867,
+   "internal/parser": 2160,
+   "internal/pipeline": 11104,
+   "internal/pkgimport": 526,
+   "internal/plugins": 3036,
+   "internal/projectops": 457,
+   "internal/projects": 1428,
+   "internal/qrsvg": 110,
+   "internal/ratelimit": 69,
+   "internal/scaffold": 287,
+   "internal/secrets": 239,
+   "internal/server": 1240,
+   "internal/statedir": 338,
+   "internal/statefile": 101,
+   "internal/trash": 466,
+   "internal/uploadquota": 163,
+   "internal/vault": 4048,
+   "internal/views": 3541,
+   "internal/webauth": 1870
+  },
+  "web_lines": 32545,
+  "go_direct": 16,
+  "go_indirect": 23,
+  "npm": 24,
+  "npm_dev": 23
+ }
+}

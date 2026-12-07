@@ -256,6 +256,18 @@ func TestSettings_PutPushWithoutRemote(t *testing.T) {
 	}
 }
 
+// A GOSIDIAN_GIT_REMOTE of spaces is no remote, as the server reads it
+// (IMP-253, from the review): the check counted it, and turned push on
+// with no remote to push to.
+func TestSettings_PutPushWithARemoteOfSpaces(t *testing.T) {
+	t.Setenv("GOSIDIAN_GIT_REMOTE", "  \n")
+	f := newAdminFixture(t)
+	w := f.doAuthRecorder(http.MethodPut, "/api/v1/settings", `{"git":{"enabled":true,"push":true}}`, nil)
+	if w.code != http.StatusBadRequest {
+		t.Errorf("push on with a remote of spaces: status=%d body=%s", w.code, w.body)
+	}
+}
+
 // ---- /api/v1/trash ----
 
 func TestTrash_ListEmpty(t *testing.T) {

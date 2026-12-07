@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { createPinia, setActivePinia } from 'pinia'
@@ -39,7 +39,16 @@ vi.mock('@/api/notes', () => ({
     mod_time: '',
   }),
 }))
-vi.mock('@/composables/useSSE', () => ({ useSSE: () => ({ on: vi.fn(() => () => {}) }) }))
+// The window's job events, for a test to fire.
+const sse = vi.hoisted(() => ({ job: () => {} }))
+vi.mock('@/composables/useSSE', () => ({
+  useSSE: () => ({
+    on: vi.fn((topic: string, fn: () => void) => {
+      if (topic === 'job') sse.job = fn
+      return () => {}
+    }),
+  }),
+}))
 vi.mock('@/composables/useConfirm', () => ({ askText: vi.fn() }))
 vi.mock('@/stores/access', () => ({
   useAccessStore: () => ({ load: vi.fn(), canWrite: (p: string) => p.startsWith('mine/') }),
@@ -73,6 +82,16 @@ const pipelines: PipelineInfo[] = [
 ]
 
 describe('PipelinesView (IMP-166)', () => {
+  // The drawing's module, and plancia-diagrams through the stand-in, load
+  // here rather than on the first run a test opens. Twice, on a machine
+  // under load (the CI of 4/12, the round's measures), the test that waits
+  // for the drawing waited its 10 s for nothing; twelve whole runs did not
+  // repeat it. That load was the one thing on its way it did not start
+  // itself: now it is done before the tests, and a slow one fails here.
+  beforeAll(async () => {
+    await import('@/components/domain/diagramView')
+  }, 60_000)
+
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.mocked(listPipelines).mockResolvedValue(pipelines)
@@ -158,6 +177,63 @@ describe('PipelinesView (IMP-166)', () => {
     const steps = w.find('[data-steps]')
     expect(steps.text()).toContain('wait.call')
     expect(steps.text()).toContain('"path": "x"')
+  })
+
+  it("shows the steps of the run opened last, not those of the one before that came late", async () => {
+    let releaseOld: (d: Awaited<ReturnType<typeof getRun>>) => void = () => {}
+    vi.mocked(getRun)
+      .mockReturnValueOnce(new Promise((r) => (releaseOld = r)))
+      .mockResolvedValueOnce({ run: run({ id: 'r2', status: 'failed' }), steps: [{ name: 'second', use: 'b.step', status: 'failed' }] })
+    const w = mount(PipelinesView, { global: { plugins: [i18n()] } })
+    await flushPromises()
+    const runs = w.find('[data-runs]').findAll(':scope > li')
+    await runs[0]!.find('button[aria-expanded]').trigger('click')
+    await runs[1]!.find('button[aria-expanded]').trigger('click')
+    await flushPromises()
+    releaseOld({ run: run({ id: 'r1', status: 'waiting' }), steps: [{ name: 'first', use: 'a.step', status: 'waiting' }] })
+    await flushPromises()
+    expect(w.find('[data-steps]').text()).toContain('b.step')
+    expect(w.find('[data-steps]').text()).not.toContain('a.step')
+  })
+
+  it('reads the runs and the queue again on a job event, not the pipelines nor the plugins', async () => {
+    vi.useFakeTimers()
+    try {
+      mount(PipelinesView, { global: { plugins: [i18n()] } })
+      await vi.advanceTimersByTimeAsync(0)
+      const counts = () => [listPipelines, listPlugins, listRuns, getQueue].map((f) => vi.mocked(f).mock.calls.length)
+      const before = counts()
+      sse.job()
+      sse.job()
+      await vi.advanceTimersByTimeAsync(400)
+      expect(counts()).toEqual([before[0], before[1], before[2]! + 1, before[3]! + 1])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("keeps the runs of the filter chosen when a job event's reload lands after it", async () => {
+    vi.useFakeTimers()
+    try {
+      const w = mount(PipelinesView, { global: { plugins: [i18n()] } })
+      await vi.advanceTimersByTimeAsync(0)
+      let releaseOld: (r: RunBrief[]) => void = () => {}
+      vi.mocked(listRuns)
+        .mockReturnValueOnce(new Promise((r) => (releaseOld = r)))
+        .mockResolvedValueOnce([run({ id: 'r9', status: 'failed', error: 'only the failed' })])
+      sse.job()
+      await vi.advanceTimersByTimeAsync(400)
+      // The filter changes while the event's reload is on its way.
+      const statusSelect = w.findAll('select').find((s) => s.find('option[value="failed"]').exists())!
+      await statusSelect.setValue('failed')
+      await vi.advanceTimersByTimeAsync(0)
+      releaseOld([run({ id: 'r1', status: 'waiting' }), run({ id: 'r2', status: 'done' })])
+      await vi.advanceTimersByTimeAsync(0)
+      expect(w.find('[data-runs]').text()).toContain('only the failed')
+      expect(w.find('[data-runs]').text()).not.toContain('r2')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('starts with the JSON input, and refuses an input that is not an object', async () => {

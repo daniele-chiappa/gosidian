@@ -8,6 +8,7 @@
  * layer (plan 20260608-self-improve-feedback-loop).
  */
 import { ref, onMounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { Lightbulb } from 'lucide-vue-next'
 import { fetchPendingInsights } from '@/api/insights'
 import { useSSE } from '@/composables/useSSE'
@@ -16,6 +17,7 @@ import { planciaKey } from '@/composables/planciaKey'
 
 // A gesture's open puts the focus on the window's title (IMP-217, F-03).
 const openWindow = useOpenFocused()
+const { t } = useI18n()
 const count = ref(0)
 const project = ref('insights')
 const enabled = ref(false)
@@ -41,7 +43,7 @@ sse.on('insight', () => {
 
 function open() {
   const path = `${project.value}/README.md`
-  openWindow({ type: 'note', key: planciaKey('note', path), title: 'insights', props: { path } })
+  openWindow({ type: 'note', key: planciaKey('note', path), title: t('topbar.insights_window'), props: { path } })
 }
 </script>
 
@@ -50,7 +52,7 @@ function open() {
     v-if="enabled && count > 0"
     type="button"
     class="h-control-sm px-2 rounded text-xs border border-border hover:bg-surface-hover inline-flex items-center gap-1"
-    :title="`${count} new self-improvement insight(s) to review`"
+    :title="t('topbar.insights', { n: count }, count)"
     @click="open"
   >
     <Lightbulb class="w-3 h-3 text-accent" />

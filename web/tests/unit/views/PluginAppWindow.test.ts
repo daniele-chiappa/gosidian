@@ -6,6 +6,7 @@ import enUI from '@catalogs/ui.en.json'
 vi.mock('@/api/notes', () => ({ getNote: vi.fn() }))
 vi.mock('@/composables/useSSE', () => ({ useSSE: () => ({ on: vi.fn(() => () => {}), off: vi.fn() }) }))
 vi.mock('@/api/fleet', () => ({ getFleetTeam: vi.fn(), editFleetTeam: vi.fn() }))
+vi.mock('@/api/pluginTools', () => ({ callPluginTool: vi.fn() }))
 vi.mock('@/stores/ui', () => ({ useUIStore: () => ({ preset: 'catppuccin-latte' }) }))
 const windows = vi.hoisted(() => ({ open: vi.fn(() => 'win-1'), identify: vi.fn() }))
 vi.mock('plancia', async (orig) => ({
@@ -52,6 +53,7 @@ import {
   type PluginApp,
 } from '@/api/layouts'
 import { editFleetTeam, getFleetTeam, type FleetTeamView } from '@/api/fleet'
+import { callPluginTool } from '@/api/pluginTools'
 import PluginAppWindow from '@/views/PluginAppWindow.vue'
 
 // A note in the app a plugin offers for its type (IMP-226).
@@ -76,6 +78,16 @@ const officeApp: PluginApp = {
   origin: 'https://office.example.com',
   note_type: 'team',
   bridge: 'office/1',
+  status: 'ok',
+}
+const watchApp: PluginApp = {
+  plugin: 'zepp',
+  name: 'zepp',
+  title: 'Orologio',
+  url: 'https://zepp.example.com/app/',
+  origin: 'https://zepp.example.com',
+  note_type: 'zepp',
+  bridge: 'tools/1',
   status: 'ok',
 }
 const note = (content: string): Note => ({
@@ -155,6 +167,44 @@ describe('PluginAppWindow', () => {
       expect(w.find('[data-app-problem]').text()).toContain(says)
       w.unmount()
     }
+  })
+
+  // IMP-256: an app that reads its plugin's tools, through the window.
+  it("opens an app of the bridge tools/1, which reads its plugin's tools in the note's project", async () => {
+    vi.mocked(listPluginApps).mockResolvedValue([layoutApp, officeApp, watchApp])
+    vi.mocked(getNote).mockResolvedValue(note('---\ntype: zepp\ndays: 14\n---\n'))
+    vi.mocked(callPluginTool).mockResolvedValue({ days: [] })
+    const w = mountWindow()
+    await flushPromises()
+    expect(w.find('[data-tools-app]').exists()).toBe(true)
+    expect(w.find('[data-office-app]').exists()).toBe(false)
+    const frameEl = w.find('iframe[data-app-frame]')
+    expect(new URL(frameEl.attributes('src')!).origin).toBe(watchApp.origin)
+    expect(frameEl.attributes('sandbox')).toBe('allow-scripts allow-same-origin allow-downloads allow-popups')
+    const frameWin = frameWindow(w)
+    const send = (data: Record<string, unknown>) =>
+      window.dispatchEvent(new MessageEvent('message', { data: { bridge: 'tools/1', ...data }, origin: watchApp.origin, source: frameWin }))
+    send({ type: 'ready' })
+    await flushPromises()
+    expect(frameWin.postMessage).toHaveBeenCalledWith(
+      {
+        bridge: 'tools/1',
+        type: 'note',
+        note: { path: 'rivista/n1.md', project: 'rivista', title: 'n1', etag: 'E', frontmatter: { type: 'zepp', days: 14 } },
+        theme: 'light',
+        lang: 'en',
+      },
+      watchApp.origin,
+    )
+    send({ type: 'call', id: 1, tool: 'get_training_context', arguments: { days: 14 } })
+    await flushPromises()
+    expect(callPluginTool).toHaveBeenCalledWith('zepp', 'get_training_context', 'rivista', { days: 14 })
+    expect(frameWin.postMessage).toHaveBeenCalledWith(
+      { bridge: 'tools/1', type: 'result', id: 1, ok: true, result: { days: [] } },
+      watchApp.origin,
+    )
+    expect(openLayout).not.toHaveBeenCalled()
+    w.unmount()
   })
 
   // IMP-233: a team of agents in the office's map, which reads it.

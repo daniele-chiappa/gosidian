@@ -96,6 +96,23 @@ func (u *User) RecoveryCodesRemaining() int {
 	return n
 }
 
+// RecoveryCodesOlder reports whether u has unused recovery codes of a set
+// made before v2.178.12, hashed with bcrypt rather than with the HMAC: a
+// wrong code of their shape costs a bcrypt each, so the time of a login
+// tells a right password apart, until the set is renewed. /me, the web UI
+// and `user list` say so (IMP-250).
+func (u *User) RecoveryCodesOlder() bool {
+	if u == nil {
+		return false
+	}
+	for _, rc := range u.RecoveryCodes {
+		if rc.UsedAt == nil && !strings.HasPrefix(rc.Hash, recoveryMACPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // normalizeRecoveryCode uppercases and strips separators so a code typed with
 // or without the dash, or pasted with spaces, still matches its hash.
 func normalizeRecoveryCode(s string) string {
@@ -179,6 +196,8 @@ func (s *Store) EnrollTOTP(userID, secret string) ([]string, error) {
 			s.file.Users[i].TOTPSec = secret
 			s.file.Users[i].RecoveryCodes = stored
 			if err := s.saveLocked(); err != nil {
+				// The memory stays as the file is (IMP-250).
+				s.file.Users[i].TOTPSec, s.file.Users[i].RecoveryCodes = "", nil
 				return nil, err
 			}
 			return plain, nil
@@ -205,8 +224,12 @@ func (s *Store) GenerateRecoveryCodes(userID string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		old := s.file.Users[i].RecoveryCodes
 		s.file.Users[i].RecoveryCodes = stored
 		if err := s.saveLocked(); err != nil {
+			// The old set keeps working: the new one was never shown
+			// (IMP-250).
+			s.file.Users[i].RecoveryCodes = old
 			return nil, err
 		}
 		return plain, nil
@@ -225,9 +248,14 @@ func (s *Store) ResetTOTP(userID string) error {
 	s.reloadLocked()
 	for i := range s.file.Users {
 		if s.file.Users[i].ID == userID {
-			s.file.Users[i].TOTPSec = ""
-			s.file.Users[i].RecoveryCodes = nil
-			return s.saveLocked()
+			u := &s.file.Users[i]
+			sec, codes := u.TOTPSec, u.RecoveryCodes
+			u.TOTPSec, u.RecoveryCodes = "", nil
+			if err := s.saveLocked(); err != nil {
+				u.TOTPSec, u.RecoveryCodes = sec, codes // as the file is (IMP-250)
+				return err
+			}
+			return nil
 		}
 	}
 	return fmt.Errorf("user %q not found", userID)

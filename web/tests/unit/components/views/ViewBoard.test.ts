@@ -384,6 +384,27 @@ describe('ViewBoard of a board block', () => {
     expect(w.find('[data-view-message]').text()).toContain('finish or move one of them first')
   })
 
+  it('keeps the view drawn meanwhile when a move is refused', async () => {
+    const refused = new AxiosError('failed', '422', undefined, undefined, {
+      status: 422,
+      statusText: '',
+      headers: {},
+      config: { headers: new AxiosHeaders() },
+      data: { error: { message: 'refused' } },
+    })
+    let refuse: (e: unknown) => void = () => {}
+    patch.mockReturnValueOnce(new Promise((_, r) => (refuse = r)))
+    const w = mountBoard(cards())
+    await moveWithMenu(w, 'p/tasks/a.md', 'Analisi')
+    // Another note changed: the view comes again, with a card more.
+    const fresh = cards()
+    fresh.rows!.push({ path: 'p/tasks/e.md', title: 'E', modified: '', fields: { column: 'Pronto' }, writable: true })
+    await w.setProps({ view: fresh })
+    refuse(refused)
+    await flushPromises()
+    expect(titles(w, 'Pronto')).toEqual(['A', 'B', 'E'])
+  })
+
   it('makes a new card in a column of backlog or submitted, at its bottom', async () => {
     const w = mountBoard(cards())
     expect(column(w, 'Idee').find('[data-new-row-button]').exists()).toBe(true)

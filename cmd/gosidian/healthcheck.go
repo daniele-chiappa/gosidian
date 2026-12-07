@@ -10,6 +10,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/gosidian/gosidian/internal/config"
 )
 
 // runHealthcheckCmd is the `gosidian healthcheck` subcommand. It performs a
@@ -18,7 +20,7 @@ import (
 // have no shell/curl available.
 func runHealthcheckCmd(args []string) {
 	fs := flag.NewFlagSet("healthcheck", flag.ExitOnError)
-	url := fs.String("url", healthURL(os.Getenv("GOSIDIAN_ADDR")), "healthcheck URL (default: from GOSIDIAN_ADDR)")
+	url := fs.String("url", healthURL(config.Env("GOSIDIAN_ADDR")), "healthcheck URL (default: from GOSIDIAN_ADDR)")
 	timeout := fs.Duration("timeout", 2*time.Second, "request timeout")
 	_ = fs.Parse(args)
 

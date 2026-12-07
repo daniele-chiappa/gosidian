@@ -11,14 +11,14 @@ import { useWindowsStore, type OpenSpec } from 'plancia'
 import { adminCalendarLinks, revokeCalendarLink, type AdminCalendarLink } from '@/api/calendarLinks'
 import { errorText } from '@/api/errors'
 import { confirmAction } from '@/composables/useConfirm'
-import { useCalendarCatalog } from '@/composables/useCalendarCatalog'
+import { useExtraCatalog } from '@/composables/useExtraCatalog'
 import { planciaKey, base } from '@/composables/planciaKey'
 import ScrollRegion from '@/components/primitives/ScrollRegion.vue'
 import DateTime from '@/components/primitives/DateTime.vue'
 import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 
 const { t } = useI18n()
-const { ready } = useCalendarCatalog()
+const { ready } = useExtraCatalog('calendar')
 const store = useWindowsStore()
 const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
 

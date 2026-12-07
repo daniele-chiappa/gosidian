@@ -51,6 +51,8 @@ import PieceEditor from '@/components/domain/PieceEditor.vue'
 import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 import OfficeAppFrame from '@/components/domain/OfficeAppFrame.vue'
 import { OFFICE_BRIDGE } from '@/composables/officeBridge'
+import ToolsAppFrame from '@/components/domain/ToolsAppFrame.vue'
+import { TOOLS_BRIDGE } from '@/composables/toolsBridge'
 import OverflowMenu, { type OverflowItem } from '@/components/primitives/OverflowMenu.vue'
 
 // version is a tag of the note: the design as that version holds it, to read
@@ -65,13 +67,17 @@ const sse = useSSE(['note'])
 /** Every app is framed the same way: a plugin does not choose these. */
 const SANDBOX = 'allow-scripts allow-same-origin allow-downloads allow-popups'
 const ALLOW = 'fullscreen; clipboard-read; clipboard-write'
-/** The contracts this window speaks: layout/2 here, office/1 in its own
- *  frame (IMP-233). */
-const BRIDGES = new Set([LAYOUT_BRIDGE, OFFICE_BRIDGE])
+/** The contracts this window speaks: layout/2 here, office/1 and tools/1
+ *  in frames of their own (IMP-233, IMP-256). */
+const BRIDGES = new Set([LAYOUT_BRIDGE, OFFICE_BRIDGE, TOOLS_BRIDGE])
 
 const app = ref<PluginApp | null>(null)
 /** The app is the office's map: OfficeAppFrame speaks to it, not this. */
 const office = computed(() => app.value?.bridge === OFFICE_BRIDGE)
+/** The app reads its plugin's tools: ToolsAppFrame speaks to it. */
+const tools = computed(() => app.value?.bridge === TOOLS_BRIDGE)
+/** Another frame speaks to the app: this window's layout bridge keeps out. */
+const framedApart = computed(() => office.value || tools.value)
 const problem = ref('')
 const frame = ref<HTMLIFrameElement | null>(null)
 // Bumped to reload: a new frame, a new editor, the note as it is now.
@@ -273,7 +279,7 @@ async function readValid() {
 
 // The text changes while the design is open, here or in the note's window.
 function onNoteEvent(p: { path?: string }) {
-  if (p.path !== props.path || office.value) return
+  if (p.path !== props.path || framedApart.value) return
   void readValid()
   if (state.ready) void bridge.refreshPieces()
 }
@@ -312,7 +318,7 @@ function editLatest() {
 }
 
 function onMessage(e: MessageEvent) {
-  if (office.value) return
+  if (framedApart.value) return
   void bridge.handle({ data: e.data, origin: e.origin, source: e.source })
 }
 
@@ -420,6 +426,11 @@ onBeforeUnmount(() => {
     :app="app"
     :path="path"
     @dirty="(d: boolean) => emit('dirty', d)"
+  />
+  <ToolsAppFrame
+    v-else-if="app && tools"
+    :app="app"
+    :path="path"
   />
   <div
     v-else

@@ -46,6 +46,19 @@ describe('resetSessionState (BUG-116)', () => {
     expect(localStorage.getItem('gosidian.editorMode')).toBe('split')
   })
 
+  // The folders open in the tree and the databases folded name what the
+  // account could read.
+  it('drops the folders open in the tree and the row views folded', () => {
+    localStorage.setItem('gosidian.tree.open:secret/clients', '1')
+    localStorage.setItem('gosidian.tree.open:secret', '1')
+    localStorage.setItem('gosidian.rowViews.folded', '["secret/clients.md"]')
+
+    resetSessionState()
+
+    expect(keys().filter((k) => k.startsWith('gosidian.tree.open:'))).toEqual([])
+    expect(localStorage.getItem('gosidian.rowViews.folded')).toBeNull()
+  })
+
   it('does not throw when the storage refuses', () => {
     // The page's storage itself refuses, as with site data blocked: a spy on
     // Storage.prototype could miss the object happy-dom hands out, and pass

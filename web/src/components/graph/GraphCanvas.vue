@@ -9,7 +9,8 @@
  *
  * The component is presentational: it receives `nodes` + `edges` and
  * emits `select(path)` when the user clicks a node. Filter state
- * lives in the parent (GraphView) so the URL stays sharable.
+ * lives in the parent (GraphView, whose URL stays sharable, or a note's
+ * GraphBlock).
  *
  * Layout stability: on every data change the current node positions
  * are fed back as seeds (see adapter.toForceGraph), so tweaking a

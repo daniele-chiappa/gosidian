@@ -106,11 +106,65 @@ describe('INWindow (IMP-172)', () => {
     expect(w.findAll('[data-in-crumb]').map((c) => c.text())).toEqual(['IN', 'fatture'])
   })
 
-  it('searches under the folder', async () => {
+  it("leaves the next page of a folder out of the folder opened meanwhile", async () => {
+    vi.mocked(listIN).mockReset().mockResolvedValueOnce(listing({ next: 'cursor2' }))
     const w = await mountWindow()
-    await w.find('[data-in-search]').setValue('fatt')
+    let releasePage: (l: INListing) => void = () => {}
+    vi.mocked(listIN)
+      .mockReturnValueOnce(new Promise((r) => (releasePage = r)))
+      .mockResolvedValue(listing({ dir: 'fatture', folders: [], files: [file('p/IN/fatture/c.pdf', { dir: 'fatture' })] }))
+    await w.find('[data-in-more]').trigger('click')
+    await w.find('[data-in-folder="fatture"] [data-in-open]').trigger('click')
     await flushPromises()
-    expect(vi.mocked(listIN).mock.calls.at(-1)).toEqual(['p', expect.objectContaining({ recursive: true, match: '*fatt*' })])
+    releasePage(listing({ files: [file('p/IN/z.pdf')] }))
+    await flushPromises()
+    expect(w.findAll('[data-in-file]').map((r) => r.attributes('data-in-file'))).toEqual(['p/IN/fatture/c.pdf'])
+  })
+
+  it('asks the new search, not the next page of the old list, when More comes during the typing', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(listIN).mockReset().mockResolvedValue(listing({ next: 'cursor2' }))
+      const w = await mountWindow()
+      await w.find('[data-in-search]').setValue('fat')
+      await w.find('[data-in-more]').trigger('click')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(vi.mocked(listIN).mock.calls.at(-1)).toEqual(['p', expect.objectContaining({ match: '*fat*', cursor: '' })])
+      await vi.advanceTimersByTimeAsync(300)
+      expect(vi.mocked(listIN).mock.calls.filter((c) => c[1]?.cursor === 'cursor2')).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('searches under the folder, after a pause in the typing', async () => {
+    vi.useFakeTimers()
+    try {
+      const w = await mountWindow()
+      const calls = vi.mocked(listIN).mock.calls.length
+      for (const q of ['f', 'fa', 'fat', 'fatt']) await w.find('[data-in-search]').setValue(q)
+      await vi.advanceTimersByTimeAsync(300)
+      expect(vi.mocked(listIN).mock.calls.length).toBe(calls + 1)
+      expect(vi.mocked(listIN).mock.calls.at(-1)).toEqual(['p', expect.objectContaining({ recursive: true, match: '*fatt*' })])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('asks a folder gone back to with a status filter on once', async () => {
+    vi.useFakeTimers()
+    try {
+      const w = await mountWindow()
+      await w.find('[data-in-status-filter]').setValue('new')
+      await vi.advanceTimersByTimeAsync(300)
+      const calls = vi.mocked(listIN).mock.calls.length
+      // Back to IN from its crumb: the filter is emptied with it.
+      await w.find('[data-in-crumb] button, button[data-in-crumb]').trigger('click')
+      await vi.advanceTimersByTimeAsync(300)
+      expect(vi.mocked(listIN).mock.calls.length).toBe(calls + 1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('moves, sets aside, deletes and starts a pipeline on the files chosen', async () => {

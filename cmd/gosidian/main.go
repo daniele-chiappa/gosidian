@@ -59,7 +59,7 @@ import (
 //	GOSIDIAN_LOG_LEVEL   debug | info (default) | warn | error
 func initLogger() {
 	level := slog.LevelInfo
-	switch strings.ToLower(os.Getenv("GOSIDIAN_LOG_LEVEL")) {
+	switch strings.ToLower(config.Env("GOSIDIAN_LOG_LEVEL")) {
 	case "debug":
 		level = slog.LevelDebug
 	case "warn", "warning":
@@ -70,7 +70,7 @@ func initLogger() {
 	opts := &slog.HandlerOptions{Level: level}
 
 	var h slog.Handler
-	if strings.EqualFold(os.Getenv("GOSIDIAN_LOG_FORMAT"), "json") {
+	if strings.EqualFold(config.Env("GOSIDIAN_LOG_FORMAT"), "json") {
 		h = slog.NewJSONHandler(os.Stderr, opts)
 	} else {
 		h = slog.NewTextHandler(os.Stderr, opts)
@@ -536,8 +536,9 @@ func main() {
 		log.Printf("gitsync: DEGRADED at startup: %v", err)
 	}
 	// fsnotify-driven onChange fans out to two consumers:
-	//   - gitsync.TriggerCommit when git sync is enabled (debounced
-	//     auto-commit of vault changes).
+	//   - gitsync.TriggerCommitFor when git sync is enabled (debounced
+	//     auto-commit of vault changes; the echo of a write gosidian
+	//     recorded does not push it back, IMP-253).
 	//   - eventsHub publish on the `tree` topic so SSE subscribers
 	//     invalidate their sidebar cache. It carries the path that
 	//     changed, so the stream delivers it to whoever may see it: it
@@ -545,7 +546,7 @@ func main() {
 	//     note events come from the MCP/api write hooks.
 	onChange := func(rel string) {
 		if cfg.Git.Enabled {
-			syncer.TriggerCommit()
+			syncer.TriggerCommitFor(rel)
 		}
 		if eventsHub != nil {
 			eventsHub.Publish(events.TopicTree, map[string]any{
@@ -845,7 +846,8 @@ func main() {
 		Web: apiv1.WebLimits{GraphDefaultNodes: cfg.Web.GraphDefaultNodes, GraphMaxNodes: cfg.Web.GraphMaxNodes,
 			GraphMaxEdges: cfg.Web.GraphMaxEdges, CutMaxChunks: cfg.Web.CutMaxChunks, PluginTimeout: cfg.Web.PluginTimeout,
 			LayoutMaxBytes: int64(cfg.Web.LayoutMaxBytes), LayoutMaxDocumentBytes: int64(cfg.Web.LayoutMaxDocumentBytes),
-			LayoutMaxEntries: cfg.Web.LayoutMaxEntries, LayoutMaxFontBytes: cfg.Web.LayoutMaxFontBytes},
+			LayoutMaxEntries: cfg.Web.LayoutMaxEntries, LayoutMaxFontBytes: cfg.Web.LayoutMaxFontBytes,
+			PluginMaxResult: int(cfg.MCP.MaxPluginResult)},
 		Auth: &apiv1.AuthDeps{
 			WebAuth:   webauthStore,
 			SpaAuth:   spaTokenStore,

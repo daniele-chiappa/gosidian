@@ -115,8 +115,11 @@ const schemaVersion = 7
 // covered: the boot scan runs ResolveAll every time. 11: a note with a valid
 // version is searched by that version's text (SetSearchText), the golden
 // corpus's rows the same. 12: the notes of a calendar's events are links
-// of the note (IMP-240).
-const ContentVersion = 12
+// of the note (IMP-240). 13: a backtick run with a backtick in its info
+// string (```js```) opens no code block, and a frontmatter whose closing
+// --- ends the note is read. 14: a note's frontmatter after a UTF-8 byte
+// order mark is read (IMP-258).
+const ContentVersion = 14
 
 // migrate brings an index file to schemaVersion and reports whether it had
 // to. The index is a cache of the vault — the boot scan re-upserts every
@@ -323,23 +326,25 @@ func stripNoteExt(p string) string {
 	return p
 }
 
-// extractForPath dispatches link/tag/title/fts-body extraction by note kind.
-// HTML notes use parser.ExtractHTML and index its plain-text projection (not the
-// raw markup) for FTS; markdown notes index the body after the frontmatter,
-// which goes to its own FTS column (see Extract).
-func extractForPath(path, body string) (links []parser.WikiLinkRef, tags []string, title, ftsBody string) {
+// extractForPath dispatches link/tag/title/fts-body extraction by note kind,
+// and gives the frontmatter it read. HTML notes use parser.ExtractHTMLNote and
+// index its plain-text projection (not the raw markup) for FTS; markdown
+// notes index the body after the frontmatter, which goes to its own FTS
+// column (see Extract).
+func extractForPath(path, body string) (links []parser.WikiLinkRef, tags []string, title, ftsBody string, fm parser.Frontmatter) {
 	if strings.HasSuffix(strings.ToLower(path), ".html") {
-		links, tags, title, ftsBody = parser.ExtractHTML([]byte(body))
-		return links, tags, title, parser.SearchText(ftsBody)
+		x := parser.ExtractHTMLNote([]byte(body))
+		return x.Links, x.Tags, x.Title, parser.SearchText(x.Body), x.Frontmatter
 	}
-	links, tags, title = parser.Extract([]byte(body))
+	x := parser.ExtractNote([]byte(body))
+	links = x.Links
 	// The [[links]] of a diagram's nodes are links of the note (ADR-036),
-	// which the code fences hide from Extract.
+	// which the code fences hide from parser.ExtractNote.
 	links = append(links, diagram.LinksIn([]byte(body))...)
 	// And so are the notes of a calendar's events (IMP-240).
 	links = append(links, calendar.LinksIn([]byte(body))...)
 	// The FTS reads a link as its words, not its path (IMP-120).
-	return links, tags, title, parser.SearchText(parser.BodyAfterFrontmatter([]byte(body)))
+	return links, x.Tags, x.Title, parser.SearchText(x.Body), x.Frontmatter
 }
 
 // Upsert stores the note, extracts links/tags from the body, and refreshes
@@ -376,7 +381,7 @@ func (i *Index) Extract(n NoteDoc) Extracted {
 	e := Extract(n)
 	if i.searchText != nil {
 		if text := i.searchText(n.Path, n.Body); text != "" {
-			_, _, _, e.ftsBody = extractForPath(n.Path, text)
+			_, _, _, e.ftsBody, _ = extractForPath(n.Path, text)
 		}
 	}
 	return e
@@ -667,19 +672,19 @@ type Extracted struct {
 func Extract(n NoteDoc) Extracted {
 	e := Extracted{NoteDoc: n, title: n.Title, hash: ContentHash(n)}
 	var frontTitle string
-	e.links, e.tags, frontTitle, e.ftsBody = extractForPath(n.Path, n.Body)
+	var fm parser.Frontmatter
+	e.links, e.tags, frontTitle, e.ftsBody, fm = extractForPath(n.Path, n.Body)
 	if frontTitle != "" {
 		e.title = frontTitle
 	}
-	meta := parser.FrontmatterRawForPath(n.Path, []byte(n.Body))
 	// The links of the frontmatter's values count as links too, each with
 	// its field (IMP-127 iteration 2): backlinks, graph and views see them.
-	e.links = append(e.links, parser.FrontmatterLinks(meta)...)
-	e.fields = extractFields(meta, e.tags)
-	e.importance = parser.Importance(meta)
-	// meta's links as their words too (IMP-120); the fields and the
-	// frontmatter links above read the text as written.
-	e.ftsMeta = parser.SearchText(meta)
+	e.links = append(e.links, fm.Links()...)
+	e.fields = extractFields(fm, e.tags)
+	e.importance = fm.Importance()
+	// The frontmatter's links as their words too (IMP-120); the fields and
+	// the frontmatter links above read the text as written.
+	e.ftsMeta = parser.SearchText(fm.Raw())
 	return e
 }
 

@@ -22,7 +22,8 @@ const unquote = (s: string) =>
 export function tagProblems(content: string): TagProblems {
   const out: TagProblems = { empty: 0, spaced: [] }
   const lines = content.split(/\r?\n/)
-  if (lines[0] !== '---') return out
+  // After a byte order mark, as the server reads it (IMP-258).
+  if (lines[0]?.replace(/^\uFEFF/, '') !== '---') return out
   const end = lines.findIndex((l, i) => i > 0 && (l === '---' || l === '...'))
   const fm = lines.slice(1, end < 0 ? lines.length : end)
   const at = fm.findIndex((l) => /^tags:/.test(l))

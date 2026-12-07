@@ -264,7 +264,10 @@ func TestSources_INFolder(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		page, err = svc.Store().List("p", infolder.Query{Folder: "nc"})
-		if err == nil && len(page.Files) == 2 {
+		// The first listing writes the files before the source's row, and
+		// a read finds the folder a source's by that row: wait for both.
+		states, serr := svc.SourceStates("p")
+		if err == nil && len(page.Files) == 2 && serr == nil && len(states) == 1 && states[0].Status == "ok" {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)

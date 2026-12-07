@@ -260,6 +260,8 @@ describe('PipelineWindow (IMP-169, F4)', () => {
     )
     const { w } = await mountWindow()
     expect(listRuns).toHaveBeenCalledWith({ pipeline: PATH, limit: 10 })
+    // The run shown, read once.
+    expect(getRun).toHaveBeenCalledTimes(1)
     expect(shown(w).run).toMatchObject({ id: 'r1', status: 'done', steps: { a: { status: 'done', attempt: 1 } } })
 
     await w.find('[data-run-start]').trigger('click')
@@ -275,6 +277,7 @@ describe('PipelineWindow (IMP-169, F4)', () => {
     await w.find('[data-run-go]').trigger('click')
     await settle()
     expect(startRun).toHaveBeenCalledWith(PATH, { name: 'x' })
+    expect(vi.mocked(getRun).mock.calls.filter((c) => c[0] === 'r2')).toHaveLength(1)
     expect(w.find('[data-run-form]').exists()).toBe(false)
     expect(shown(w).run).toMatchObject({ id: 'r2', status: 'running' })
     expect(w.find('[data-run-cancel]').exists()).toBe(true)

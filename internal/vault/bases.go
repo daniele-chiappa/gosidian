@@ -30,13 +30,6 @@ func (v *Vault) LoadBase(rel string) (*Note, error) {
 	return v.loadReadOnly(rel, IsBaseFile, MaxBaseBytes, ErrNotBase)
 }
 
-// ListBases returns the paths of the .base files of the vault, or of the
-// project when one is given, sorted, with the filters of List: hidden
-// folders and files are skipped. A project that does not exist has none.
-func (v *Vault) ListBases(project string) ([]string, error) {
-	return v.listFiles(project, IsBaseFile)
-}
-
 // loadReadOnly reads a file of the vault that gosidian shows without
 // writing it (a base, a canvas): is tells its kind by name, max caps its
 // size, and notKind is the error for a path of another kind. A symbolic
@@ -67,7 +60,7 @@ func (v *Vault) loadReadOnly(rel string, is func(string) bool, max int64, notKin
 	}
 	return &Note{
 		Path:    r,
-		Title:   strings.TrimSuffix(filepath.Base(r), filepath.Ext(r)),
+		Title:   titleFromPath(r),
 		Content: data,
 		ModTime: st.ModTime(),
 		Size:    st.Size(),
@@ -94,7 +87,7 @@ func (v *Vault) resolvesInside(full string) bool {
 }
 
 // listFiles returns the paths of the files of the vault, or of the project
-// when one is given, that is accepts, sorted, with the filters of List.
+// when one is given, that is accepts, in List's order and with its filters.
 func (v *Vault) listFiles(project string, is func(string) bool) ([]string, error) {
 	root := v.Root
 	if project != "" {
@@ -108,24 +101,9 @@ func (v *Vault) listFiles(project string, is func(string) bool) ([]string, error
 		}
 	}
 	var out []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return skipVanished(root, path, err)
-		}
-		if d.IsDir() {
-			if v.skipDir(root, path) {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if isHidden(d.Name()) || !is(d.Name()) || !d.Type().IsRegular() {
-			return nil
-		}
-		rel, err := filepath.Rel(v.Root, path)
-		if err != nil {
-			return err
-		}
-		out = append(out, filepath.ToSlash(rel))
+	keep := func(d fs.DirEntry) bool { return is(d.Name()) && d.Type().IsRegular() }
+	err := v.walkFiles(root, keep, func(rel string, _ fs.DirEntry) error {
+		out = append(out, rel)
 		return nil
 	})
 	if err != nil {

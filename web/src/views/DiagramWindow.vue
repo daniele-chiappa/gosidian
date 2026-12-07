@@ -36,6 +36,7 @@ import { search } from '@/api/search'
 import { isConcurrencyConflict } from '@/api/client'
 import { errorText } from '@/api/errors'
 import { useAccessStore } from '@/stores/access'
+import { noteChanges } from '@/composables/noteChanges'
 import { useSSE } from '@/composables/useSSE'
 import { planciaKey, base } from '@/composables/planciaKey'
 import { useDiagramLabels } from '@/components/domain/diagramLabels'
@@ -162,6 +163,7 @@ async function save() {
     else error.value = errorText(e, t, t('diagram.save_failed'))
   } finally {
     saving.value = false
+    changes.release()
   }
 }
 
@@ -177,6 +179,7 @@ async function overwrite() {
     else error.value = errorText(e, t, t('diagram.save_failed'))
   } finally {
     saving.value = false
+    changes.release()
   }
 }
 
@@ -204,13 +207,18 @@ function openNote() {
   })
 }
 
-const bareEtag = (e?: string) => (e ?? '').replace(/"/g, '')
 const sse = useSSE(['note'])
+const changes = noteChanges({
+  path: () => props.path,
+  etag: () => note.value?.etag,
+  saving: () => saving.value,
+  changed: () => {
+    if (dirty.value) remoteChanged.value = true
+    else void load()
+  },
+})
 function onNoteEvent(p: { path?: string; etag?: string; action?: string }) {
-  if (!note.value || (p.path !== props.path && p.action !== 'resync')) return
-  if (p.etag && bareEtag(p.etag) === bareEtag(note.value.etag)) return // our own save
-  if (dirty.value) remoteChanged.value = true
-  else void load()
+  changes.onEvent(p)
 }
 
 function onKey(e: KeyboardEvent) {

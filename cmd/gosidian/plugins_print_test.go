@@ -31,3 +31,28 @@ func TestPrintManifest_Apps(t *testing.T) {
 		}
 	}
 }
+
+// plugin show names a manifest's settings (IMP-257): the fields the owner
+// edits in the Settings, the secrets among them, and the tools behind.
+func TestPrintManifest_Settings(t *testing.T) {
+	m, err := plugins.ParseManifest([]byte(`{"name":"zepp","version":"0.4.0","gosidian":1,
+		"tools":[{"name":"settings_get","access":"read","internal":true},{"name":"settings_set","access":"write","internal":true}],
+		"settings":{"get":"settings_get","set":"settings_set","schema":{"type":"object","properties":{
+			"app_token":{"type":"string","writeOnly":true,"title":"App Token"},"user_id":{"type":"string"}}}},
+		"permissions":{"files":false,"network":[]}}`), "zepp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, w, _ := os.Pipe()
+	stdout := os.Stdout
+	os.Stdout = w
+	printManifest(m)
+	os.Stdout = stdout
+	w.Close()
+	out, _ := io.ReadAll(r)
+	for _, want := range []string{"Settings (the owner edits them in the Settings, tab zepp", "app_token (secret: the plugin keeps it, gosidian never shows it)", "user_id", "read with settings_get, saved with settings_set"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("plugin show lacks %q:\n%s", want, out)
+		}
+	}
+}

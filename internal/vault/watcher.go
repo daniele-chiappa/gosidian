@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -57,11 +58,15 @@ func (v *Vault) Watch(ctx context.Context, idx *index.Index, onChange func(rel s
 			// tree's list.
 			if _, err := os.Lstat(abs); errors.Is(err, fs.ErrNotExist) {
 				changed := v.files.forgetUnder(relSlash)
-				if gone, err := idx.NotesByPrefix(relSlash); err == nil && len(gone) > 0 {
+				if gone, err := idx.NotesByPrefix(relSlash); err == nil {
+					// The index's LIKE ignores case: p/Docs is not under
+					// p/docs, a folder renamed in its case alone.
 					for _, n := range gone {
-						_ = idx.Delete(n.Path)
+						if strings.HasPrefix(n.Path, relSlash+"/") {
+							_ = idx.Delete(n.Path)
+							changed = true
+						}
 					}
-					changed = true
 				}
 				if changed && onChange != nil {
 					onChange(relSlash)
@@ -186,28 +191,26 @@ func (v *Vault) Watch(ctx context.Context, idx *index.Index, onChange func(rel s
 				continue
 			}
 			if ev.Op&fsnotify.Create != 0 {
-				if st, err := statDir(ev.Name); err == nil && st {
-					// Add the new dir to the watcher, then walk it once and
-					// schedule re-index for any .md files that already
-					// landed inside before the watch was active, and the
-					// bases and canvases for the tree's list. fsnotify
-					// otherwise loses those CREATE events on a subdir +
-					// file race.
-					_ = v.addRecursive(w, ev.Name)
-					_ = filepath.Walk(ev.Name, func(p string, info os.FileInfo, err error) error {
+				if st, err := os.Stat(ev.Name); err == nil && st.IsDir() {
+					// Watch the new dir and the dirs below it, each before
+					// its entries are read, and schedule a re-index of the
+					// notes, bases and canvases that landed inside before
+					// the watch was active: fsnotify otherwise loses those
+					// CREATE events on a subdir + file race.
+					_ = filepath.WalkDir(ev.Name, func(p string, d fs.DirEntry, err error) error {
 						if err != nil {
 							return nil
 						}
-						if info.IsDir() {
+						if d.IsDir() {
 							if v.skipDir(v.Root, p) {
-								return filepath.SkipDir
+								return fs.SkipDir
 							}
+							_ = w.Add(p)
 							return nil
 						}
-						if !v.IsNoteFile(info.Name()) && !isBaseOrCanvas(info.Name()) {
-							return nil
+						if v.IsNoteFile(d.Name()) || isBaseOrCanvas(d.Name()) {
+							schedule(p, 50*time.Millisecond)
 						}
-						schedule(p, 50*time.Millisecond)
 						return nil
 					})
 				}
@@ -222,27 +225,20 @@ func (v *Vault) Watch(ctx context.Context, idx *index.Index, onChange func(rel s
 
 // addRecursive watches root and the folders below it, leaving out those
 // the vault skips: hidden ones, node_modules and the state dir, whose index
-// writes would otherwise wake the watcher at every change. root is the
-// vault or a folder created in it.
+// writes would otherwise wake the watcher at every change. It reads no
+// file's metadata: a vault of thousands of notes was lstat'ed note by note
+// at every start, to find its folders.
 func (v *Vault) addRecursive(w *fsnotify.Watcher, root string) error {
-	return filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() {
+		if !d.IsDir() {
 			return nil
 		}
 		if v.skipDir(v.Root, path) {
-			return filepath.SkipDir
+			return fs.SkipDir
 		}
 		return w.Add(path)
 	})
-}
-
-func statDir(path string) (bool, error) {
-	st, err := os.Stat(path)
-	if err != nil {
-		return false, err
-	}
-	return st.IsDir(), nil
 }

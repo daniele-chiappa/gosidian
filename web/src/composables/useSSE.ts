@@ -1,9 +1,7 @@
 /**
- * useSSE — singleton EventSource bound to /api/v1/events. Phase 2bis
- * scaffolding: the connection lifecycle (open on auth, close on
- * logout, reconnect on token refresh) is in place; the real
- * subscribers (tree store invalidation, editor "modified externally"
- * badge) wire up in Phase 3 alongside the components themselves.
+ * useSSE — singleton EventSource bound to /api/v1/events: opened with a
+ * session, closed at its end or for a new one, reopened after the browser
+ * gives up, with a `resync` to every topic after a gap (see onopen).
  *
  * Usage from a Vue component:
  *
@@ -114,6 +112,11 @@ function connect(token: string, topics: SSETopic[]) {
     // still the current connection.
     if (es.readyState !== EventSource.CLOSED || sharedSource !== es) return
     sharedSource = null
+    // A session revoked or ended is refused the same way, and the stream
+    // asked again every 30 s for good, the tab still showing the account's
+    // notes: an ordinary request lets the client's 401 end the session,
+    // and the stream with it (watchToken).
+    void checkSession()
     retryDelay = Math.min(retryDelay ? retryDelay * 2 : RETRY_MIN_MS, RETRY_MAX_MS)
     const tok = token
     retryTimer = setTimeout(() => {
@@ -128,6 +131,17 @@ function connect(token: string, topics: SSETopic[]) {
       const data = (e as MessageEvent).data ?? ''
       dispatch(topic, String(data))
     })
+  }
+}
+
+/** Asks the server whether the session is still there: the client's 401
+ *  handling does the rest. Imported here, at its use: the client loads
+ *  the stores this module is loaded with. */
+async function checkSession() {
+  try {
+    await (await import('@/api/client')).default.get('/me')
+  } catch {
+    /* a 401 ended the session; anything else, the retry tells */
   }
 }
 

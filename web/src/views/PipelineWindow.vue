@@ -41,6 +41,7 @@ import { isConcurrencyConflict } from '@/api/client'
 import { errorText } from '@/api/errors'
 import { formatDateTime } from '@/api/format'
 import { useAccessStore } from '@/stores/access'
+import { noteChanges } from '@/composables/noteChanges'
 import { useSSE, type SSEPayload } from '@/composables/useSSE'
 import { planciaKey, base } from '@/composables/planciaKey'
 import { usePipelineCatalog } from '@/composables/pipelineCatalog'
@@ -144,6 +145,7 @@ async function save() {
     else error.value = errorText(e, t, t('pipeline_editor.save_failed'))
   } finally {
     saving.value = false
+    changes.release()
   }
 }
 
@@ -158,6 +160,7 @@ async function overwrite() {
     else error.value = errorText(e, t, t('pipeline_editor.save_failed'))
   } finally {
     saving.value = false
+    changes.release()
   }
 }
 
@@ -193,26 +196,35 @@ const form = ref<'' | 'start' | 'resume'>('')
 const formText = ref('')
 const selected = computed(() => runs.value.find((r) => r.id === runId.value) ?? null)
 
-async function loadRuns() {
+/** The last runs, and the one shown: `want` (a run just started) when the
+ *  list has it, else the one shown when it is still there, else the last.
+ *  A run that changes is read by the watcher of runId; the same one, here.
+ *  Both read it at the mount and after a start: twice the same request. */
+async function loadRuns(want?: string) {
   if (!enabled.value) return
   try {
     runs.value = await listRuns({ pipeline: props.path, limit: 10 })
-    if (!runs.value.some((r) => r.id === runId.value)) runId.value = runs.value[0]?.id ?? ''
-    await loadRun()
+    const has = (id?: string) => !!id && runs.value.some((r) => r.id === id)
+    const id = has(want) ? want! : has(runId.value) ? runId.value : (runs.value[0]?.id ?? '')
+    if (id !== runId.value) runId.value = id
+    else await loadRun()
   } catch (e) {
     runError.value = errorText(e, t, t('pipeline_editor.runs'))
   }
 }
 
 async function loadRun() {
-  if (!runId.value) {
+  const id = runId.value
+  if (!id) {
     run.value = null
     return
   }
   try {
-    run.value = runStateOf(await getRun(runId.value))
+    const r = runStateOf(await getRun(id))
+    // Another run chosen meanwhile: its own answer draws it.
+    if (runId.value === id) run.value = r
   } catch {
-    run.value = null
+    if (runId.value === id) run.value = null
   }
 }
 watch(runId, () => void loadRun())
@@ -235,8 +247,7 @@ async function start() {
     const r = await startRun(props.path, v.value as Record<string, unknown> | undefined)
     form.value = ''
     formText.value = ''
-    runId.value = r.id
-    await loadRuns()
+    await loadRuns(r.id)
   } catch (e) {
     runError.value = errorText(e, t, t('pipeline_editor.start'))
   }
@@ -279,13 +290,18 @@ function openNote() {
 
 // --- live: the note's changes and the runs' ---
 
-const bareEtag = (e?: string) => (e ?? '').replace(/"/g, '')
 const sse = useSSE(['note', 'job'])
+const changes = noteChanges({
+  path: () => props.path,
+  etag: () => note.value?.etag,
+  saving: () => saving.value,
+  changed: () => {
+    if (dirty.value) remoteChanged.value = true
+    else void load()
+  },
+})
 function onNoteEvent(p: { path?: string; etag?: string; action?: string }) {
-  if (!note.value || (p.path !== props.path && p.action !== 'resync')) return
-  if (p.etag && bareEtag(p.etag) === bareEtag(note.value.etag)) return // our own save
-  if (dirty.value) remoteChanged.value = true
-  else void load()
+  changes.onEvent(p)
 }
 let jobTimer: ReturnType<typeof setTimeout> | null = null
 function onJobEvent(p: SSEPayload) {

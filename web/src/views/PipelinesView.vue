@@ -80,7 +80,36 @@ const shownPipelines = computed(() =>
   project.value ? pipelines.value.filter((p) => p.project === project.value) : pipelines.value,
 )
 
+// Only the last answer is shown: an older one, for the filter of before or
+// the run opened before, landed after and replaced it.
+let loadGen = 0
+let stepsGen = 0
+let runsGen = 0
+
+/** The runs, the queue and the run open: what a job changes. The
+ *  pipelines and the plugins it does not; they come with load(). */
+async function loadRuns() {
+  const mine = ++runsGen
+  try {
+    const [rs, q] = await Promise.all([
+      listRuns({ project: project.value, status: status.value, limit: 100 }),
+      getQueue(project.value).catch(() => null),
+    ])
+    if (mine !== runsGen) return
+    runs.value = rs
+    queue.value = q
+    error.value = null
+    if (openRun.value) await loadSteps(openRun.value)
+  } catch (e) {
+    if (mine === runsGen) error.value = errorText(e, t, t('runs.load_failed'))
+  }
+}
+
 async function load() {
+  const mine = ++loadGen
+  // The runs it reads drop those a job event asked before: with another
+  // filter, they landed after and listed the runs of the filter of before.
+  runsGen++
   loading.value = true
   error.value = null
   try {
@@ -92,6 +121,7 @@ async function load() {
       listPlugins().catch(() => [] as PluginInfo[]),
       getQueue(project.value).catch(() => null),
     ])
+    if (mine !== loadGen) return
     pipelines.value = ps
     runs.value = rs
     plugins.value = pl
@@ -99,20 +129,22 @@ async function load() {
     loaded.value = true
     if (openRun.value) await loadSteps(openRun.value)
   } catch (e) {
-    error.value = errorText(e, t, t('runs.load_failed'))
+    if (mine === loadGen) error.value = errorText(e, t, t('runs.load_failed'))
   } finally {
-    loading.value = false
+    if (mine === loadGen) loading.value = false
   }
 }
 
 async function loadSteps(id: string) {
+  const mine = ++stepsGen
   try {
     const d = await getRun(id)
+    if (mine !== stepsGen || openRun.value !== id) return
     detail.value = d
     steps.value = d.steps ?? []
     void loadRunSource(d.run.pipeline)
   } catch (e) {
-    error.value = errorText(e, t, t('runs.load_failed'))
+    if (mine === stepsGen) error.value = errorText(e, t, t('runs.load_failed'))
   }
 }
 
@@ -290,13 +322,15 @@ function outputText(s: StepView): string {
   return typeof s.output === 'string' ? s.output : JSON.stringify(s.output, null, 2)
 }
 
-// Live: a run that changes reloads the list, once per burst of events.
+// Live: a run that changes reloads the runs, once per burst of events.
+// The pipelines and the plugins came again with every event too: four
+// requests where two, three with a run open, tell what changed.
 let timer: ReturnType<typeof setTimeout> | null = null
 sse.on('job', () => {
   if (timer) return
   timer = setTimeout(() => {
     timer = null
-    void load()
+    void loadRuns()
   }, 400)
 })
 onBeforeUnmount(() => {

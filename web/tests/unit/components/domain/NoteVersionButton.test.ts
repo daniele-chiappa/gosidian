@@ -279,3 +279,21 @@ describe('NoteVersionButton (IMP-228)', () => {
     w.unmount()
   })
 })
+
+describe('NoteVersionButton, the state of now', () => {
+  beforeEach(() => {
+    vi.mocked(getVersions).mockReset().mockResolvedValue(list({ valid: pinned('V1') }))
+    vi.mocked(getHistory).mockReset().mockResolvedValue([])
+  })
+
+  it('warns of a version gone though the panel was opened before', async () => {
+    const w = await mountButton({ valid: pinned('V1') })
+    await w.find('[data-version-button]').trigger('click')
+    await flushPromises()
+    await w.find('[data-version-button]').trigger('click')
+    // The version's tag was deleted elsewhere: the note says so.
+    await w.setProps({ valid: pinned('V1', { missing: true }) })
+    expect(w.find('[data-version-button]').classes()).toContain('text-warning')
+    w.unmount()
+  })
+})

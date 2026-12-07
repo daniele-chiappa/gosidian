@@ -101,3 +101,21 @@ describe('useSidebarResize from the keyboard (IMP-219, F-17)', () => {
     w.unmount()
   })
 })
+
+describe('useSidebarResize, the width kept', () => {
+  it('keeps the width of the last move, though its frame had not come', () => {
+    vi.stubGlobal('requestAnimationFrame', () => 1)
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    const { w } = harness()
+    const el = w.find('.handle').element as HTMLElement
+    el.setPointerCapture = vi.fn()
+    pointerDown(el)
+    const move = new Event('pointermove') as PointerEvent
+    Object.defineProperty(move, 'clientX', { value: 333 })
+    document.dispatchEvent(move)
+    document.dispatchEvent(new Event('pointerup'))
+    expect(localStorage.getItem('gosidian.sidebar-width')).toBe('333')
+    vi.unstubAllGlobals()
+    w.unmount()
+  })
+})

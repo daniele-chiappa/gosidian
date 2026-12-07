@@ -83,18 +83,24 @@ const canRestore = computed(
   () => !!version.value && version.value.content !== undefined && !version.value.same && access.canWrite(path.value),
 )
 
+// Only the last history asked is shown: an older one landing after it
+// showed the commits of before.
+let loadGen = 0
 async function load() {
   if (!path.value) return
+  const mine = ++loadGen
   // Read again after a restore, the list stays until the new one comes.
   loading.value = !entries.value.length
   error.value = null
   try {
-    ;[entries.value] = await Promise.all([getHistory(path.value, 100), loadVersions()])
+    const [list] = await Promise.all([getHistory(path.value, 100), loadVersions()])
+    if (mine === loadGen) entries.value = list
   } catch (e) {
+    if (mine !== loadGen) return
     error.value = errorText(e, t, t('history.load_failed'))
     entries.value = []
   } finally {
-    loading.value = false
+    if (mine === loadGen) loading.value = false
   }
 }
 

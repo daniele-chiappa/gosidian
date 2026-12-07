@@ -597,6 +597,8 @@
     "export_mermaid": "Mermaid (.mmd)",
     "export_canvas": "Obsidian-Canvas (.canvas)",
     "export_svg_file": "SVG-Bild",
+    "export_failed": "Das Diagramm konnte nicht exportiert werden: sein Code ist nicht lesbar.",
+    "export_no_drawing": "Das Diagramm konnte nicht exportiert werden: es gibt noch keine Zeichnung.",
     "twin": "Mermaid-Zwilling für Obsidian",
     "twin_hint": "Unter dem Diagramm ein Mermaid-Block, den Obsidian zeichnet. Er wird bei jedem Speichern neu geschrieben; gosidian zeigt ihn nicht an.",
     "convert_mermaid": "In ein Diagramm umwandeln",
@@ -959,7 +961,7 @@
   },
   "settings_view": {
     "title": "Einstellungen",
-    "read_only": "Die Servereinstellungen sind für deine Rolle schreibgeschützt; dein Passwort, die Zwei-Faktor-Authentifizierung und deine MCP-Tokens unten kannst du selbst ändern.",
+    "read_only": "Die Servereinstellungen sind für deine Rolle schreibgeschützt; dein Passwort, die Zwei-Faktor-Authentifizierung und deine MCP-Tokens findest du unter Konto.",
     "totp": "Zwei-Faktor (TOTP)",
     "totp_policy": "Regel für alle",
     "totp_off": "Aus – keine Zwei-Faktor-Authentifizierung",
@@ -969,6 +971,7 @@
     "totp_on": "Die Zwei-Faktor-Authentifizierung ist für dein Konto aktiv.",
     "recovery_left": "Verbleibende Wiederherstellungscodes:",
     "recovery_low": "werden knapp, erzeuge bald neue",
+    "recovery_older": "Diese Wiederherstellungscodes haben ein älteres, weniger sicheres Format: erzeuge neue.",
     "regen_open": "Wiederherstellungscodes neu erzeugen…",
     "regen_hint": "Gib einen aktuellen Code aus deiner Authenticator-App ein. Alle bisherigen Wiederherstellungscodes werden ungültig.",
     "regen": "Neu erzeugen",
@@ -1002,7 +1005,26 @@
     "default_language": "Standardsprache",
     "default_language_hint": "Die Standardsprache ist die Sprache, mit der ein Browser startet; sie muss eine der angebotenen Sprachen sein.",
     "saved": "Gespeichert.",
-    "load_failed": "Die Einstellungen konnten nicht gelesen werden"
+    "load_failed": "Die Einstellungen konnten nicht gelesen werden",
+    "tab": {
+      "account": "Konto",
+      "appearance": "Darstellung",
+      "projects": "Projekte",
+      "server": "Server"
+    },
+    "plugin": {
+      "state": "Das Plugin",
+      "exposed": "Freigegeben in",
+      "exposed_none": "noch kein Projekt",
+      "intro": "Diese Einstellungen werden im Plugin gespeichert: Ein Geheimnis erreicht es einmal und wird nie wieder angezeigt.",
+      "secret_set": "Gespeichert; wird nicht mehr angezeigt.",
+      "secret_unset": "Noch nicht gesetzt.",
+      "secret_keep": "Leer lassen, um es zu behalten",
+      "test": "Prüfen",
+      "test_ok": "Das Plugin akzeptiert die gespeicherten Einstellungen.",
+      "test_failed": "Das Plugin hat die gespeicherten Einstellungen abgelehnt: {message}",
+      "load_failed": "Die Einstellungen des Plugins konnten nicht gelesen werden"
+    }
   },
   "my_tokens": {
     "intro": "Tokens für MCP-Clients. Ein Token geht nie über deinen eigenen Zugriff hinaus: Bei jeder Anfrage wird er auf die Projekte eingeschränkt, die du in dem Moment lesen und schreiben darfst. „Erben“ folgt deinem Zugriff, wenn er sich ändert; „Benutzerdefiniert“ legt eine Auswahl der Projekte fest, die du jetzt siehst. OAuth-Anmeldungen (claude.ai, Claude Code) stehen ebenfalls hier und lassen sich widerrufen.",
@@ -1257,7 +1279,9 @@
     "member_restricted": "{role} – {r} Projekt(e) lesbar, {w} schreibbar (eingeschränkt: nur Freigaben)",
     "guest": "Konto mit Nur-Lesen",
     "menu": "Kontomenü: {name}, {role}",
-    "menu_anonymous": "Kontomenü"
+    "menu_anonymous": "Kontomenü",
+    "insights": "{n} neue Beobachtung zu prüfen | {n} neue Beobachtungen zu prüfen",
+    "insights_window": "Beobachtungen"
   },
   "select": {
     "clear": "Leeren",

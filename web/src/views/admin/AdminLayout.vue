@@ -10,7 +10,7 @@ import { useWindowsStore } from 'plancia'
 import { planciaKey } from '@/composables/planciaKey'
 import { useAuthStore } from '@/stores/auth'
 import { exportVault } from '@/api/admin'
-import { useCalendarCatalog } from '@/composables/useCalendarCatalog'
+import { useExtraCatalog } from '@/composables/useExtraCatalog'
 import { errorText } from '@/api/errors'
 import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 
@@ -42,7 +42,7 @@ const active = ref<string>(tabs.some((tab) => tab.key === props.section) ? props
 const audit = ref(props.audit ?? '')
 
 const current = () => tabs.find((tab) => tab.key === active.value)?.comp
-const calendarWords = useCalendarCatalog()
+const calendarWords = useExtraCatalog('calendar')
 const shownTabs = computed(() => tabs.filter((tab) => !tab.label || calendarWords.ready.value))
 // A window opened on such a tab: its title once the words are in.
 watch(calendarWords.ready, (ready) => {

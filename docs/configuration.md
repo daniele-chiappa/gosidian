@@ -9,6 +9,10 @@ Settings come from four sources, in decreasing precedence:
 
 ## Environment variables
 
+A value is read without the spaces around it, a line end from an env file
+among them; only `GOSIDIAN_LDAP_BIND_PASSWORD` and
+`GOSIDIAN_SELF_IMPROVE_SMTP_PASSWORD` keep theirs.
+
 | Variable | Config field | Default |
 |---|---|---|
 | `GOSIDIAN_VAULT` | — (CLI only `--vault`) | *required* |
@@ -28,6 +32,7 @@ Settings come from four sources, in decreasing precedence:
 | `GOSIDIAN_GIT_DEBOUNCE` | `git.commit_debounce` | `30s` (how long a commit waits after the last change) |
 | `GOSIDIAN_GIT_MAX_WAIT` | `git.commit_max_wait` | unset: 4 × `commit_debounce` (how long a commit waits at most after the first change it takes, when the changes keep coming closer than the debounce; never less than the debounce) |
 | `GOSIDIAN_GIT_PUSH` | `git.push` | `false` (when on, each commit is pushed, with the annotated tags of the branch the remote lacks: those of [`vault.commit`](pipelines.md#revisions-as-git-history)) |
+| `GOSIDIAN_GIT_PUSH_TIMEOUT` | `git.push_timeout` | unset: `5m` (the longest a push may take, from `10s` to `1h`: at the limit git and its helper for the remote are stopped, git sync's status says so, and the commits go on; the next push takes what this one left. Over HTTP a remote that sends nothing for half that time ends the push first, with git's own message: the push sets `http.lowSpeedLimit` and `http.lowSpeedTime` for itself) |
 | `GOSIDIAN_GIT_TOKEN_ENV` | `git.token_env` | empty (the variable holding the push token; the push hands it to git as an `http.extraheader` in the environment, after any `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` you set yourself, such as a `safe.directory` for a vault another uid owns: those stay) |
 | `GOSIDIAN_GIT_MAINTENANCE` | `git.maintenance` | `03:30` (when git packs the repository: a time of day in the server's time zone, `auto` for git's own after each commit, or `off`; see [Git maintenance](#git-maintenance)) |
 | `GOSIDIAN_MCP_WRITE_PER_MINUTE` | `mcp.write_per_minute` | `60` (writes per minute of one MCP session, rolling window; all the sessions of a token together get 5× that, IMP-141) |
@@ -106,7 +111,7 @@ Settings come from four sources, in decreasing precedence:
 | `GOSIDIAN_AGENTS_MAX_ATTEMPTS` | `agents.max_attempts` | `3` (the attempts after which a task goes failed; from 1 to 20) |
 | `GOSIDIAN_AGENTS_MAX_TASKS` | `agents.max_tasks` | `50` (the most sub-tasks an objective may have; from 1 to 1000) |
 | `GOSIDIAN_AGENTS_MAX_REPORT` | `agents.max_report` | `65536` (the bytes of an agent's report a task's note keeps; from 4096 to 1048576) |
-| `GOSIDIAN_AGENTS_MAX_PROMPT_REPORT` | `agents.max_prompt_report` | `16384` (the bytes of another task's report in an agent's prompt; from 1024 to `max_report`) |
+| `GOSIDIAN_AGENTS_MAX_PROMPT_REPORT` | `agents.max_prompt_report` | unset: `16384`, or `max_report` when lower (the bytes of another task's report in an agent's prompt; from 1024 to `max_report`) |
 | `GOSIDIAN_AGENTS_MAX_PROMPT_NOTES` | `agents.max_prompt_notes` | `65536` (the bytes of a role's guides and skills in its agent's system prompt; from 1024 to 1048576) |
 | `GOSIDIAN_AGENTS_HOLD_MAX` | `agents.hold_max` | `1h` (the longest a task's step held by its plugin or its provider waits before it tries again; from `1m` to `24h`) |
 | `GOSIDIAN_WEB_GRAPH_DEFAULT_NODES` | `web.graph_default_nodes` | `2000` (the most linked nodes a graph asked without a limit keeps; at most `graph_max_nodes`) |
@@ -128,7 +133,7 @@ Settings come from four sources, in decreasing precedence:
 | `GOSIDIAN_TRUSTED_PROXIES` | `webauth.trusted_proxies` | empty (comma-separated IPs/CIDRs of the reverse proxies whose `X-Forwarded-For` the login rate limiter may trust; empty = the header is ignored and the peer address is used) |
 | `GOSIDIAN_TOTP_MODE` | `webauth.totp_mode` | `off` (`optional`, `required`; any case, `require` too; another value reads `required`, with a line in the log) |
 | `GOSIDIAN_AUTO_OWNER` | `webauth.auto_owner` | `true` (at the first start, with no account at all, create the owner `admin` with a random password, shown once in the log and kept in `<state-dir>/initial-admin-password` until the owner chooses its own at the first sign-in; `false` leaves the owner to `gosidian user setup`) |
-| `GOSIDIAN_OPEN_MODE` | `webauth.open_mode` | `off` (`readonly`: a request without a token reads the public projects as the guest role, read only; MCP always wants a token. Anyone who reaches the server reads the public projects: a public showcase) |
+| `GOSIDIAN_OPEN_MODE` | `webauth.open_mode` | `off` (`readonly`: a request without a token reads the public projects as the guest role, read only; MCP always wants a token. Anyone who reaches the server reads the public projects: a public showcase. Another value, here or in the file, stops the server at the start) |
 | `GOSIDIAN_LDAP_ENABLED` | `ldap.enabled` | `false` |
 | `GOSIDIAN_LDAP_URL` | `ldap.url` | empty (`ldap://host:389`, `ldaps://host:636`) |
 | `GOSIDIAN_LDAP_START_TLS` | `ldap.start_tls` | `false` |
@@ -252,7 +257,7 @@ max_attempts = 3   # then the task goes failed
 max_tasks = 50     # the sub-tasks of an objective
 hold_max = "1h"    # the longest wait between two tries of a held step
 max_report = 65536         # bytes of an agent's report in its task's note
-max_prompt_report = 16384  # bytes of another task's report in a prompt
+max_prompt_report = 16384  # bytes of another task's report in a prompt (unset: 16384, or max_report when lower)
 max_prompt_notes = 65536   # bytes of a role's guides and skills in its system prompt
 ```
 
@@ -321,7 +326,11 @@ UTC) and dates as the day there:
   zone's name (`CEST`);
 - views: their `today` and the modification date they show;
 - pipelines: `{{ run.created }}` and a schedule's `{{ trigger.slot }}`;
-- the names of downloaded zips.
+- the names of downloaded zips;
+- the times the command line shows a person, to the minute with the
+  zone's name (`2026-12-04 11:04 CET`), and its days: `plugin show` and
+  `plugin list`, `secret list`, the pipeline tokens, `token list` and
+  `token show`; the state keeps them in UTC.
 
 **What stays in UTC** is the server's own records and the answers about
 them: the audit log, tokens, accounts, invites, tickets, the trash, the
@@ -488,9 +497,13 @@ managed `.gitignore` names it (a commit that already holds it drops it from
 the index, though the history keeps it: rotate the tokens if it was
 pushed). The log says so at every start. The vault root itself is refused.
 
-On the first start with a custom state dir, the known files are moved from
-`<vault>/.gosidian/` into it (rename, or copy+remove across filesystems);
-files already present in the destination are left untouched and logged;
+On the first start with a custom state dir, its files are moved from
+`<vault>/.gosidian/` into it (rename, or copy+remove across filesystems):
+the ones above, `automations.json`, `calendar-feeds.json`,
+`chatbots.json`, `marks.db`, `in.db` and the `fonts/` folder too. A
+database moves with its `-wal` and `-shm`, all three or none, and a
+folder whole. Files already present in the destination are left
+untouched and logged (for a database, any of its three);
 a `STATE-MOVED-TO` marker is written in the old location. `templates/` and
 `trash/` are vault content and stay under `<vault>/.gosidian/`. `--db`
 relocates the index alone. The `user` and `token` subcommands honour the

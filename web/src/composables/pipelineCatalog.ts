@@ -12,13 +12,20 @@ let pending: Promise<PipelineCatalog | null> | null = null
 
 export function usePipelineCatalog() {
   function load(): Promise<PipelineCatalog | null> {
-    pending ??= getPipelineNodes()
-      .then((c) => (catalog.value = c))
-      .catch(() => {
-        pending = null
+    if (pending) return pending
+    // Only the last ask writes the catalog: after a reload, the answer to
+    // the ask before it landed later and put the old catalog back.
+    const mine: Promise<PipelineCatalog | null> = getPipelineNodes()
+      .then((c) => {
+        if (pending === mine) catalog.value = c
         return catalog.value
       })
-    return pending
+      .catch(() => {
+        if (pending === mine) pending = null
+        return catalog.value
+      })
+    pending = mine
+    return mine
   }
   function reload(): Promise<PipelineCatalog | null> {
     pending = null

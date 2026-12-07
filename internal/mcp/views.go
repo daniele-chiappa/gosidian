@@ -191,10 +191,13 @@ func outline(body []byte) []outlineHeading {
 	for _, v := range views.FindValues(body) {
 		starts = append(starts, v.Start)
 	}
-	offs := parser.HeadingOffsets(body)
 	embeds := views.EmbedOffsets(body)
-	if len(starts)+len(embeds) == 0 || len(offs) != len(out) {
+	if len(starts)+len(embeds) == 0 {
 		return out
+	}
+	offs := make([]int, len(hs))
+	for i, h := range hs {
+		offs[i] = h.Offset
 	}
 	// The last heading before a block, or an embed, owns it.
 	for _, st := range starts {

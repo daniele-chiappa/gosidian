@@ -259,9 +259,6 @@ func TestIN_MoveRemove(t *testing.T) {
 	if st, err := os.Stat(filepath.Join(v.Root, "p/IN")); err != nil || !st.IsDir() {
 		t.Error("the IN folder went with its last file")
 	}
-	if err := v.INMkdir("p/IN/new/deep"); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestPruneEmptyParents_StopsAtIN(t *testing.T) {

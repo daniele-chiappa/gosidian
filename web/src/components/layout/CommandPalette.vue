@@ -23,6 +23,7 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick, useId } from 'v
 import { useI18n } from 'vue-i18n'
 import { fetchCommandPalette, type CommandPaletteData } from '@/api/commandPalette'
 import { useRecentlyViewed } from '@/composables/useRecentlyViewed'
+import { useSSE } from '@/composables/useSSE'
 import { useWindowsStore, type OpenSpec } from 'plancia'
 import { Search } from 'lucide-vue-next'
 import { useOpenFocused } from '@/composables/useOpenFocused'
@@ -165,12 +166,21 @@ const entries = computed<PaletteItem[]>(() => (searchItem.value ? [...filtered.v
 // The answer to the last opening wins; an older one is kept only while there
 // is no list at all, so a newer request that fails leaves something to show.
 let fetchSeq = 0
+// Whether the vault may have changed since the list was asked: a note
+// made, changed (its title, its tags: a change of a note publishes on the
+// note topic alone) or gone, a project made or gone, a resync with any of
+// them. Every opening downloaded every note's title again.
+let stale = true
+const sse = useSSE()
+for (const topic of ['tree', 'note', 'sidebar'] as const) sse.on(topic, () => (stale = true))
 const itemKey = (i: PaletteItem) => i.kind + ':' + (i.path ?? i.label)
 // The kind shows only when the list mixes kinds: a badge "note" on every
 // row of a list of notes said nothing.
 const mixedKinds = computed(() => new Set(filtered.value.map((i) => i.kind)).size > 1)
 async function refreshDataset() {
   const seq = ++fetchSeq
+  // An event during the request says it again.
+  stale = false
   try {
     const d = await fetchCommandPalette()
     if (seq !== fetchSeq && dataset.value) return
@@ -183,6 +193,7 @@ async function refreshDataset() {
   } catch {
     // Not fatal: the palette keeps the list it has, or none, and the next
     // opening asks again.
+    stale = true
   }
 }
 
@@ -195,9 +206,9 @@ async function show(q = '') {
   browsing.value = false
   // The list was read once a session: a note created later never showed
   // until a reload. The one it has shows at once, and the server's comes
-  // in behind it.
-  if (dataset.value) void refreshDataset()
-  else await refreshDataset()
+  // in behind it when the vault changed since.
+  if (!dataset.value) await refreshDataset()
+  else if (stale) void refreshDataset()
   await nextTick()
   inputEl.value?.focus()
 }

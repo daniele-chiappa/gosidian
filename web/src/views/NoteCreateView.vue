@@ -2,7 +2,7 @@
 /**
  * NoteCreateView — the "new note" creation form, opened as a plancia window
  * from the `+` on a tree folder row (the target folder is passed as `path`).
- * Unified for both note kinds via a type toggle:
+ * One form for every kind of note, chosen with a toggle:
  *   - Markdown: a normal .md note (frontmatter title), opened in edit mode.
  *   - Image:    a media note (ADR-013) — upload an image, then create a .md
  *               with `type: image` + `media:` + the caption as body.
@@ -11,6 +11,7 @@
  *               project…), opened in the diagram window.
  *   - Layout:   a note `type: layout` (IMP-226), opened in the app a plugin
  *               offers for it: the kind shows only when there is one.
+ *   - Calendar: a note with a ```calendar block (IMP-240).
  *
  * Restores manual note creation, which the v2.0 HTMX→Vue migration never
  * ported (IMP-058); the backend (POST /notes, POST /attach) was already there.
@@ -67,7 +68,6 @@ watch(
     )
     layoutNotes.value = (found?.notes ?? []).map((n) => ({ path: n.path, title: n.title || n.path }))
   },
-  { immediate: true },
 )
 function layoutStart(): [string, string][] {
   if (layoutTemplate.value) return [['layout_template', layoutTemplate.value]]

@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/gosidian/gosidian/internal/layout"
 	"github.com/gosidian/gosidian/internal/vault"
@@ -111,8 +110,8 @@ func (s *Sync) TagNote(ctx context.Context, rel, sha, label, message, by string)
 	if err != nil {
 		return TagDone{}, err
 	}
-	message = strings.TrimSpace(message)
-	if len(message) > MaxCommitMessage || strings.ContainsRune(message, 0) || !utf8.ValidString(message) {
+	message, text := messageText(message)
+	if len(message) > MaxCommitMessage || !text {
 		return TagDone{}, fmt.Errorf("%w: its message is not text, or too long", ErrBadLabel)
 	}
 	if err := s.CommitWrites(); err != nil {

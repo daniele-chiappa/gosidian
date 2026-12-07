@@ -513,14 +513,27 @@ type AgentsConfig struct {
 	// MaxReport is the most bytes of an agent's report a task's note
 	// keeps; default 65536, from 4096 to 1048576. MaxPromptReport the
 	// most of another task's report a prompt carries (the tasks a task
-	// depends on, an objective's sub-tasks); default 16384, from 1024 to
-	// MaxReport.
+	// depends on, an objective's sub-tasks); from 1024 to MaxReport, 0 for
+	// the default, 16384 within MaxReport (PromptReport).
 	MaxReport       int `toml:"max_report"`
 	MaxPromptReport int `toml:"max_prompt_report"`
 	// MaxPromptNotes is the most bytes of the guides and skills of a role
 	// its agent receives in its system prompt (IMP-233); default 65536,
 	// from 1024 to 1048576.
 	MaxPromptNotes int `toml:"max_prompt_notes"`
+}
+
+// PromptReport is the max_prompt_report in force: its value, or 16384
+// within max_report when unset. It is worked out here, as CommitMaxWait
+// is, rather than set by applyDefaults: Default runs that before the file
+// and the environment are read, and a max_report under 16384 from either
+// met the 16384 it had left and stopped the server (IMP-251). A save keeps
+// it unset, so it goes on following max_report.
+func (a AgentsConfig) PromptReport() int {
+	if a.MaxPromptReport == 0 {
+		return min(16<<10, a.MaxReport)
+	}
+	return a.MaxPromptReport
 }
 
 // CategoryConfig is the rules of a category of pipelines.
@@ -689,6 +702,11 @@ type GitConfig struct {
 	MaxWait  time.Duration `toml:"commit_max_wait"`
 	Push     bool          `toml:"push"`      // default false: commit locally only unless enabled
 	TokenEnv string        `toml:"token_env"` // env var name for push credentials
+	// PushTimeout is the longest a push may take before git is stopped
+	// (IMP-251): a remote that stopped answering kept the push, and every
+	// commit after it, waiting for good. 0 is 5m; see PushWait. From 10s
+	// to 1h.
+	PushTimeout time.Duration `toml:"push_timeout"`
 	// Maintenance is when git packs the repository (IMP-209): a time of day
 	// HH:MM in the server's time zone (default "03:30"), "auto" for git's
 	// own after each commit, or "off".
@@ -704,6 +722,15 @@ func (g GitConfig) CommitMaxWait() time.Duration {
 		w = 4 * g.Debounce
 	}
 	return max(w, g.Debounce)
+}
+
+// PushWait is the push timeout in force: PushTimeout, 5 minutes when
+// unset. Worked out here, as CommitMaxWait is, so a save keeps it unset.
+func (g GitConfig) PushWait() time.Duration {
+	if g.PushTimeout == 0 {
+		return 5 * time.Minute
+	}
+	return g.PushTimeout
 }
 
 // Load reads the config file from path. Missing files return defaults with no
@@ -808,66 +835,76 @@ var saveMu sync.Mutex
 // contents (but not CLI flags, which are applied separately in main). Empty
 // env vars are ignored — they do not reset a field to zero.
 func (c *Config) ApplyEnv() error {
-	if v := os.Getenv("GOSIDIAN_GIT_ENABLED"); v != "" {
+	if v := envValue("GOSIDIAN_GIT_ENABLED"); v != "" {
 		c.Git.Enabled = envBool(v)
 	}
-	if v := os.Getenv("GOSIDIAN_GIT_REMOTE"); v != "" {
+	if v := envValue("GOSIDIAN_GIT_REMOTE"); v != "" {
 		c.Git.Remote = v
 	}
-	if v := os.Getenv("GOSIDIAN_GIT_BRANCH"); v != "" {
+	if v := envValue("GOSIDIAN_GIT_BRANCH"); v != "" {
 		c.Git.Branch = v
 	}
-	if v := os.Getenv("GOSIDIAN_GIT_AUTHOR_NAME"); v != "" {
+	if v := envValue("GOSIDIAN_GIT_AUTHOR_NAME"); v != "" {
 		c.Git.AuthorName = v
 	}
-	if v := os.Getenv("GOSIDIAN_GIT_AUTHOR_EMAIL"); v != "" {
+	if v := envValue("GOSIDIAN_GIT_AUTHOR_EMAIL"); v != "" {
 		c.Git.AuthorEmail = v
 	}
-	if v := os.Getenv("GOSIDIAN_GIT_DEBOUNCE"); v != "" {
+	if v := envValue("GOSIDIAN_GIT_DEBOUNCE"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_GIT_DEBOUNCE: %w", err)
 		}
 		c.Git.Debounce = d
 	}
-	if v := os.Getenv("GOSIDIAN_GIT_MAX_WAIT"); v != "" {
+	if v := envValue("GOSIDIAN_GIT_MAX_WAIT"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_GIT_MAX_WAIT: %w", err)
 		}
 		c.Git.MaxWait = d
 	}
-	if v := os.Getenv("GOSIDIAN_GIT_PUSH"); v != "" {
+	if v := envValue("GOSIDIAN_GIT_PUSH_TIMEOUT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return fmt.Errorf("GOSIDIAN_GIT_PUSH_TIMEOUT: %w", err)
+		}
+		c.Git.PushTimeout = d
+	}
+	if d := c.Git.PushTimeout; d != 0 && (d < 10*time.Second || d > time.Hour) {
+		return fmt.Errorf("[git] push_timeout (GOSIDIAN_GIT_PUSH_TIMEOUT): %s is not between 10s and 1h", d)
+	}
+	if v := envValue("GOSIDIAN_GIT_PUSH"); v != "" {
 		c.Git.Push = envBool(v)
 	}
-	if v := os.Getenv("GOSIDIAN_GIT_TOKEN_ENV"); v != "" {
+	if v := envValue("GOSIDIAN_GIT_TOKEN_ENV"); v != "" {
 		c.Git.TokenEnv = v
 	}
-	if v := os.Getenv("GOSIDIAN_GIT_MAINTENANCE"); v != "" {
+	if v := envValue("GOSIDIAN_GIT_MAINTENANCE"); v != "" {
 		c.Git.Maintenance = v
 	}
-	if v := os.Getenv("GOSIDIAN_MCP_WRITE_PER_MINUTE"); v != "" {
+	if v := envValue("GOSIDIAN_MCP_WRITE_PER_MINUTE"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_MCP_WRITE_PER_MINUTE: %w", err)
 		}
 		c.MCP.WritePerMinute = n
 	}
-	if v := os.Getenv("GOSIDIAN_MCP_MAX_NOTE_BYTES"); v != "" {
+	if v := envValue("GOSIDIAN_MCP_MAX_NOTE_BYTES"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_MCP_MAX_NOTE_BYTES: %w", err)
 		}
 		c.MCP.MaxNoteBytes = n
 	}
-	if v := os.Getenv("GOSIDIAN_MCP_MAX_PLUGIN_RESULT"); v != "" {
+	if v := envValue("GOSIDIAN_MCP_MAX_PLUGIN_RESULT"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || n <= 0 {
 			return fmt.Errorf("GOSIDIAN_MCP_MAX_PLUGIN_RESULT: %q is no number of bytes", v)
 		}
 		c.MCP.MaxPluginResult = n
 	}
-	if v := os.Getenv("GOSIDIAN_MCP_PLUGIN_TOOL_TIMEOUT"); v != "" {
+	if v := envValue("GOSIDIAN_MCP_PLUGIN_TOOL_TIMEOUT"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil || d <= 0 {
 			return fmt.Errorf("GOSIDIAN_MCP_PLUGIN_TOOL_TIMEOUT: %q is no duration", v)
@@ -877,91 +914,91 @@ func (c *Config) ApplyEnv() error {
 	if err := envPositiveInts(map[string]*int{"GOSIDIAN_MCP_MAX_STEP_OUTPUT_SHOWN": &c.MCP.MaxStepOutputShown}); err != nil {
 		return err
 	}
-	if v := os.Getenv("GOSIDIAN_MCP_PACKAGE_MAX_FILES"); v != "" {
+	if v := envValue("GOSIDIAN_MCP_PACKAGE_MAX_FILES"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_MCP_PACKAGE_MAX_FILES: %w", err)
 		}
 		c.MCP.PackageMaxFiles = n
 	}
-	if v := os.Getenv("GOSIDIAN_MCP_PACKAGE_MAX_BYTES"); v != "" {
+	if v := envValue("GOSIDIAN_MCP_PACKAGE_MAX_BYTES"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_MCP_PACKAGE_MAX_BYTES: %w", err)
 		}
 		c.MCP.PackageMaxBytes = n
 	}
-	if v := os.Getenv("GOSIDIAN_MCP_SHRINK_GUARD_PERCENT"); v != "" {
+	if v := envValue("GOSIDIAN_MCP_SHRINK_GUARD_PERCENT"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_MCP_SHRINK_GUARD_PERCENT: %w", err)
 		}
 		c.MCP.ShrinkGuardPercent = n
 	}
-	if v := os.Getenv("GOSIDIAN_MCP_SHRINK_GUARD_MIN_BYTES"); v != "" {
+	if v := envValue("GOSIDIAN_MCP_SHRINK_GUARD_MIN_BYTES"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_MCP_SHRINK_GUARD_MIN_BYTES: %w", err)
 		}
 		c.MCP.ShrinkGuardMinBytes = n
 	}
-	if v := os.Getenv("GOSIDIAN_UPLOAD_QUOTA_BYTES"); v != "" {
+	if v := envValue("GOSIDIAN_UPLOAD_QUOTA_BYTES"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_UPLOAD_QUOTA_BYTES: %w", err)
 		}
 		c.Uploads.QuotaBytes = n
 	}
-	if v := os.Getenv("GOSIDIAN_UPLOAD_MAX_ATTACHMENT_BYTES"); v != "" {
+	if v := envValue("GOSIDIAN_UPLOAD_MAX_ATTACHMENT_BYTES"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || n <= 0 {
 			return fmt.Errorf("GOSIDIAN_UPLOAD_MAX_ATTACHMENT_BYTES: %q is no size in bytes", v)
 		}
 		c.Uploads.MaxAttachmentBytes = n
 	}
-	if v := os.Getenv("GOSIDIAN_UPLOAD_QUOTA_WINDOW"); v != "" {
+	if v := envValue("GOSIDIAN_UPLOAD_QUOTA_WINDOW"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_UPLOAD_QUOTA_WINDOW: %w", err)
 		}
 		c.Uploads.QuotaWindow = d
 	}
-	if v := os.Getenv("GOSIDIAN_MCP_OPEN"); v != "" {
+	if v := envValue("GOSIDIAN_MCP_OPEN"); v != "" {
 		c.MCP.Open = envBool(v)
 	}
-	if v := os.Getenv("GOSIDIAN_MCP_ALLOWED_UPLOAD_ROOTS"); v != "" {
+	if v := envValue("GOSIDIAN_MCP_ALLOWED_UPLOAD_ROOTS"); v != "" {
 		c.MCP.AllowedUploadRoots = listEnv(v)
 	}
-	if v := os.Getenv("GOSIDIAN_MCP_BRIDGE_DIR"); v != "" {
+	if v := envValue("GOSIDIAN_MCP_BRIDGE_DIR"); v != "" {
 		c.MCP.BridgeDir = strings.TrimSpace(v)
 	}
-	if v := os.Getenv("GOSIDIAN_MCP_DISABLE_DNS_REBINDING_PROTECTION"); v != "" {
+	if v := envValue("GOSIDIAN_MCP_DISABLE_DNS_REBINDING_PROTECTION"); v != "" {
 		c.MCP.DisableDNSRebindingProtection = envBool(v)
 	}
-	if v := os.Getenv("GOSIDIAN_OAUTH_ENABLED"); v != "" {
+	if v := envValue("GOSIDIAN_OAUTH_ENABLED"); v != "" {
 		c.OAuth.Enabled = envBool(v)
 	}
-	if v := os.Getenv("GOSIDIAN_OAUTH_ISSUER"); v != "" {
+	if v := envValue("GOSIDIAN_OAUTH_ISSUER"); v != "" {
 		c.OAuth.Issuer = strings.TrimSpace(v)
 	}
-	if v := os.Getenv("GOSIDIAN_OAUTH_ACCESS_TTL"); v != "" {
+	if v := envValue("GOSIDIAN_OAUTH_ACCESS_TTL"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_OAUTH_ACCESS_TTL: %w", err)
 		}
 		c.OAuth.AccessTTL = d
 	}
-	if v := os.Getenv("GOSIDIAN_OAUTH_REFRESH_TTL"); v != "" {
+	if v := envValue("GOSIDIAN_OAUTH_REFRESH_TTL"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_OAUTH_REFRESH_TTL: %w", err)
 		}
 		c.OAuth.RefreshTTL = d
 	}
-	if v := os.Getenv("GOSIDIAN_OAUTH_ALLOWED_REDIRECT_HOSTS"); v != "" {
+	if v := envValue("GOSIDIAN_OAUTH_ALLOWED_REDIRECT_HOSTS"); v != "" {
 		c.OAuth.AllowedRedirectHosts = listEnv(v)
 	}
-	if v := os.Getenv("GOSIDIAN_INGEST_URL_ALLOWLIST"); v != "" {
+	if v := envValue("GOSIDIAN_INGEST_URL_ALLOWLIST"); v != "" {
 		c.MCP.IngestURLAllowlist = listEnv(v)
 	}
 	if err := c.applyPipelinesEnv(); err != nil {
@@ -976,57 +1013,57 @@ func (c *Config) ApplyEnv() error {
 	if err := c.applyINEnv(); err != nil {
 		return err
 	}
-	if v := os.Getenv("GOSIDIAN_CALENDAR_FEEDS"); v != "" {
+	if v := envValue("GOSIDIAN_CALENDAR_FEEDS"); v != "" {
 		c.Calendar.Feeds = envBool(v)
 	}
 	if err := envPositiveInts(map[string]*int{"GOSIDIAN_CALENDAR_FEED_REQUESTS_PER_HOUR": &c.Calendar.FeedRequestsPerHour}); err != nil {
 		return err
 	}
-	if v := os.Getenv("GOSIDIAN_AUTOMATIONS_ENABLED"); v != "" {
+	if v := envValue("GOSIDIAN_AUTOMATIONS_ENABLED"); v != "" {
 		c.Automations.Enabled = envBool(v)
 	}
-	if v := os.Getenv("GOSIDIAN_AUTOMATIONS_INTERVAL"); v != "" {
+	if v := envValue("GOSIDIAN_AUTOMATIONS_INTERVAL"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil || d <= 0 {
 			return fmt.Errorf("GOSIDIAN_AUTOMATIONS_INTERVAL: %q is no duration", v)
 		}
 		c.Automations.Interval = d
 	}
-	if v := os.Getenv("GOSIDIAN_AUTOMATIONS_TIMEZONE"); v != "" {
+	if v := envValue("GOSIDIAN_AUTOMATIONS_TIMEZONE"); v != "" {
 		c.Automations.Timezone = v
 	}
-	if v := os.Getenv("GOSIDIAN_TRASH_ENABLED"); v != "" {
+	if v := envValue("GOSIDIAN_TRASH_ENABLED"); v != "" {
 		c.Trash.Enabled = envBool(v)
 	}
-	if v := os.Getenv("GOSIDIAN_TRASH_RETENTION"); v != "" {
+	if v := envValue("GOSIDIAN_TRASH_RETENTION"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_TRASH_RETENTION: %w", err)
 		}
 		c.Trash.Retention = d
 	}
-	if v := os.Getenv("GOSIDIAN_LOGIN_SESSION_TTL"); v != "" {
+	if v := envValue("GOSIDIAN_LOGIN_SESSION_TTL"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_LOGIN_SESSION_TTL: %w", err)
 		}
 		c.Webauth.SessionTTL = d
 	}
-	if v := os.Getenv("GOSIDIAN_LOGIN_SESSION_MAX_TTL"); v != "" {
+	if v := envValue("GOSIDIAN_LOGIN_SESSION_MAX_TTL"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_LOGIN_SESSION_MAX_TTL: %w", err)
 		}
 		c.Webauth.SessionMaxTTL = d
 	}
-	if v := os.Getenv("GOSIDIAN_LOGIN_WINDOW"); v != "" {
+	if v := envValue("GOSIDIAN_LOGIN_WINDOW"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_LOGIN_WINDOW: %w", err)
 		}
 		c.Webauth.LoginWindow = d
 	}
-	if v := os.Getenv("GOSIDIAN_LOGIN_MAX_FAILURES"); v != "" {
+	if v := envValue("GOSIDIAN_LOGIN_MAX_FAILURES"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_LOGIN_MAX_FAILURES: %w", err)
@@ -1036,13 +1073,13 @@ func (c *Config) ApplyEnv() error {
 	if err := checkWebauth(c.Webauth); err != nil {
 		return err
 	}
-	if v := os.Getenv("GOSIDIAN_TOTP_MODE"); v != "" {
+	if v := envValue("GOSIDIAN_TOTP_MODE"); v != "" {
 		c.Webauth.TOTPMode, c.totpWarning = TOTPModeOf(v)
 	}
-	if v := os.Getenv("GOSIDIAN_TRUSTED_PROXIES"); v != "" {
+	if v := envValue("GOSIDIAN_TRUSTED_PROXIES"); v != "" {
 		c.Webauth.TrustedProxies = listEnv(v)
 	}
-	if v := os.Getenv("GOSIDIAN_OPEN_MODE"); v != "" {
+	if v := envValue("GOSIDIAN_OPEN_MODE"); v != "" {
 		switch v {
 		case "off", "readonly":
 			c.Webauth.OpenMode = v
@@ -1050,130 +1087,151 @@ func (c *Config) ApplyEnv() error {
 			return fmt.Errorf("GOSIDIAN_OPEN_MODE: %q not supported (use \"off\" or \"readonly\")", v)
 		}
 	}
-	if v := os.Getenv("GOSIDIAN_AUTO_OWNER"); v != "" {
+	// The file's value too: other than off and readonly, it was off in
+	// silence (IMP-253).
+	switch c.Webauth.OpenMode {
+	case "", "off", "readonly":
+	default:
+		return fmt.Errorf("[webauth] open_mode: %q not supported (use \"off\" or \"readonly\")", c.Webauth.OpenMode)
+	}
+	if v := envValue("GOSIDIAN_AUTO_OWNER"); v != "" {
 		c.Webauth.AutoOwner = envBool(v)
 	}
-	if v := os.Getenv("GOSIDIAN_VAULT_CACHE_SIZE"); v != "" {
+	if v := envValue("GOSIDIAN_VAULT_CACHE_SIZE"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_VAULT_CACHE_SIZE: %w", err)
 		}
 		c.Vault.CacheSize = n
 	}
-	if v := os.Getenv("GOSIDIAN_VAULT_HTML_NOTES"); v != "" {
+	if v := envValue("GOSIDIAN_VAULT_HTML_NOTES"); v != "" {
 		c.Vault.HTMLNotes = envBool(v)
 	}
-	if v := os.Getenv("GOSIDIAN_VAULT_MEDIA_NOTES"); v != "" {
+	if v := envValue("GOSIDIAN_VAULT_MEDIA_NOTES"); v != "" {
 		c.Vault.MediaNotes = envBool(v)
 	}
-	if v := os.Getenv("GOSIDIAN_VAULT_TABLE_NOTES"); v != "" {
+	if v := envValue("GOSIDIAN_VAULT_TABLE_NOTES"); v != "" {
 		c.Vault.TableNotes = envBool(v)
 	}
-	if v := os.Getenv("GOSIDIAN_VAULT_DURABILITY"); v != "" {
+	if v := envValue("GOSIDIAN_VAULT_DURABILITY"); v != "" {
 		c.Vault.Durability = v
 	}
-	if v := os.Getenv("GOSIDIAN_I18N_DEFAULT_LANG"); v != "" {
+	if v := envValue("GOSIDIAN_I18N_DEFAULT_LANG"); v != "" {
 		c.I18n.DefaultLang = v
 	}
-	if v := os.Getenv("GOSIDIAN_I18N_ENABLED_LANGS"); v != "" {
+	if v := envValue("GOSIDIAN_I18N_ENABLED_LANGS"); v != "" {
 		if langs := NormalizeLangs(strings.Split(v, ",")); len(langs) > 0 {
 			c.I18n.EnabledLangs = langs
 		}
 	}
-	if v := os.Getenv("GOSIDIAN_LDAP_ENABLED"); v != "" {
+	if v := envValue("GOSIDIAN_LDAP_ENABLED"); v != "" {
 		c.LDAP.Enabled = envBool(v)
 	}
-	if v := os.Getenv("GOSIDIAN_LDAP_URL"); v != "" {
+	if v := envValue("GOSIDIAN_LDAP_URL"); v != "" {
 		c.LDAP.URL = v
 	}
-	if v := os.Getenv("GOSIDIAN_LDAP_BIND_DN"); v != "" {
+	if v := envValue("GOSIDIAN_LDAP_BIND_DN"); v != "" {
 		c.LDAP.BindDN = v
 	}
+	// A password keeps its spaces: they may be its (IMP-253).
 	if v := os.Getenv("GOSIDIAN_LDAP_BIND_PASSWORD"); v != "" {
 		c.LDAP.BindPassword = v
 	}
-	if v := os.Getenv("GOSIDIAN_LDAP_USER_BASE_DN"); v != "" {
+	if v := envValue("GOSIDIAN_LDAP_USER_BASE_DN"); v != "" {
 		c.LDAP.UserBaseDN = v
 	}
-	if v := os.Getenv("GOSIDIAN_LDAP_USER_FILTER"); v != "" {
+	if v := envValue("GOSIDIAN_LDAP_USER_FILTER"); v != "" {
 		c.LDAP.UserFilter = v
 	}
-	if v := os.Getenv("GOSIDIAN_LDAP_START_TLS"); v != "" {
+	if v := envValue("GOSIDIAN_LDAP_START_TLS"); v != "" {
 		c.LDAP.StartTLS = envBool(v)
 	}
-	if v := os.Getenv("GOSIDIAN_LDAP_INSECURE_SKIP_VERIFY"); v != "" {
+	if v := envValue("GOSIDIAN_LDAP_INSECURE_SKIP_VERIFY"); v != "" {
 		c.LDAP.SkipVerify = envBool(v)
 	}
-	if v := os.Getenv("GOSIDIAN_SELF_IMPROVE_ENABLED"); v != "" {
+	if v := envValue("GOSIDIAN_SELF_IMPROVE_ENABLED"); v != "" {
 		c.SelfImprove.Enabled = envBool(v)
 	}
-	if v := os.Getenv("GOSIDIAN_SELF_IMPROVE_TARGET_PROJECT"); v != "" {
+	if v := envValue("GOSIDIAN_SELF_IMPROVE_TARGET_PROJECT"); v != "" {
 		c.SelfImprove.TargetProject = v
 	}
-	if v := os.Getenv("GOSIDIAN_SELF_IMPROVE_EVERY_N_CALLS"); v != "" {
+	if v := envValue("GOSIDIAN_SELF_IMPROVE_EVERY_N_CALLS"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_SELF_IMPROVE_EVERY_N_CALLS: %w", err)
 		}
 		c.SelfImprove.EveryNCalls = n
 	}
-	if v := os.Getenv("GOSIDIAN_SELF_IMPROVE_COOLDOWN_MINUTES"); v != "" {
+	if v := envValue("GOSIDIAN_SELF_IMPROVE_COOLDOWN_MINUTES"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_SELF_IMPROVE_COOLDOWN_MINUTES: %w", err)
 		}
 		c.SelfImprove.CooldownMinutes = n
 	}
-	if v := os.Getenv("GOSIDIAN_SELF_IMPROVE_MAX_NUDGES_PER_SESSION"); v != "" {
+	if v := envValue("GOSIDIAN_SELF_IMPROVE_MAX_NUDGES_PER_SESSION"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_SELF_IMPROVE_MAX_NUDGES_PER_SESSION: %w", err)
 		}
 		c.SelfImprove.MaxNudgesPerSession = n
 	}
-	if v := os.Getenv("GOSIDIAN_SELF_IMPROVE_NOTIFY_EMAIL"); v != "" {
+	if v := envValue("GOSIDIAN_SELF_IMPROVE_NOTIFY_EMAIL"); v != "" {
 		c.SelfImprove.NotifyEmail = v
 	}
-	if v := os.Getenv("GOSIDIAN_SELF_IMPROVE_DIGEST_INTERVAL"); v != "" {
+	if v := envValue("GOSIDIAN_SELF_IMPROVE_DIGEST_INTERVAL"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_SELF_IMPROVE_DIGEST_INTERVAL: %w", err)
 		}
 		c.SelfImprove.DigestInterval = d
 	}
-	if v := os.Getenv("GOSIDIAN_SELF_IMPROVE_SMTP_HOST"); v != "" {
+	if v := envValue("GOSIDIAN_SELF_IMPROVE_SMTP_HOST"); v != "" {
 		c.SelfImprove.SMTPHost = v
 	}
-	if v := os.Getenv("GOSIDIAN_SELF_IMPROVE_SMTP_PORT"); v != "" {
+	if v := envValue("GOSIDIAN_SELF_IMPROVE_SMTP_PORT"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_SELF_IMPROVE_SMTP_PORT: %w", err)
 		}
 		c.SelfImprove.SMTPPort = n
 	}
-	if v := os.Getenv("GOSIDIAN_SELF_IMPROVE_SMTP_FROM"); v != "" {
+	if v := envValue("GOSIDIAN_SELF_IMPROVE_SMTP_FROM"); v != "" {
 		c.SelfImprove.SMTPFrom = v
 	}
-	if v := os.Getenv("GOSIDIAN_SELF_IMPROVE_SMTP_USERNAME"); v != "" {
+	if v := envValue("GOSIDIAN_SELF_IMPROVE_SMTP_USERNAME"); v != "" {
 		c.SelfImprove.SMTPUsername = v
 	}
+	// A password keeps its spaces: they may be its (IMP-253).
 	if v := os.Getenv("GOSIDIAN_SELF_IMPROVE_SMTP_PASSWORD"); v != "" {
 		c.SelfImprove.SMTPPassword = v
 	}
-	if v := os.Getenv("GOSIDIAN_GLOBAL_ENABLED"); v != "" {
+	if v := envValue("GOSIDIAN_GLOBAL_ENABLED"); v != "" {
 		c.Global.Enabled = envBool(v)
 	}
-	if v := os.Getenv("GOSIDIAN_GLOBAL_PUBLIC_PROJECT"); v != "" {
+	if v := envValue("GOSIDIAN_GLOBAL_PUBLIC_PROJECT"); v != "" {
 		c.Global.PublicProject = v
 	}
-	if v := os.Getenv("GOSIDIAN_GLOBAL_PRIVATE_PROJECT"); v != "" {
+	if v := envValue("GOSIDIAN_GLOBAL_PRIVATE_PROJECT"); v != "" {
 		c.Global.PrivateProject = v
 	}
-	if v := os.Getenv("GOSIDIAN_ANCHORS_ENABLED"); v != "" {
+	if v := envValue("GOSIDIAN_ANCHORS_ENABLED"); v != "" {
 		c.AgentAnchors.Enabled = envBool(v)
 	}
 	return nil
 }
+
+// envValue reads the variable name without the spaces around its value,
+// a line end from an env file among them: a boolean with one was off in
+// silence, a number, a duration or a choice was refused (IMP-253). The
+// passwords are read as they are.
+func envValue(name string) string {
+	return strings.TrimSpace(os.Getenv(name))
+}
+
+// Env is envValue for the GOSIDIAN_* variables read outside this package:
+// the CLI's, the log's, the settings' check (IMP-253).
+func Env(name string) string { return envValue(name) }
 
 func envBool(v string) bool {
 	switch v {
@@ -1316,9 +1374,6 @@ func (c *Config) applyDefaults() {
 	if c.Agents.MaxReport == 0 {
 		c.Agents.MaxReport = 64 << 10
 	}
-	if c.Agents.MaxPromptReport == 0 {
-		c.Agents.MaxPromptReport = min(16<<10, c.Agents.MaxReport)
-	}
 	if c.Agents.MaxPromptNotes == 0 {
 		c.Agents.MaxPromptNotes = 64 << 10
 	}
@@ -1422,7 +1477,7 @@ func (c *Config) applyWebEnv() error {
 	}); err != nil {
 		return err
 	}
-	if v := os.Getenv("GOSIDIAN_WEB_PLUGIN_TIMEOUT"); v != "" {
+	if v := envValue("GOSIDIAN_WEB_PLUGIN_TIMEOUT"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil || d <= 0 {
 			return fmt.Errorf("GOSIDIAN_WEB_PLUGIN_TIMEOUT: %q is no duration", v)
@@ -1444,7 +1499,7 @@ func (c *Config) applyINEnv() error {
 		"GOSIDIAN_IN_MCP_MAX_FILE_BYTES":   &c.IN.MCP.MaxFileBytes,
 		"GOSIDIAN_IN_MCP_MAX_UPLOAD_BYTES": &c.IN.MCP.MaxUploadBytes,
 	}) {
-		v := os.Getenv(env)
+		v := envValue(env)
 		if v == "" {
 			continue
 		}
@@ -1458,7 +1513,7 @@ func (c *Config) applyINEnv() error {
 		"GOSIDIAN_IN_ZIP_MAX_ENTRIES": &c.IN.ZipMaxEntries,
 		"GOSIDIAN_IN_ZIP_MAX_RATIO":   &c.IN.ZipMaxRatio,
 	}) {
-		v := os.Getenv(env)
+		v := envValue(env)
 		if v == "" {
 			continue
 		}
@@ -1468,17 +1523,17 @@ func (c *Config) applyINEnv() error {
 		}
 		*dst = n
 	}
-	if v := os.Getenv("GOSIDIAN_IN_SESSION_TTL"); v != "" {
+	if v := envValue("GOSIDIAN_IN_SESSION_TTL"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil || d <= 0 {
 			return fmt.Errorf("GOSIDIAN_IN_SESSION_TTL: %q is no duration", v)
 		}
 		c.IN.SessionTTL = d
 	}
-	if v := os.Getenv("GOSIDIAN_IN_WEB_EXTENSIONS"); v != "" {
+	if v := envValue("GOSIDIAN_IN_WEB_EXTENSIONS"); v != "" {
 		c.IN.Web.Extensions = normalizeExtensions(strings.Split(v, ","))
 	}
-	if v := os.Getenv("GOSIDIAN_IN_MCP_EXTENSIONS"); v != "" {
+	if v := envValue("GOSIDIAN_IN_MCP_EXTENSIONS"); v != "" {
 		c.IN.MCP.Extensions = normalizeExtensions(strings.Split(v, ","))
 	}
 	return nil
@@ -1514,7 +1569,7 @@ func inOrder[T any](vars map[string]T) iter.Seq2[string, T] {
 // above 0: a cap of 0 would refuse everything.
 func envPositiveInts(vars map[string]*int) error {
 	for env, dst := range inOrder(vars) {
-		v := os.Getenv(env)
+		v := envValue(env)
 		if v == "" {
 			continue
 		}
@@ -1536,17 +1591,17 @@ func (c *Config) applyPipelinesEnv() error {
 	// original) they would change the original's too.
 	c.Pipelines.Plugins = slices.Clone(c.Pipelines.Plugins)
 	c.Pipelines.LLM = slices.Clone(c.Pipelines.LLM)
-	if v := os.Getenv("GOSIDIAN_PIPELINES_ENABLED"); v != "" {
+	if v := envValue("GOSIDIAN_PIPELINES_ENABLED"); v != "" {
 		c.Pipelines.Enabled = envBool(v)
 	}
-	if v := os.Getenv("GOSIDIAN_PIPELINES_WORKERS"); v != "" {
+	if v := envValue("GOSIDIAN_PIPELINES_WORKERS"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_PIPELINES_WORKERS: %w", err)
 		}
 		c.Pipelines.Workers = n
 	}
-	if v := os.Getenv("GOSIDIAN_PIPELINES_INTERACTIVE_WORKERS"); v != "" {
+	if v := envValue("GOSIDIAN_PIPELINES_INTERACTIVE_WORKERS"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 {
 			return fmt.Errorf("GOSIDIAN_PIPELINES_INTERACTIVE_WORKERS: %q, 0 or more", v)
@@ -1562,7 +1617,7 @@ func (c *Config) applyPipelinesEnv() error {
 		{"GOSIDIAN_PIPELINES_MAX_WAIT", &c.Pipelines.MaxWait},
 		{"GOSIDIAN_PIPELINES_MAX_SYNC_WAIT", &c.Pipelines.MaxSyncWait},
 	} {
-		if v := os.Getenv(d.env); v != "" {
+		if v := envValue(d.env); v != "" {
 			dur, err := time.ParseDuration(v)
 			if err != nil {
 				return fmt.Errorf("%s: %w", d.env, err)
@@ -1570,7 +1625,7 @@ func (c *Config) applyPipelinesEnv() error {
 			*d.dst = dur
 		}
 	}
-	if v := os.Getenv("GOSIDIAN_PIPELINES_MAX_LLM_TOKENS"); v != "" {
+	if v := envValue("GOSIDIAN_PIPELINES_MAX_LLM_TOKENS"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_PIPELINES_MAX_LLM_TOKENS: %w", err)
@@ -1587,7 +1642,7 @@ func (c *Config) applyPipelinesEnv() error {
 		{"GOSIDIAN_PIPELINES_MAX_INPUT_BYTES", &c.Pipelines.MaxInputBytes},
 		{"GOSIDIAN_PIPELINES_MAX_OUTPUT_BYTES", &c.Pipelines.MaxOutputBytes},
 	} {
-		if v := os.Getenv(n.env); v != "" {
+		if v := envValue(n.env); v != "" {
 			b, err := strconv.Atoi(v)
 			if err != nil || b <= 0 {
 				return fmt.Errorf("%s: %q is no number of bytes", n.env, v)
@@ -1613,36 +1668,36 @@ func (c *Config) applyPipelinesEnv() error {
 	}); err != nil {
 		return err
 	}
-	if v := os.Getenv("GOSIDIAN_PIPELINES_MAX_PLUGIN_FILES_BYTES"); v != "" {
+	if v := envValue("GOSIDIAN_PIPELINES_MAX_PLUGIN_FILES_BYTES"); v != "" {
 		b, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || b <= 0 {
 			return fmt.Errorf("GOSIDIAN_PIPELINES_MAX_PLUGIN_FILES_BYTES: %q is no number of bytes", v)
 		}
 		c.Pipelines.MaxPluginFilesBytes = b
 	}
-	if v := os.Getenv("GOSIDIAN_PIPELINES_STARLARK_STEPS"); v != "" {
+	if v := envValue("GOSIDIAN_PIPELINES_STARLARK_STEPS"); v != "" {
 		n, err := strconv.ParseUint(v, 10, 64)
 		if err != nil || n == 0 {
 			return fmt.Errorf("GOSIDIAN_PIPELINES_STARLARK_STEPS: %q is no number of steps", v)
 		}
 		c.Pipelines.StarlarkSteps = n
 	}
-	if v := os.Getenv("GOSIDIAN_PIPELINES_HTTP_ALLOWLIST"); v != "" {
+	if v := envValue("GOSIDIAN_PIPELINES_HTTP_ALLOWLIST"); v != "" {
 		c.Pipelines.HTTPAllowlist = listEnv(v)
 	}
-	if v := os.Getenv("GOSIDIAN_PIPELINES_PUBLIC_URL"); v != "" {
+	if v := envValue("GOSIDIAN_PIPELINES_PUBLIC_URL"); v != "" {
 		c.Pipelines.PublicURL = v
 	}
-	if v := os.Getenv("GOSIDIAN_PIPELINES_FILES_URL"); v != "" {
+	if v := envValue("GOSIDIAN_PIPELINES_FILES_URL"); v != "" {
 		c.Pipelines.FilesURL = v
 	}
-	if v := os.Getenv("GOSIDIAN_PIPELINES_MCP_URL"); v != "" {
+	if v := envValue("GOSIDIAN_PIPELINES_MCP_URL"); v != "" {
 		c.Pipelines.MCPURL = v
 	}
-	if v := os.Getenv("GOSIDIAN_PIPELINES_TIMEZONE"); v != "" {
+	if v := envValue("GOSIDIAN_PIPELINES_TIMEZONE"); v != "" {
 		c.Pipelines.Timezone = v
 	}
-	if v := os.Getenv("GOSIDIAN_PIPELINES_PLUGINS"); v != "" {
+	if v := envValue("GOSIDIAN_PIPELINES_PLUGINS"); v != "" {
 		plugins, err := parsePluginsEnv(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_PIPELINES_PLUGINS: %w", err)
@@ -1650,10 +1705,10 @@ func (c *Config) applyPipelinesEnv() error {
 		c.Pipelines.Plugins = mergePlugins(c.Pipelines.Plugins, plugins)
 	}
 	c.Pipelines.Plugins = mergePlugins(c.Pipelines.Plugins, pluginsFromEnv(os.Environ()))
-	if v := os.Getenv("GOSIDIAN_PIPELINES_LLM_URL"); v != "" {
-		p := LLMProvider{Name: "default", BaseURL: v, Model: os.Getenv("GOSIDIAN_PIPELINES_LLM_MODEL"), APIKeySecret: os.Getenv("GOSIDIAN_PIPELINES_LLM_KEY_SECRET"),
-			APIKeyEnv: os.Getenv("GOSIDIAN_PIPELINES_LLM_KEY_ENV"), Resources: listEnv(os.Getenv("GOSIDIAN_PIPELINES_LLM_RESOURCES"))}
-		if v := os.Getenv("GOSIDIAN_PIPELINES_LLM_MAX_CONCURRENT"); v != "" {
+	if v := envValue("GOSIDIAN_PIPELINES_LLM_URL"); v != "" {
+		p := LLMProvider{Name: "default", BaseURL: v, Model: envValue("GOSIDIAN_PIPELINES_LLM_MODEL"), APIKeySecret: envValue("GOSIDIAN_PIPELINES_LLM_KEY_SECRET"),
+			APIKeyEnv: envValue("GOSIDIAN_PIPELINES_LLM_KEY_ENV"), Resources: listEnv(envValue("GOSIDIAN_PIPELINES_LLM_RESOURCES"))}
+		if v := envValue("GOSIDIAN_PIPELINES_LLM_MAX_CONCURRENT"); v != "" {
 			n, err := strconv.Atoi(strings.TrimSpace(v))
 			if err != nil || n < 0 {
 				return fmt.Errorf("GOSIDIAN_PIPELINES_LLM_MAX_CONCURRENT: %q is not a number of calls", v)
@@ -1670,7 +1725,7 @@ func (c *Config) applyPipelinesEnv() error {
 			c.Pipelines.LLM = append([]LLMProvider{p}, c.Pipelines.LLM...)
 		}
 	}
-	if v := os.Getenv("GOSIDIAN_PIPELINES_RESOURCES"); v != "" {
+	if v := envValue("GOSIDIAN_PIPELINES_RESOURCES"); v != "" {
 		rs, err := parseResourcesEnv(v)
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_PIPELINES_RESOURCES: %w", err)
@@ -1779,7 +1834,7 @@ func (c *Config) applyAgentsEnv() error {
 		"GOSIDIAN_AGENTS_MAX_PROMPT_REPORT": &c.Agents.MaxPromptReport,
 		"GOSIDIAN_AGENTS_MAX_PROMPT_NOTES":  &c.Agents.MaxPromptNotes,
 	}) {
-		v := os.Getenv(env)
+		v := envValue(env)
 		if v == "" {
 			continue
 		}
@@ -1789,14 +1844,14 @@ func (c *Config) applyAgentsEnv() error {
 		}
 		*dst = n
 	}
-	if v := os.Getenv("GOSIDIAN_AGENTS_LEASE"); v != "" {
+	if v := envValue("GOSIDIAN_AGENTS_LEASE"); v != "" {
 		d, err := time.ParseDuration(strings.TrimSpace(v))
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_AGENTS_LEASE: %q is no duration", v)
 		}
 		c.Agents.Lease = d
 	}
-	if v := os.Getenv("GOSIDIAN_AGENTS_HOLD_MAX"); v != "" {
+	if v := envValue("GOSIDIAN_AGENTS_HOLD_MAX"); v != "" {
 		d, err := time.ParseDuration(strings.TrimSpace(v))
 		if err != nil {
 			return fmt.Errorf("GOSIDIAN_AGENTS_HOLD_MAX: %q is no duration", v)
@@ -1840,7 +1895,7 @@ func checkAgents(a AgentsConfig) error {
 		return fmt.Errorf("[agents] hold_max (GOSIDIAN_AGENTS_HOLD_MAX): %s is not between 1m and 24h", a.HoldMax)
 	case a.MaxReport < 4<<10 || a.MaxReport > 1<<20:
 		return fmt.Errorf("[agents] max_report (GOSIDIAN_AGENTS_MAX_REPORT): %d is not between 4096 and 1048576", a.MaxReport)
-	case a.MaxPromptReport < 1<<10 || a.MaxPromptReport > a.MaxReport:
+	case a.MaxPromptReport != 0 && (a.MaxPromptReport < 1<<10 || a.MaxPromptReport > a.MaxReport):
 		return fmt.Errorf("[agents] max_prompt_report (GOSIDIAN_AGENTS_MAX_PROMPT_REPORT): %d is not between 1024 and max_report (%d)", a.MaxPromptReport, a.MaxReport)
 	case a.MaxPromptNotes < 1<<10 || a.MaxPromptNotes > 1<<20:
 		return fmt.Errorf("[agents] max_prompt_notes (GOSIDIAN_AGENTS_MAX_PROMPT_NOTES): %d is not between 1024 and 1048576", a.MaxPromptNotes)
@@ -1893,20 +1948,20 @@ func pluginEnvName(plugin, setting string) string {
 func applyPluginEnv(ps []PluginConfig) error {
 	for i := range ps {
 		p := &ps[i]
-		if name := pluginEnvName(p.Name, "TOKEN"); os.Getenv(name) != "" {
+		if name := pluginEnvName(p.Name, "TOKEN"); envValue(name) != "" {
 			p.TokenEnv, p.TokenSecret = name, ""
 		}
-		if v := strings.TrimSpace(os.Getenv(pluginEnvName(p.Name, "ACCEPT"))); v != "" {
+		if v := strings.TrimSpace(envValue(pluginEnvName(p.Name, "ACCEPT"))); v != "" {
 			p.AcceptSHA = v
 		}
-		if v := strings.TrimSpace(os.Getenv(pluginEnvName(p.Name, "MAX_CONCURRENT"))); v != "" {
+		if v := strings.TrimSpace(envValue(pluginEnvName(p.Name, "MAX_CONCURRENT"))); v != "" {
 			n, err := strconv.Atoi(v)
 			if err != nil || n < 0 {
 				return fmt.Errorf("%s: %q is not a number of calls", pluginEnvName(p.Name, "MAX_CONCURRENT"), v)
 			}
 			p.MaxConcurrent = n
 		}
-		if v := os.Getenv(pluginEnvName(p.Name, "RESOURCES")); v != "" {
+		if v := envValue(pluginEnvName(p.Name, "RESOURCES")); v != "" {
 			p.Resources = listEnv(v)
 		}
 		if p.TokenEnv != "" && p.TokenSecret != "" {

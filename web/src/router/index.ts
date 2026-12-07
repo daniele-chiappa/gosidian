@@ -57,7 +57,13 @@ const routes: RouteRecordRaw[] = [
   },
   { path: '/tags', redirect: () => singleWindow('tags') },
   { path: '/graph', redirect: () => singleWindow('graph') },
-  { path: '/settings', redirect: () => singleWindow('settings') },
+  {
+    path: '/settings/:section?',
+    redirect: (to) => {
+      const s = String(to.params.section ?? '')
+      return singleWindow(s ? 'settings:' + encodeURIComponent(s) : 'settings')
+    },
+  },
   { path: '/trash', redirect: () => singleWindow('trash') },
   { path: '/runs', redirect: () => singleWindow('runs') },
   {

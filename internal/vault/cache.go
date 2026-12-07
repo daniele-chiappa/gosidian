@@ -24,9 +24,6 @@ type cacheEntry struct {
 }
 
 func newLoadCache(max int) *loadCache {
-	if max <= 0 {
-		max = 128
-	}
 	return &loadCache{
 		max:     max,
 		entries: make(map[string]*cacheEntry),
@@ -85,11 +82,4 @@ func (c *loadCache) Invalidate(path string) {
 		c.lru.Remove(e.elem)
 		delete(c.entries, path)
 	}
-}
-
-// Len is for tests / metrics.
-func (c *loadCache) Len() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.lru.Len()
 }

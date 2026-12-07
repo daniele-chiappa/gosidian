@@ -135,7 +135,16 @@ function query(cursor = '') {
 }
 
 let loadSeq = 0
+// What the list was last asked for: a filter set back to what it was asks
+// nothing (opening a folder empties the search and the status, and each
+// asked the list again after the folder's own load).
+let askedKey = ''
+const queryKey = () => JSON.stringify([dir.value, search.value, status.value])
+function loadIfChanged() {
+  if (queryKey() !== askedKey) void load()
+}
 async function load() {
+  askedKey = queryKey()
   const mine = ++loadSeq
   loading.value = true
   error.value = null
@@ -158,12 +167,22 @@ async function load() {
 
 async function more() {
   if (!next.value) return
+  // A search typed and not asked yet: the list shown is the one of before,
+  // and its next page with the new words is neither. The new list now.
+  if (queryKey() !== askedKey) {
+    void load()
+    return
+  }
+  // The list it continues: another folder, a search or a reload since, and
+  // its page belongs to none of them.
+  const mine = loadSeq
   try {
     const res = await listIN(props.project, query(next.value))
+    if (mine !== loadSeq) return
     files.value = [...files.value, ...res.files]
     next.value = res.next
   } catch (e) {
-    error.value = errorText(e, t, t('in.load_failed'))
+    if (mine === loadSeq) error.value = errorText(e, t, t('in.load_failed'))
   }
 }
 
@@ -405,8 +424,11 @@ sse.on('tree', (p) => {
   void reload()
 })
 
-watch(search, () => void load())
-watch(status, () => void load())
+// The search after a pause in the typing, as the search window does: each
+// key asked the whole list again.
+const searchSoon = useDebounceFn(loadIfChanged, 300)
+watch(search, () => void searchSoon())
+watch(status, loadIfChanged)
 // The access of a member arrives after a reload opens the window: what
 // needs write access loads when it does.
 watch(canWrite, (w) => {

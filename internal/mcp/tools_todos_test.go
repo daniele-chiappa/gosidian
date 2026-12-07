@@ -218,3 +218,13 @@ func TestPlanInfoFromFrontmatter_DispatchesByExtension(t *testing.T) {
 		t.Error("html doc note wrongly classified as a plan")
 	}
 }
+
+// A note that starts with a byte order mark has its frontmatter skipped as
+// any other: its YAML comments were taken for headings, its lines for the
+// body (IMP-258).
+func TestExtractTodos_FrontmatterAfterABOM(t *testing.T) {
+	got := extractTodos([]byte("\uFEFF---\ntitle: x\n# a comment\n---\n- [ ] task\n"))
+	if len(got) != 1 || got[0].ParentHeading != "" || got[0].Text != "task" {
+		t.Errorf("todos %+v, want one, task, under no heading", got)
+	}
+}

@@ -37,7 +37,7 @@ func TestFrontmatterDetectionConsistency(t *testing.T) {
 	for _, tc := range cases {
 		covered[strings.ToLower(filepath.Ext(tc.path))] = true
 		t.Run(tc.name, func(t *testing.T) {
-			_, idxTags, idxTitle, _ := extractForPath(tc.path, tc.body)
+			_, idxTags, idxTitle, _, _ := extractForPath(tc.path, tc.body)
 
 			fm := parser.ParseFrontmatterFields(parser.FrontmatterRawForPath(tc.path, []byte(tc.body)))
 			fmTitle, _ := fm["title"].(string)

@@ -628,6 +628,11 @@ describe('noteField', () => {
     expect(noteField('# no frontmatter\nlayout_file: x\n', 'layout_file')).toBe('')
     expect(noteField('---\r\nlayout_file: a.json\r\n---\r\n', 'layout_file')).toBe('a.json')
   })
+
+  it('reads the frontmatter after a byte order mark, as the server does (IMP-258)', () => {
+    expect(noteField('\uFEFF---\nlayout_file: a.json\n---\n', 'layout_file')).toBe('a.json')
+    expect(notePdfs('\uFEFF---\nlayout_pdf: r/attachments/c.pdf\n---\n')).toEqual([{ label: 'draft', path: 'r/attachments/c.pdf' }])
+  })
 })
 
 describe('noteTypeOf', () => {

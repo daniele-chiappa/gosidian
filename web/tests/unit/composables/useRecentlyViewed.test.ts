@@ -41,3 +41,20 @@ describe('useRecentlyViewed', () => {
     expect(r.entries.value.find((e) => e.path === 'n11.md')).toBeDefined()
   })
 })
+
+describe('useRecentlyViewed, kept after the component that first asked is gone', () => {
+  it('still saves a note opened once the sidebar was unmounted', async () => {
+    const { defineComponent, h, nextTick } = await import('vue')
+    const { mount } = await import('@vue/test-utils')
+    const { vi } = await import('vitest')
+    window.localStorage.clear()
+    // A fresh module: its first caller is a component, as in the app.
+    vi.resetModules()
+    const fresh = (await import('@/composables/useRecentlyViewed')).useRecentlyViewed
+    const first = mount(defineComponent({ setup: () => (fresh(), () => h('div')) }))
+    first.unmount()
+    fresh().record('late.md', 'Late')
+    await nextTick()
+    expect(window.localStorage.getItem('gosidian.recent')).toContain('late.md')
+  })
+})

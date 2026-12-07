@@ -8,7 +8,7 @@
  * The canvas loads on first use; a block that does not read shows its
  * code and why.
  */
-import { computed, defineAsyncComponent, inject, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, inject, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { fetchGraph, type GraphResponse } from '@/api/graph'
 import { errorText } from '@/api/errors'
@@ -38,20 +38,30 @@ const drawingLabel = computed(() =>
 )
 const selected = ref<{ label: string; text?: string; link?: string } | null>(null)
 
-async function load() {
+// What the block asks, as it is now: the preview keeps a block's component
+// when its YAML changes (its key is its place), and a graph read at the
+// mount alone kept drawing the old filters under the new code.
+const query = computed(() => {
   const spec = parsed.value.spec
-  if (!spec) return
+  return spec ? graphQuery(spec, noteProject.value) : null
+})
+let gen = 0
+async function load() {
+  const q = query.value
+  if (!q) return
+  const mine = ++gen
   loading.value = true
   error.value = null
   try {
-    data.value = await fetchGraph(graphQuery(spec, noteProject.value))
+    const g = await fetchGraph(q)
+    if (mine === gen) data.value = g
   } catch (e) {
-    error.value = errorText(e, t, t('graph.load_failed'))
+    if (mine === gen) error.value = errorText(e, t, t('graph.load_failed'))
   } finally {
-    loading.value = false
+    if (mine === gen) loading.value = false
   }
 }
-onMounted(() => void load())
+watch(() => JSON.stringify(query.value), () => void load(), { immediate: true })
 
 function openNote(path: string) {
   openWindow({ type: 'note', key: planciaKey('note', path), title: base(path), props: { path } })

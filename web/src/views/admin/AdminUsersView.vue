@@ -219,16 +219,22 @@ async function submitCreate() {
   }
 }
 
+// Only the last list asked is shown: after actions close together, an
+// older list landing last put back the accounts as they were.
+let loadGen = 0
 async function load() {
+  const mine = ++loadGen
   loading.value = true
   error.value = null
   try {
-    users.value = await listUsers()
+    const list = await listUsers()
+    if (mine !== loadGen) return
+    users.value = list
     loaded.value = true
   } catch (e) {
-    error.value = errorText(e, t, t('admin.users.load_failed'))
+    if (mine === loadGen) error.value = errorText(e, t, t('admin.users.load_failed'))
   } finally {
-    loading.value = false
+    if (mine === loadGen) loading.value = false
   }
   // A role or a flag changed: the open preview follows (BUG-116, S6-8).
   if (expanded.value) await loadAccess(expanded.value)
@@ -258,6 +264,9 @@ async function changeRole(u: AdminUser, role: string, select?: HTMLSelectElement
     await load()
   } catch (e) {
     error.value = errorText(e, t, t('admin.users.role_failed'))
+    // The table is in ScrollRegion's slot, which the error does not draw
+    // again: the select showed the role refused.
+    if (select) select.value = u.role
   }
 }
 
@@ -288,12 +297,14 @@ async function provisionPersonal(u: AdminUser) {
   }
 }
 
-async function changeTotpPolicy(u: AdminUser, policy: string) {
+async function changeTotpPolicy(u: AdminUser, policy: string, select?: HTMLSelectElement) {
   try {
     await updateUserTOTPPolicy(u.id, policy)
     await load()
   } catch (e) {
     error.value = errorText(e, t, t('admin.users.totp_policy_failed'))
+    // As the role's: the policy refused stayed on show.
+    if (select) select.value = u.totp_policy || ''
   }
 }
 
@@ -486,7 +497,7 @@ onMounted(load)
                   class="h-control-sm py-0 text-xs rounded bg-bg-elevated border border-border-input px-2 focus:outline-none focus:ring-1 focus:ring-focus"
                   :value="u.totp_policy || ''"
                   :aria-label="t('admin.users.totp_policy_of', { name: u.username })"
-                  @change="changeTotpPolicy(u, ($event.target as HTMLSelectElement).value)"
+                  @change="changeTotpPolicy(u, ($event.target as HTMLSelectElement).value, $event.target as HTMLSelectElement)"
                 >
                   <option value="">{{ t('admin.users.totp_inherit') }}</option>
                   <option value="enabled">{{ t('admin.users.totp_required') }}</option>

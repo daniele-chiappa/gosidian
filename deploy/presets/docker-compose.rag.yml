@@ -52,10 +52,10 @@ services:
       GOSIDIAN_PLUGIN_DOCLING_ACCEPT: 9a27f660369b
       GOSIDIAN_PLUGIN_IMAGES_URL: http://images:8000/mcp
       GOSIDIAN_PLUGIN_IMAGES_TOKEN: ${IMAGES_TOKEN:?run ./init.sh first}
-      GOSIDIAN_PLUGIN_IMAGES_ACCEPT: 56068bb08fd6
+      GOSIDIAN_PLUGIN_IMAGES_ACCEPT: 80e322b37cbf
       GOSIDIAN_PLUGIN_CHAT_URL: http://chat:8000/mcp
       GOSIDIAN_PLUGIN_CHAT_TOKEN: ${CHAT_TOKEN:?run ./init.sh first}
-      GOSIDIAN_PLUGIN_CHAT_ACCEPT: dc626b80dc55
+      GOSIDIAN_PLUGIN_CHAT_ACCEPT: 32577b2d1ed6
       GOSIDIAN_PLUGIN_DATABASE_URL: http://database:8000/mcp
       GOSIDIAN_PLUGIN_DATABASE_TOKEN: ${DATABASE_TOKEN:?run ./init.sh first}
 
@@ -77,7 +77,7 @@ services:
 
   # Images without loss: PNG optimized or WebP, TIFF to PNG.
   images:
-    image: ghcr.io/daniele-chiappa/gosidian-images:0.2.5
+    image: ghcr.io/daniele-chiappa/gosidian-images:0.2.6
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -94,7 +94,7 @@ services:
   # served to the browsers of who chats, so CHAT_PUBLIC_URL is the address
   # they reach it at.
   chat:
-    image: ghcr.io/daniele-chiappa/gosidian-chat:0.5.5
+    image: ghcr.io/daniele-chiappa/gosidian-chat:0.5.6
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -110,7 +110,7 @@ services:
   # The chunks and their embeddings, in Qdrant; the endpoint and the model
   # of the embeddings come from .env through database.yaml.
   database:
-    image: ghcr.io/daniele-chiappa/gosidian-database:0.6.5
+    image: ghcr.io/daniele-chiappa/gosidian-database:0.6.6
     restart: unless-stopped
     depends_on:
       - qdrant

@@ -3,13 +3,18 @@
 // everything else (order, comments, quoting, blank lines, line endings) stays
 // as written.
 //
-// The vault reads frontmatter twice: the index and most tools through the
-// line-based reader of package parser, database schemas through yaml.v3
-// (IMP-138). A value is written only in a form that both read back
-// unchanged, and SetKeys checks it with both before touching the note.
+// The vault reads frontmatter two ways: the index and most tools through
+// package parser, which reads it as yaml.Node and line by line when it is
+// not valid YAML (IMP-138), database schemas by decoding it with yaml.v3. A
+// value is written only in a form that both read back unchanged, and
+// SetKeys checks each line it writes with both before touching the note; in
+// a frontmatter that is not valid YAML, which the line reader reads, it
+// reads every value back with that reader, which splits a list item at a
+// comma and does not unescape one, and refuses what it reads otherwise.
 package frontmatter
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
@@ -32,6 +37,9 @@ type Field struct {
 	Key   string
 	Value any
 }
+
+// bom is the UTF-8 byte order mark some editors write first in a file.
+var bom = []byte("\uFEFF")
 
 // ErrUnterminated reports a frontmatter block with no closing ---.
 var ErrUnterminated = errors.New("frontmatter block is not closed")
@@ -70,9 +78,21 @@ var (
 // the vault's notes are written; a note without frontmatter gets one when set
 // is not empty.
 // Nothing is changed when any key fails: the error is a *ValueError, a
-// *ComplexError or ErrUnterminated.
+// *ComplexError or ErrUnterminated. A byte order mark at the start stays
+// there, and the frontmatter edited is the one after it, which the readers
+// read (IMP-258).
 func SetKeys(content []byte, set []Field, unset []string) ([]byte, error) {
-	type write struct{ key, line string }
+	if rest, ok := bytes.CutPrefix(content, bom); ok {
+		out, err := SetKeys(rest, set, unset)
+		if err != nil {
+			return nil, err
+		}
+		return append(slices.Clip(bom), out...), nil
+	}
+	type write struct {
+		key, line string
+		want      any // what the readers must return (encodeLine)
+	}
 	var writes []write
 	seen := map[string]bool{}
 	for _, f := range set {
@@ -83,11 +103,11 @@ func SetKeys(content []byte, set []Field, unset []string) ([]byte, error) {
 			return nil, &ValueError{f.Key, "set twice"}
 		}
 		seen[f.Key] = true
-		line, err := encodeLine(f.Key, f.Value)
+		line, want, err := encodeLine(f.Key, f.Value)
 		if err != nil {
 			return nil, err
 		}
-		writes = append(writes, write{f.Key, line})
+		writes = append(writes, write{f.Key, line, want})
 	}
 	for _, k := range unset {
 		if !keyRe.MatchString(k) {
@@ -200,15 +220,17 @@ func SetKeys(content []byte, set []Field, unset []string) ([]byte, error) {
 	// The lines written are checked one by one; this catches an edit that
 	// breaks a frontmatter that was valid YAML as a whole.
 	after := strings.Join(raw, "\n")
-	if validYAML(strings.Join(lines[1:closing], "\n")) && !validYAML(after) {
+	afterOK := validYAML(after)
+	if !afterOK && validYAML(strings.Join(lines[1:closing], "\n")) {
 		return nil, fmt.Errorf("frontmatter edit would leave invalid YAML")
 	}
-	// A frontmatter that is not valid YAML is read line by line, which splits
-	// a list item at its comma.
-	if !validYAML(after) {
-		for _, f := range set {
-			if commaItem(f.Value) {
-				return nil, &ValueError{f.Key, "a list item holds a comma, which only a valid YAML frontmatter keeps whole: fix the frontmatter's YAML first"}
+	// A frontmatter that is not valid YAML is read line by line, and that
+	// reader splits a list item at a comma and does not unescape one with a
+	// quote or a backslash: each value must read back from the whole of it.
+	if !afterOK {
+		for _, w := range writes {
+			if !lineReads(w.key, after, w.want) {
+				return nil, &ValueError{w.key, "the frontmatter is not valid YAML, so it is read line by line, and that reader would read this value otherwise (a list item with a comma, a quote or a backslash): fix the frontmatter's YAML first"}
 			}
 		}
 	}
@@ -282,9 +304,10 @@ func (e *entry) editable(lines []string) bool {
 	return true
 }
 
-// encodeLine writes key and value as one frontmatter line and checks that
-// both readers read the value back.
-func encodeLine(key string, v any) (string, error) {
+// encodeLine writes key and value as one frontmatter line, checks that both
+// readers read the value back from it, and returns that value as the readers
+// give it.
+func encodeLine(key string, v any) (string, any, error) {
 	var enc string
 	var want any // what the readers must return: string, bool, float64, []string or nil
 	switch x := v.(type) {
@@ -297,7 +320,7 @@ func encodeLine(key string, v any) (string, error) {
 		enc, want = strconv.FormatInt(x, 10), float64(x)
 	case float64:
 		if math.IsNaN(x) || math.IsInf(x, 0) {
-			return "", &ValueError{key, "not a finite number"}
+			return "", nil, &ValueError{key, "not a finite number"}
 		}
 		enc, want = strconv.FormatFloat(x, 'f', -1, 64), x
 	case string:
@@ -305,7 +328,7 @@ func encodeLine(key string, v any) (string, error) {
 	case []string:
 		var err error
 		if enc, err = list(key, x); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		want = x
 	case []any:
@@ -319,25 +342,25 @@ func encodeLine(key string, v any) (string, error) {
 			case float64:
 				items[i] = strconv.FormatFloat(y, 'f', -1, 64)
 			default:
-				return "", &ValueError{key, fmt.Sprintf("list items must be strings, not %T", e)}
+				return "", nil, &ValueError{key, fmt.Sprintf("list items must be strings, not %T", e)}
 			}
 		}
 		var err error
 		if enc, err = list(key, items); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		want = items
 	default:
-		return "", &ValueError{key, fmt.Sprintf("unsupported value of type %T", v)}
+		return "", nil, &ValueError{key, fmt.Sprintf("unsupported value of type %T", v)}
 	}
 	line := key + ":"
 	if enc != "" {
 		line += " " + enc
 	}
 	if !readsBack(key, line, want) {
-		return "", &ValueError{key, "the value cannot be written so that every reader reads it back"}
+		return "", nil, &ValueError{key, "the value cannot be written so that every reader reads it back"}
 	}
-	return line, nil
+	return line, want, nil
 }
 
 // scalar writes s plain when YAML reads it back as the same string (a date
@@ -486,24 +509,6 @@ func lineReads(key, line string, want any) bool {
 		return fields[key] == strconv.FormatBool(w)
 	case float64:
 		return fields[key] == strconv.FormatFloat(w, 'f', -1, 64)
-	}
-	return false
-}
-
-func commaItem(v any) bool {
-	switch x := v.(type) {
-	case []string:
-		for _, it := range x {
-			if strings.Contains(it, ",") {
-				return true
-			}
-		}
-	case []any:
-		for _, it := range x {
-			if s, ok := it.(string); ok && strings.Contains(s, ",") {
-				return true
-			}
-		}
 	}
 	return false
 }

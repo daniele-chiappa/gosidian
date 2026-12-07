@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/pquerna/otp/totp"
+
+	"github.com/gosidian/gosidian/internal/statefile"
 )
 
 // enrolWithCodes provisions an owner with TOTP under the optional mode and
@@ -249,4 +251,58 @@ func TestRecoveryCodes_LDAPAccount(t *testing.T) {
 	if got := res.User.RecoveryCodesRemaining(); got != RecoveryCodeCount-1 {
 		t.Errorf("remaining = %d", got)
 	}
+}
+
+// failSaves makes every save of the accounts fail until the test ends.
+func failSaves(t *testing.T) {
+	t.Helper()
+	orig := writeAccounts
+	writeAccounts = func(string, []byte, os.FileMode) (statefile.Stamp, error) {
+		return statefile.Stamp{}, errors.New("disk full")
+	}
+	t.Cleanup(func() { writeAccounts = orig })
+}
+
+// A save that fails leaves the memory as the file is (IMP-250): a new set
+// of recovery codes, never shown, made the old ones useless in this
+// process; an enrolment kept a secret the file did not have; a reset
+// dropped one the file still had.
+func TestRecoveryCodes_AFailedSaveChangesNothing(t *testing.T) {
+	s := newStore(t)
+	id, secret, codes := enrolWithCodes(t, s)
+
+	t.Run("a new set", func(t *testing.T) {
+		failSaves(t)
+		if _, err := s.GenerateRecoveryCodes(id); err == nil {
+			t.Fatal("the save did not fail")
+		}
+		writeAccounts = statefile.Write
+		if ok, err := s.consumeRecoveryCode(id, normalizeRecoveryCode(codes[0])); !ok || err != nil {
+			t.Errorf("an old code after a failed renewal: %v %v", ok, err)
+		}
+	})
+
+	t.Run("a reset", func(t *testing.T) {
+		failSaves(t)
+		if err := s.ResetTOTP(id); err == nil {
+			t.Fatal("the save did not fail")
+		}
+		if u, _ := s.UserByID(id); u == nil || u.TOTPSec != secret || len(u.RecoveryCodes) != RecoveryCodeCount {
+			t.Errorf("after a failed reset: secret kept %v, %d codes", u != nil && u.TOTPSec == secret, len(u.RecoveryCodes))
+		}
+	})
+
+	t.Run("an enrolment", func(t *testing.T) {
+		writeAccounts = statefile.Write
+		if err := s.ResetTOTP(id); err != nil {
+			t.Fatal(err)
+		}
+		failSaves(t)
+		if _, err := s.EnrollTOTP(id, secret); err == nil {
+			t.Fatal("the save did not fail")
+		}
+		if u, _ := s.UserByID(id); u == nil || u.TOTPSec != "" || len(u.RecoveryCodes) != 0 {
+			t.Errorf("after a failed enrolment: a secret %v, %d codes", u != nil && u.TOTPSec != "", len(u.RecoveryCodes))
+		}
+	})
 }

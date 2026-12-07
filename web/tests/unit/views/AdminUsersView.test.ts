@@ -22,7 +22,7 @@ vi.mock('@/api/access', async (orig) => ({
   getUserAccess: vi.fn(),
 }))
 
-import { listUsers, updateUserRole } from '@/api/admin'
+import { listUsers, updateUserRole, updateUserTOTPPolicy } from '@/api/admin'
 import { getUserAccess } from '@/api/access'
 import { confirmAction } from '@/composables/useConfirm'
 import AdminUsersView from '@/views/admin/AdminUsersView.vue'
@@ -105,5 +105,21 @@ describe('AdminUsersView', () => {
     await select.setValue('guest')
     await flushPromises()
     expect(updateUserRole).toHaveBeenCalledWith('alice', 'guest')
+  })
+
+  it('shows the saved role and TOTP policy again when a change is refused', async () => {
+    vi.mocked(updateUserRole).mockRejectedValue(new Error('no'))
+    vi.mocked(updateUserTOTPPolicy).mockRejectedValue(new Error('no'))
+    vi.mocked(confirmAction).mockResolvedValue(true)
+    const w = mountView()
+    await flushPromises()
+    const role = () => w.find('select[aria-label^="Role"]')
+    const totp = () => w.findAll('select').find((s) => s.find('option[value="enabled"]').exists())!
+    await role().setValue('guest')
+    await flushPromises()
+    expect((role().element as HTMLSelectElement).value).toBe('member')
+    await totp().setValue('enabled')
+    await flushPromises()
+    expect((totp().element as HTMLSelectElement).value).toBe('')
   })
 })

@@ -3,7 +3,9 @@
  * browser tab: the tree, the effective-access map, the uploads into IN on
  * their way, the recently-viewed notes,
  * the persisted window layout and the cut view's rules (which name projects
- * and collections) and the drafts kept in the browser (BUG-142) all belong
+ * and collections), the folders open in the tree and the folded row views
+ * (which name folders and databases), and the drafts kept in the browser
+ * (BUG-142) all belong
  * to whoever was signed in, and showing them — even for the few hundred milliseconds it takes the new
  * account's requests to land — leaks project and note names across accounts.
  *
@@ -26,6 +28,10 @@ const PLANCIA_STORAGE_KEY = 'gosidian.plancia'
 export const CUT_STORAGE_PREFIX = 'gosidian.cut.'
 /** The drafts kept in the browser, one key per account and note (noteDraft). */
 export const DRAFT_STORAGE_PREFIX = 'gosidian.draft.'
+/** The folders open in the tree, one key per folder (TreeNode). */
+export const TREE_OPEN_PREFIX = 'gosidian.tree.open:'
+/** The databases whose row views are folded (RowViews). */
+export const ROW_VIEWS_FOLDED_KEY = 'gosidian.rowViews.folded'
 
 export function resetSessionState(): void {
   useTreeStore().invalidateAll()
@@ -36,11 +42,13 @@ export function resetSessionState(): void {
   cancelAll()
   try {
     localStorage.removeItem(PLANCIA_STORAGE_KEY)
+    localStorage.removeItem(ROW_VIEWS_FOLDED_KEY)
     // Collected first: removing a key while walking them shifts the indexes.
     const gone: string[] = []
+    const prefixes = [CUT_STORAGE_PREFIX, DRAFT_STORAGE_PREFIX, TREE_OPEN_PREFIX]
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i)
-      if (k?.startsWith(CUT_STORAGE_PREFIX) || k?.startsWith(DRAFT_STORAGE_PREFIX)) gone.push(k)
+      if (k && prefixes.some((p) => k.startsWith(p))) gone.push(k)
     }
     for (const k of gone) localStorage.removeItem(k)
   } catch {

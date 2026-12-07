@@ -20,6 +20,17 @@ vi.mock('@/composables/useRecentlyViewed', () => ({ useRecentlyViewed: () => rec
 // The app a plugin offers for a page layout (IMP-226): none unless a test says.
 const apps = vi.hoisted(() => ({ forType: vi.fn(async (_type: string): Promise<unknown> => null) }))
 vi.mock('@/composables/pluginApps', () => ({ appForType: apps.forType }))
+// The palette's events, for a test to say the vault changed.
+const sse = vi.hoisted(() => ({ handlers: {} as Record<string, () => void> }))
+vi.mock('@/composables/useSSE', () => ({
+  useSSE: () => ({
+    on: (topic: string, fn: () => void) => {
+      sse.handlers[topic] = fn
+      return () => {}
+    },
+  }),
+}))
+const vaultChanged = () => sse.handlers.tree?.()
 
 import { fetchCommandPalette } from '@/api/commandPalette'
 import CommandPalette from '@/components/layout/CommandPalette.vue'
@@ -37,7 +48,7 @@ const ctrlK = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k'
 describe('CommandPalette', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it('reads the list again at each opening, showing the old one meanwhile', async () => {
+  it('reads the list again at an opening after the vault changed, showing the old one meanwhile', async () => {
     vi.mocked(fetchCommandPalette).mockResolvedValueOnce(data('First'))
     const w = mount(CommandPalette, { global: { plugins: [i18n()] }, attachTo: document.body })
     ctrlK()
@@ -45,6 +56,14 @@ describe('CommandPalette', () => {
     expect(document.body.textContent).toContain('First')
     ctrlK() // closes
     await flushPromises()
+    // Nothing changed: the same list, nothing asked.
+    ctrlK()
+    await flushPromises()
+    ctrlK()
+    await flushPromises()
+    expect(fetchCommandPalette).toHaveBeenCalledTimes(1)
+    // A note's title or tags changed: its event is on the note topic.
+    sse.handlers.note!()
 
     let release: (d: CommandPaletteData) => void = () => {}
     vi.mocked(fetchCommandPalette).mockReturnValueOnce(new Promise((r) => (release = r)))
@@ -64,6 +83,7 @@ describe('CommandPalette', () => {
     ctrlK()
     await flushPromises()
     ctrlK() // closes
+    vaultChanged()
     let release: (d: CommandPaletteData) => void = () => {}
     vi.mocked(fetchCommandPalette).mockReturnValueOnce(new Promise((r) => (release = r)))
     ctrlK()
@@ -341,7 +361,7 @@ describe('CommandPalette, a new page layout (IMP-226)', () => {
   it('offers it when an app opens it, in the folder of the note in view (IMP-232)', async () => {
     apps.forType.mockResolvedValue({ note_type: 'layout', status: 'ok' })
     recent.entries.value = [{ path: 'rivista/numeri/n1.md' }]
-    windows.focused = { type: 'app', props: { path: 'rivista/libretti/uno.md' } }
+    windows.focused = { type: 'app', props: { path: 'rivista/opuscoli/uno.md' } }
     vi.mocked(fetchCommandPalette).mockResolvedValue(data('Bravo'))
     const w = mount(CommandPalette, { global: { plugins: [i18n()] }, attachTo: document.body })
     ctrlK()
@@ -353,7 +373,7 @@ describe('CommandPalette, a new page layout (IMP-226)', () => {
     option.click()
     await flushPromises()
     expect(windows.open).toHaveBeenCalledWith(
-      expect.objectContaining({ key: planciaKey('create', 'rivista/libretti'), props: { path: 'rivista/libretti', startKind: 'layout' } }),
+      expect.objectContaining({ key: planciaKey('create', 'rivista/opuscoli'), props: { path: 'rivista/opuscoli', startKind: 'layout' } }),
     )
     windows.focused = null
     w.unmount()

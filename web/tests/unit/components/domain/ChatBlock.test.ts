@@ -22,6 +22,16 @@ import MarkdownPreview from '@/components/domain/MarkdownPreview.vue'
 import { hasChat, splitViews } from '@/components/views/segments'
 
 const i18n = () => createI18n({ legacy: false, locale: 'en', messages: { en: enUI } })
+// The preview loads a chat block when a note has one: until its state shows.
+async function mountChat() {
+  const w = mount(MarkdownPreview, {
+    props: { html, notePath: 'p/bots/docs.md' },
+    global: { plugins: [i18n()], provide: { openWindow: vi.fn() } },
+  })
+  await vi.waitFor(() => expect(w.find('[data-chat-state], [role="alert"]').exists()).toBe(true))
+  await flushPromises()
+  return w
+}
 const html = '<p>The bot.</p><pre><code class="language-chat">pipeline: pipelines/chat\ntitle: Docs\n</code></pre>'
 
 const configured = {
@@ -48,11 +58,7 @@ describe('ChatBlock (IMP-191)', () => {
   it('shows where the bot stands, opens its chat with a signed token, and gives the code for a site', async () => {
     api.status.mockResolvedValue(configured)
     api.token.mockResolvedValue({ token: 'a.b.c', bot: 'docs', embed_url: 'https://chat.example.com/embed/docs', expires: '' })
-    const w = mount(MarkdownPreview, {
-      props: { html, notePath: 'p/bots/docs.md' },
-      global: { plugins: [i18n()], provide: { openWindow: vi.fn() } },
-    })
-    await flushPromises()
+    const w = await mountChat()
     expect(api.status).toHaveBeenCalledWith('p/bots/docs.md')
     expect(w.find('[data-chat-state]').text()).toContain('Configured in the plugin chat')
     await w.find('[data-chat-open]').trigger('click')
@@ -69,11 +75,7 @@ describe('ChatBlock (IMP-191)', () => {
   it('says why a bot is not configured, and configures it again on demand', async () => {
     api.status.mockResolvedValue({ ...configured, state: { ...configured.state, configured: false, error: 'plugin chat: down' } })
     api.configure.mockResolvedValue({ state: configured.state })
-    const w = mount(MarkdownPreview, {
-      props: { html, notePath: 'p/bots/docs.md' },
-      global: { plugins: [i18n()], provide: { openWindow: vi.fn() } },
-    })
-    await flushPromises()
+    const w = await mountChat()
     expect(w.find('[data-chat-state]').text()).toContain('Not configured: plugin chat: down')
     expect(w.find('[data-chat-open]').exists()).toBe(false)
     api.status.mockResolvedValue(configured)
@@ -85,11 +87,7 @@ describe('ChatBlock (IMP-191)', () => {
 
   it('lists the problems of a block that does not read', async () => {
     api.status.mockResolvedValue({ ...configured, state: undefined, problems: [{ line: 9, message: 'pipeline names the pipeline' }] })
-    const w = mount(MarkdownPreview, {
-      props: { html, notePath: 'p/bots/docs.md' },
-      global: { plugins: [i18n()], provide: { openWindow: vi.fn() } },
-    })
-    await flushPromises()
+    const w = await mountChat()
     expect(w.find('[role="alert"]').text()).toBe('The block does not read: line 9: pipeline names the pipeline')
   })
 })

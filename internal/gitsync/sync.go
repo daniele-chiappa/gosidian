@@ -179,7 +179,8 @@ func (s *Sync) SetProjects(p *projects.Store) {
 
 // SetStateDir names the state dir's vault-relative path (vault.Vault's
 // StateDirInside) so the managed .gitignore leaves it out; "" when the state
-// dir is outside the vault. The default, .gosidian, has its line already.
+// dir is outside the vault. The default, .gosidian, has its line already,
+// and untrackIgnored takes it out of the index in any case.
 // Safe to call before Start.
 func (s *Sync) SetStateDir(rel string) {
 	if rel == ".gosidian" {
@@ -411,38 +412,64 @@ func hasCorruptionSignature(s string) bool {
 // optional push) is executed. Changes that keep coming push it back up to
 // the max wait after the first of them, not further: they would hold the
 // commit back as long as they come (BUG-151). Safe to call from multiple
-// goroutines.
+// goroutines. After the stop it starts no timer, but what it asks for is
+// pending, for the Flush of the shutdown (IMP-253).
 func (s *Sync) TriggerCommit() {
 	if !s.cfg.Enabled {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.stopped || s.initFailed {
+	if s.initFailed {
 		return
 	}
 	s.pending = true
+	if s.stopped {
+		return
+	}
 	if s.timer != nil {
 		s.timer.Stop()
 	}
 	s.schedule()
 }
 
+// TriggerCommitFor is the watcher's word that rel changed on disk. A
+// change a write recorded and not yet committed accounts for is that
+// write's echo: it asks for the commit as the write did (RequestCommit),
+// without pushing it back. The echo came a few milliseconds after the
+// write and started the debounce again, a whole debounce more for every
+// write made through gosidian (IMP-253). Any other change pushes the
+// commit back, as TriggerCommit does.
+func (s *Sync) TriggerCommitFor(rel string) {
+	if !s.cfg.Enabled {
+		return
+	}
+	s.mu.Lock()
+	echo := slices.ContainsFunc(s.writes, func(w write) bool { return w.covers(rel) })
+	s.mu.Unlock()
+	if echo {
+		s.RequestCommit()
+		return
+	}
+	s.TriggerCommit()
+}
+
 // RequestCommit asks for the debounced commit as TriggerCommit does, but
 // leaves alone one already on its way: a write recorded must not push back
 // the commit the watcher asked for, or writes that keep coming would hold
-// it back (BUG-148). Safe to call from multiple goroutines.
+// it back (BUG-148). Safe to call from multiple goroutines. After the stop,
+// as TriggerCommit, it starts no timer and leaves the commit pending.
 func (s *Sync) RequestCommit() {
 	if !s.cfg.Enabled {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.stopped || s.initFailed {
+	if s.initFailed {
 		return
 	}
 	s.pending = true
-	if s.timer == nil {
+	if s.timer == nil && !s.stopped {
 		s.schedule()
 	}
 }
@@ -957,7 +984,11 @@ func firstLine(s string) string {
 // with every change (BUG-098, BUG-115 S5-5). The files stay on disk; the
 // history keeps what was pushed.
 func (s *Sync) untrackIgnored() error {
-	want := map[string]bool{}
+	// .gosidian, the default state dir, whatever the state dir is: the
+	// managed .gitignore always names it, and SetStateDir leaves it out of
+	// stateRel only for that line. Without it here, a vault that had
+	// committed it kept pushing the push token and the accounts (IMP-251).
+	want := map[string]bool{".gosidian": true}
 	if s.stateRel != "" {
 		want[s.stateRel] = true
 	}
@@ -1023,8 +1054,24 @@ func (s *Sync) push(ctx context.Context, refs ...string) error {
 			return fmt.Errorf("git push: %w", err)
 		}
 	}
-	args := append([]string{"push", "-q", "--follow-tags", "origin", s.cfg.Branch}, refs...)
+	// At most git.push_timeout: a remote that stopped answering held the
+	// push, and the commits' lock with it, for good (IMP-251). Over HTTP
+	// git's own limit comes first: a remote that sends nothing for half
+	// that time ends the push with git's message, and git ends and reaps
+	// its helper itself. The timeout is for the rest, ssh or a push still
+	// going at the limit, where gitIn kills the whole process group; the
+	// helpers it kills, orphans of the server, wait for an init to reap
+	// them.
+	d := s.cfg.PushWait()
+	stall := max(1, int(d.Seconds()/2))
+	args := append([]string{"-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=" + strconv.Itoa(stall),
+		"push", "-q", "--follow-tags", "origin", s.cfg.Branch}, refs...)
+	ctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
 	if err := s.runEnv(ctx, env, args...); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("git push: stopped after %s (git.push_timeout)", d)
+		}
 		return fmt.Errorf("git push: %w", err)
 	}
 	return nil
@@ -1109,6 +1156,15 @@ func (s *Sync) runEnv(ctx context.Context, env []string, args ...string) error {
 func gitIn(ctx context.Context, dir string, env []string, stdin string, args ...string) (string, error) {
 	c := exec.CommandContext(ctx, "git", args...)
 	c.Dir = dir
+	if _, ok := ctx.Deadline(); ok {
+		// A command with a time limit, the push: at the limit the whole
+		// process group goes, git and the helper it started for the
+		// remote (git-remote-http, ssh), which held the pipes and kept Wait
+		// waiting; and Wait lets go of the pipes 5 s after in any case
+		// (IMP-251).
+		stopGroup(c)
+		c.WaitDelay = 5 * time.Second
+	}
 	if len(env) > 0 {
 		c.Env = append(os.Environ(), env...)
 	}

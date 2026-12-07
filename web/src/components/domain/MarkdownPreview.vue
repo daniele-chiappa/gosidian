@@ -23,8 +23,9 @@
  * Views (IMP-127 phase 5): given the note's views as data (`views`, from
  * /api/v1/preview), a table view is shown by ViewTable, whose cells edit
  * the rows, and a board view by ViewBoard, whose cards move between columns;
- * a count view shows its number with ViewCount, and a list view keeps the
- * HTML the server rendered. A `=count(…)` value in the text arrives as a
+ * a count view shows its number with ViewCount, a chart view its drawing
+ * with ViewChart, and a list view keeps the HTML the server rendered. A
+ * `=count(…)` value in the text arrives as a
  * <span class="gosidian-count">, styled here. Each view
  * sits in its `<div class="gosidian-view" data-view="N">` placeholder. An
  * embed (`![[note#Heading]]`) arrives as the included text between a
@@ -70,15 +71,20 @@ import { errorText } from '@/api/errors'
 import { useAccessStore } from '@/stores/access'
 import { i18n } from '@/locales'
 import DiagramBlock from './DiagramBlock.vue'
-import PipelineBlock from './PipelineBlock.vue'
-import GraphBlock from './GraphBlock.vue'
-import ChatBlock from './ChatBlock.vue'
-import CalendarBlock from './CalendarBlock.vue'
-import { findFencedBlocks, linkTarget } from './calendarBlocks'
+import { findFencedBlocks, linkTarget } from './fencedBlocks'
+// The blocks of the optional parts, loaded with the first note that has
+// one: imported here, every note window carried them, and the YAML
+// library with the graph's and the calendar's.
+const PipelineBlock = defineAsyncComponent(() => import('./PipelineBlock.vue'))
+const GraphBlock = defineAsyncComponent(() => import('./GraphBlock.vue'))
+const ChatBlock = defineAsyncComponent(() => import('./ChatBlock.vue'))
+const CalendarBlock = defineAsyncComponent(() => import('./CalendarBlock.vue'))
 import { usePreviewLinks } from './usePreviewLinks'
 
 // A board is in few notes: its code loads with the first one (IMP-216).
 const ViewBoard = defineAsyncComponent(() => import('@/components/views/ViewBoard.vue'))
+// So is a chart (IMP-171).
+const ViewChart = defineAsyncComponent(() => import('@/components/views/ViewChart.vue'))
 
 // notePath: the note the HTML belongs to, which relative links start from.
 // compact: a pane beside or under the editor, set in the smaller type scale
@@ -117,7 +123,7 @@ const segments = computed(() =>
 )
 
 /** The view at a placeholder's index, when a component of kind `as` shows it. */
-function viewAs(index: number, as: 'table' | 'board' | 'count'): ViewData | undefined {
+function viewAs(index: number, as: 'table' | 'board' | 'count' | 'chart'): ViewData | undefined {
   const v = props.views?.[index]
   return v && !v.error && v.as === as ? v : undefined
 }
@@ -134,6 +140,12 @@ function canEditDiagram(s: DiagramSegment | MermaidSegment | PipelineSegment | C
   return !!path && access.canWrite(path)
 }
 
+// Why «Edit» of a diagram or a calendar opened nothing: the note did not
+// load, or the block is no longer in it. Said, not a click that did
+// nothing.
+const editError = ref('')
+const tt = i18n.global.t
+
 /**
  * Opens a diagram in the diagram window: its block found in the text of the
  * note it is written in, by its YAML and how many blocks of the same text
@@ -142,13 +154,23 @@ function canEditDiagram(s: DiagramSegment | MermaidSegment | PipelineSegment | C
 async function editDiagram(s: DiagramSegment) {
   const path = s.origin === undefined ? props.notePath : s.origin
   if (!path) return
-  const [{ findDiagramBlocks }, note] = await Promise.all([import('./diagramView'), getNote(path)])
-  const same = (a: string) => a === s.source || a.trimEnd() === s.source.trimEnd()
-  const blocks = findDiagramBlocks(note.content)
-    .map((b, i) => ({ b, i }))
-    .filter((x) => same(x.b.source))
-  const hit = blocks[s.occurrence] ?? blocks[0]
-  if (!hit) return
+  editError.value = ''
+  let hit: { i: number } | undefined
+  try {
+    const [{ findDiagramBlocks }, note] = await Promise.all([import('./diagramView'), getNote(path)])
+    const same = (a: string) => a === s.source || a.trimEnd() === s.source.trimEnd()
+    const blocks = findDiagramBlocks(note.content)
+      .map((b, i) => ({ b, i }))
+      .filter((x) => same(x.b.source))
+    hit = blocks[s.occurrence] ?? blocks[0]
+  } catch (e) {
+    editError.value = errorText(e, tt, tt('note.load_failed'))
+    return
+  }
+  if (!hit) {
+    editError.value = tt('diagram.not_found')
+    return
+  }
   openWindow({
     type: 'diagram',
     key: planciaKey('diagram', `${path}#${hit.i}`),
@@ -164,13 +186,23 @@ async function editDiagram(s: DiagramSegment) {
 async function editCalendar(s: CalendarSegment) {
   const path = s.origin === undefined ? props.notePath : s.origin
   if (!path) return
-  const note = await getNote(path)
-  const same = (a: string) => a === s.source || a.trimEnd() === s.source.trimEnd()
-  const blocks = findFencedBlocks(note.content, 'calendar')
-    .map((b, i) => ({ b, i }))
-    .filter((x) => same(x.b.source))
-  const hit = blocks[s.occurrence] ?? blocks[0]
-  if (!hit) return
+  editError.value = ''
+  let hit: { i: number } | undefined
+  try {
+    const note = await getNote(path)
+    const same = (a: string) => a === s.source || a.trimEnd() === s.source.trimEnd()
+    const blocks = findFencedBlocks(note.content, 'calendar')
+      .map((b, i) => ({ b, i }))
+      .filter((x) => same(x.b.source))
+    hit = blocks[s.occurrence] ?? blocks[0]
+  } catch (e) {
+    editError.value = errorText(e, tt, tt('note.load_failed'))
+    return
+  }
+  if (!hit) {
+    editError.value = tt('calendar.not_found')
+    return
+  }
   openWindow({
     type: 'calendar',
     key: planciaKey('calendar', `${path}#${hit.i}`),
@@ -254,12 +286,19 @@ function openDiagramLink(l: { target: string; kind: 'note' | 'url' }) {
   openNote(path, i >= 0 ? l.target.slice(i + 1) || null : null)
 }
 
-/** Opens a note window; a window already open on the note gets the anchor too, and scrolls. */
 </script>
 
 <template>
   <div v-if="!segments" ref="root" :class="proseClass" v-html="sanitized" @click="onClick" />
   <div v-else ref="root" :class="proseClass" @click="onClick">
+    <p
+      v-if="editError"
+      class="gosidian-mermaid__error not-prose"
+      role="alert"
+      data-edit-error
+    >
+      {{ editError }}
+    </p>
     <template
       v-for="(s, i) in segments"
       :key="s.kind === 'html' ? `html-${i}` : `${s.kind}-${s.index}`"
@@ -315,6 +354,13 @@ function openDiagramLink(l: { target: string; kind: 'note' | 'url' }) {
       </div>
       <div v-else-if="viewAs(s.index, 'count')" class="gosidian-view" :data-view="s.index">
         <ViewCount :view="viewAs(s.index, 'count')!" />
+      </div>
+      <div
+        v-else-if="viewAs(s.index, 'chart')?.chart"
+        class="gosidian-view"
+        :data-view="s.index"
+      >
+        <ViewChart :view="viewAs(s.index, 'chart')!" />
       </div>
       <div v-else class="gosidian-view" :data-view="s.index" v-html="s.html" />
     </template>

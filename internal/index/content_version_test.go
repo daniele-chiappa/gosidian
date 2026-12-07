@@ -53,6 +53,12 @@ var extractionDigests = map[int]string{
 	// 12: the notes of a ```calendar block's events are links of the note
 	// (IMP-240); the corpus gained a calendar.
 	12: "5dd0b9989e236bcd46ff51e3f70145396815d19798c22a1f4ad3dedb0c60646f",
+	// 13: ```js``` is inline code, not a fence that hides the rest of the
+	// note, and a frontmatter may end the note; the corpus gained both.
+	13: "78dcf365bc3272e930a0a64d114f47b5ea9780bf563fd9b010ad0405b77c6b30",
+	// 14: a frontmatter after a UTF-8 byte order mark is read (IMP-258);
+	// the corpus gained a note with one.
+	14: "460c6050a76bf880e0e6d2a6952253c30586d8ed37e5e88f3f95c887e6ba2ab9",
 }
 
 // goldenCorpus covers every extracted row kind: title from frontmatter and
@@ -66,7 +72,8 @@ var extractionDigests = map[int]string{
 // and one in a nested map, which are not links); and hex colors, which are
 // not tags (IMP-145), but for a short lowercase word (BUG-114); and a
 // diagram whose node links a note (ADR-036); and a calendar whose event
-// links one (IMP-240).
+// links one (IMP-240); and a ```js``` run inline, and a frontmatter that
+// ends the note; and a note that starts with a byte order mark (IMP-258).
 var goldenCorpus = []NoteDoc{
 	{Path: "p/plan.md", Title: "plan", Body: "---\ntitle: The plan\ntags: [p, type:plan, status:draft]\nimportance: 4\nupdated: 2026-09-28\nimplements_imp:\n  - IMP-104\n  - IMP-099\nratio: 0.5\nsubtitle: Sync v1.12 \"Agent workflow\"\n---\n\n# Heading\n\nSee [[p/bugs#BUG-065|the bug]], [[#Heading]], [[Other Note]] and ![[img.webp]].\n\nInline #topic/sub and #todo.\n"},
 	{Path: "p/bugs.md", Title: "bugs", Body: "# Bug tracker\n\n## BUG-065\n\nNo frontmatter, [[p/plan]] back.\n"},
@@ -76,6 +83,9 @@ var goldenCorpus = []NoteDoc{
 	{Path: "p/brand.md", Title: "brand", Body: "# Brand\n\nRed #AC1F24, white #fff, #topic/brand and #cafebabe1; palette #FAFAFA/#EFEFEF; a #cafe.\n"},
 	{Path: "p/diagram.md", Title: "diagram", Body: "# Diagram\n\n```diagram\nkind: flow\nnodes:\n  - {id: a, label: Start, link: \"[[p/plan]]\"}\n  - {id: b, link: \"https://example.com\"}\nedges: [\"a -> b\"]\n```\n\n````md\n```diagram\nkind: flow\nnodes:\n  - {id: c, link: \"[[p/bugs]]\"}\n```\n````\n"},
 	{Path: "p/calendar.md", Title: "calendar", Body: "---\ntype: calendar\n---\n\n```calendar\nevents:\n  - {title: Review, date: 2026-12-03, note: \"[[p/bugs]]\"}\n```\n"},
+	{Path: "p/inline.md", Title: "inline", Body: "Write ```js``` inline.\n\nThen [[p/plan]] and #after.\n"},
+	{Path: "p/end.md", Title: "end", Body: "---\ntitle: Ends here\ntags: [p, type:doc]\n---"},
+	{Path: "p/bom.md", Title: "bom", Body: "\uFEFF---\ntitle: After a BOM\ntags: [p, type:doc]\nimportance: 3\nrelated: \"[[p/plan]]\"\n---\n\nBody #bom.\n"},
 	{Path: "p/report.html", Title: "report", Body: "<!--\n---\ntitle: Report\ntags: [p, type:doc]\n---\n-->\n<html><body><h1>Report</h1><p>Links <a href=\"x\">out</a> and [[p/plan]].</p></body></html>\n"},
 }
 

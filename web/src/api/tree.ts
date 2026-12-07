@@ -1,8 +1,7 @@
 /**
  * Typed wrapper for /api/v1/tree. The SPA's tree store consumes
  * fetchTree(); the shape mirrors apiTreeNode in
- * internal/api/v1/tree.go (camelCase JSON keys snake_cased here for
- * Vue idiomaticness — `is_dir` becomes `isDir`).
+ * internal/api/v1/tree.go, its keys as the server sends them.
  */
 import client from './client'
 import type { INCounts } from './in'

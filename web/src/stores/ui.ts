@@ -1,7 +1,9 @@
 /**
- * UI store — owns presentation state that is *not* business data:
- * theme preset and i18n locale. Persisted to localStorage so the
- * choice survives reloads.
+ * UI store — owns presentation state that is *not* business data: theme
+ * preset, i18n locale, the plancia view, the sidebar, the graph's mode,
+ * and what the server's version says (the languages, the pipelines, the
+ * graph's limits). The reader's choices are persisted to localStorage so
+ * they survive reloads.
  *
  * Locale picking flow on first boot (no `gosidian.ui` in localStorage):
  *   1. State is created with `locale: ''` (empty sentinel).
@@ -57,6 +59,9 @@ interface UIState {
   /** The server runs pipelines (VersionInfo.pipelines_enabled), read with
    *  the languages; not persisted. */
   pipelinesEnabled: boolean
+  /** The last read of the version had an answer: without one,
+   *  pipelinesEnabled false says nothing of the server. */
+  versionAnswered: boolean
   /** The server's caps of a graph (VersionInfo.graph_default_nodes,
    *  graph_max_nodes), which the Graph window names; not persisted. */
   graphDefaultNodes: number
@@ -76,6 +81,11 @@ function isLocale(s: string): s is LocaleCode {
   return (VALID_LOCALES as string[]).includes(s)
 }
 
+// Settled once the server's version has been asked (answered or not): what
+// waits for pipelinesEnabled waits for it.
+let versionAsked: () => void = () => {}
+export const versionRead = new Promise<void>((r) => (versionAsked = r))
+
 export const useUIStore = defineStore('ui', {
   state: (): UIState => ({
     preset: 'catppuccin-mocha',
@@ -86,6 +96,7 @@ export const useUIStore = defineStore('ui', {
     graphMode: '2d',
     enabledLocales: [...VALID_LOCALES],
     pipelinesEnabled: false,
+    versionAnswered: false,
     graphDefaultNodes: 2000,
     graphMaxNodes: 5000,
   }),
@@ -152,6 +163,8 @@ export const useUIStore = defineStore('ui', {
         v = null
       }
       this.pipelinesEnabled = Boolean(v?.pipelines_enabled)
+      this.versionAnswered = v !== null
+      versionAsked()
       if (v?.graph_default_nodes && v.graph_default_nodes > 0) this.graphDefaultNodes = v.graph_default_nodes
       if (v?.graph_max_nodes && v.graph_max_nodes > 0) this.graphMaxNodes = v.graph_max_nodes
       const enabled = (v?.enabled_langs ?? []).filter(isLocale)

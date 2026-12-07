@@ -597,6 +597,8 @@
     "export_mermaid": "Mermaid (.mmd)",
     "export_canvas": "Canvas di Obsidian (.canvas)",
     "export_svg_file": "Immagine SVG",
+    "export_failed": "Il diagramma non si è potuto esportare: il suo codice non si legge.",
+    "export_no_drawing": "Il diagramma non si è potuto esportare: non c'è ancora un disegno.",
     "twin": "Gemello Mermaid per Obsidian",
     "twin_hint": "Sotto il diagramma, un blocco Mermaid che Obsidian disegna. Si riscrive a ogni salvataggio; gosidian non lo mostra.",
     "convert_mermaid": "Converti in diagramma",
@@ -959,7 +961,7 @@
   },
   "settings_view": {
     "title": "Impostazioni",
-    "read_only": "Le impostazioni del server sono in sola lettura per il tuo ruolo; la tua password, i due fattori e i token MCP qui sotto li cambi tu.",
+    "read_only": "Le impostazioni del server sono in sola lettura per il tuo ruolo; la tua password, i due fattori e i token MCP li trovi in Account.",
     "totp": "Due fattori (TOTP)",
     "totp_policy": "Regola per tutti",
     "totp_off": "Spento — niente due fattori",
@@ -969,6 +971,7 @@
     "totp_on": "I due fattori sono attivi sul tuo account.",
     "recovery_left": "Codici di recupero rimasti:",
     "recovery_low": "stanno finendo, rigenerali presto",
+    "recovery_older": "Questi codici di recupero sono di un formato vecchio, meno sicuro: rigenerali.",
     "regen_open": "Rigenera i codici di recupero…",
     "regen_hint": "Scrivi un codice attuale dell'app di autenticazione. Tutti i codici di recupero di adesso smettono di funzionare.",
     "regen": "Rigenera",
@@ -1002,7 +1005,26 @@
     "default_language": "Lingua predefinita",
     "default_language_hint": "È la lingua con cui parte un browser; deve essere una delle lingue offerte.",
     "saved": "Salvato.",
-    "load_failed": "Impossibile leggere le impostazioni"
+    "load_failed": "Impossibile leggere le impostazioni",
+    "tab": {
+      "account": "Account",
+      "appearance": "Aspetto",
+      "projects": "Progetti",
+      "server": "Server"
+    },
+    "plugin": {
+      "state": "Il plugin",
+      "exposed": "Esposto in",
+      "exposed_none": "nessun progetto, per ora",
+      "intro": "Queste impostazioni sono salvate nel plugin: un segreto gli arriva una volta e non si vede più.",
+      "secret_set": "Salvato; non si vede più.",
+      "secret_unset": "Non ancora impostato.",
+      "secret_keep": "Lascia vuoto per tenerlo",
+      "test": "Verifica",
+      "test_ok": "Il plugin accetta le impostazioni salvate.",
+      "test_failed": "Il plugin ha rifiutato le impostazioni salvate: {message}",
+      "load_failed": "Non è stato possibile leggere le impostazioni del plugin"
+    }
   },
   "my_tokens": {
     "intro": "Token per i client MCP. Un token non va mai oltre il tuo accesso: a ogni richiesta si restringe ai progetti che in quel momento puoi leggere e scrivere. Eredita segue il tuo accesso quando cambia; personalizzato fissa una parte dei progetti che vedi adesso. Qui compaiono anche gli accessi OAuth (claude.ai, Claude Code), revocabili.",
@@ -1257,7 +1279,9 @@
     "member_restricted": "{role} — {r} progetti in lettura, {w} in scrittura (ristretto: solo i permessi)",
     "guest": "Account in sola lettura",
     "menu": "Menu dell'account: {name}, {role}",
-    "menu_anonymous": "Menu dell'account"
+    "menu_anonymous": "Menu dell'account",
+    "insights": "{n} nuova osservazione da vedere | {n} nuove osservazioni da vedere",
+    "insights_window": "Osservazioni"
   },
   "select": {
     "clear": "Svuota",

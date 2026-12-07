@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -14,9 +15,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/gosidian/gosidian/internal/index"
+	"github.com/gosidian/gosidian/internal/parser"
 )
 
 type Vault struct {
@@ -37,6 +40,8 @@ type Vault struct {
 	batch      batchWrites
 	// files keeps the bases and canvases for the file tree (canvases.go).
 	files filesCache
+	// root keeps the listing of the vault root (rootlist.go).
+	root rootListing
 }
 
 // New returns a Vault rooted at the given directory. A 128-entry LRU load
@@ -123,7 +128,7 @@ func stripNoteExt(p string) string {
 	return p
 }
 
-// ErrNotNote is returned by Save, Delete and RenameNote when the path is not a
+// ErrNotNote is returned by Save, Delete and RenameNoteRewriting when the path is not a
 // note file (ADR-021): the vault layer mutates only notes; attachment bytes go
 // through SaveAttachment/DeleteAttachment.
 var ErrNotNote = errors.New("not a note file")
@@ -143,7 +148,7 @@ var ErrNotAttachment = errors.New("not an attachment path")
 // "..": callers turn it into 400/404 without revealing what exists.
 func (v *Vault) Rel(p string) (string, error) {
 	raw := filepath.ToSlash(p)
-	for _, seg := range strings.Split(raw, "/") {
+	for seg := range strings.SplitSeq(raw, "/") {
 		if seg == ".." || isHidden(seg) {
 			return "", errors.New("invalid path")
 		}
@@ -353,25 +358,67 @@ func renameInDir(from, to string) error {
 
 // writeInDir writes a file, making its folder first. A folder another
 // request pruned in between (PruneEmptyParents) is made again, once.
+//
+// When durable, the file's folder is synced after the rename, and the
+// folder above each folder it made: the file was whole without it, but a
+// power cut before the filesystem committed could bring back the one before
+// it, or lose a new one with its folders (IMP-258). A sync that fails comes
+// after the file is in place, so the write has happened: it goes to the
+// log, and the write succeeds, so that its callers index and audit it.
 func writeInDir(abs string, content []byte, durable bool) error {
+	dirs := []string{filepath.Dir(abs)}
 	for attempt := 0; ; attempt++ {
-		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		made, err := mkdirs(filepath.Dir(abs))
+		if err != nil {
 			return err
 		}
-		err := writeWhole(abs, content, durable)
-		if err == nil || attempt > 0 || !errors.Is(err, fs.ErrNotExist) {
+		for _, d := range made {
+			dirs = append(dirs, filepath.Dir(d))
+		}
+		err = writeWhole(abs, content, durable)
+		if err == nil {
+			break
+		}
+		if attempt > 0 || !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
+	if durable {
+		for _, d := range dirs {
+			if err := syncDir(d); err != nil {
+				log.Printf("vault: %s is written, but its folder is not synced: %v", abs, err)
+			}
+		}
+	}
+	return nil
+}
+
+// mkdirs makes dir and the folders above it that are missing, as
+// os.MkdirAll, and returns the ones it made.
+func mkdirs(dir string) ([]string, error) {
+	var missing []string
+	for d := dir; ; d = filepath.Dir(d) {
+		if _, err := os.Stat(d); !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		missing = append(missing, d)
+		if filepath.Dir(d) == d {
+			break
+		}
+	}
+	if len(missing) == 0 {
+		return nil, nil
+	}
+	return missing, os.MkdirAll(dir, 0o755)
 }
 
 // writeWhole replaces the file at abs with content, whole or not at all
 // (BUG-106): os.WriteFile truncates first, so a full disk or a crash left an
 // empty note, which the watcher indexed and git committed, and a reader
 // could get half of one. The bytes go to a temporary file in the same
-// folder, synced, then renamed over the target. Its name is hidden and ends
-// in .tmp, which the scan, the watcher and the managed .gitignore leave out.
-// Not durable, the bytes are not synced before the rename (Durability).
+// folder, synced when durable (Durability), then renamed over the target.
+// Its name is hidden and ends in .tmp, which the scan, the watcher and the
+// managed .gitignore leave out; writeInDir syncs the folder.
 // The target keeps its permissions; a hard link to it is broken, and the
 // file takes the server's owner, as any rename does. A symlink is written
 // through as before: the rename would replace the link with a file. A crash
@@ -496,29 +543,12 @@ func skipVanished(root, path string, err error) error {
 	return err
 }
 
-// List returns all note paths, sorted.
+// List returns all note paths, in the walk's order (each folder's names
+// sorted).
 func (v *Vault) List() ([]string, error) {
 	var out []string
-	err := filepath.WalkDir(v.Root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return skipVanished(v.Root, path, err)
-		}
-		if d.IsDir() {
-			if v.skipDir(v.Root, path) {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		// Hidden files are not notes even with a note extension: keep the
-		// index aligned with what Rel can address (ADR-020).
-		if isHidden(d.Name()) || !v.IsNoteFile(d.Name()) {
-			return nil
-		}
-		rel, err := filepath.Rel(v.Root, path)
-		if err != nil {
-			return err
-		}
-		out = append(out, filepath.ToSlash(rel))
+	err := v.walkFiles(v.Root, v.isNote, func(rel string, _ fs.DirEntry) error {
+		out = append(out, rel)
 		return nil
 	})
 	if err != nil {
@@ -526,6 +556,36 @@ func (v *Vault) List() ([]string, error) {
 	}
 	return out, nil
 }
+
+// walkFiles calls fn with each file under root that keep accepts, by its
+// vault-relative slash path: the filters of every listing of the vault.
+// The folders skipDir leaves out are not entered, hidden files are no
+// files (keeping the listings to what Rel can address, ADR-020), and an
+// entry that vanishes meanwhile is skipped.
+func (v *Vault) walkFiles(root string, keep func(d fs.DirEntry) bool, fn func(rel string, d fs.DirEntry) error) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return skipVanished(root, path, err)
+		}
+		if d.IsDir() {
+			if v.skipDir(root, path) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if isHidden(d.Name()) || !keep(d) {
+			return nil
+		}
+		rel, err := filepath.Rel(v.Root, path)
+		if err != nil {
+			return err
+		}
+		return fn(filepath.ToSlash(rel), d)
+	})
+}
+
+// isNote is IsNoteFile for walkFiles.
+func (v *Vault) isNote(d fs.DirEntry) bool { return v.IsNoteFile(d.Name()) }
 
 // ProjectNotes lists the notes of a top-level project folder with their size
 // and modification time, without reading them. It applies the filters of
@@ -536,7 +596,7 @@ func (v *Vault) ProjectNotes(project string) ([]NoteStat, error) {
 	if err != nil {
 		return nil, err
 	}
-	if r == "" || strings.Contains(r, "/") {
+	if strings.Contains(r, "/") { // Rel gives no empty path
 		return nil, fmt.Errorf("not a project: %q", project)
 	}
 	root := filepath.Join(v.Root, r)
@@ -546,28 +606,15 @@ func (v *Vault) ProjectNotes(project string) ([]NoteStat, error) {
 		return nil, fs.ErrNotExist
 	}
 	var out []NoteStat
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return skipVanished(root, path, err)
-		}
-		if d.IsDir() {
-			if v.skipDir(root, path) {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if isHidden(d.Name()) || !v.IsNoteFile(d.Name()) {
-			return nil
-		}
+	err = v.walkFiles(root, v.isNote, func(rel string, d fs.DirEntry) error {
 		info, err := d.Info()
-		if err != nil {
-			return skipVanished(root, path, err)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // vanished meanwhile
 		}
-		rel, err := filepath.Rel(v.Root, path)
 		if err != nil {
 			return err
 		}
-		out = append(out, NoteStat{Path: filepath.ToSlash(rel), Size: info.Size(), ModTime: info.ModTime()})
+		out = append(out, NoteStat{Path: rel, Size: info.Size(), ModTime: info.ModTime()})
 		return nil
 	})
 	return out, err
@@ -643,6 +690,9 @@ func (v *Vault) Scan(idx *index.Index) (ScanStats, error) {
 			if s.err != nil {
 				return st, s.err
 			}
+			if s.gone {
+				continue
+			}
 			onDisk[s.doc.Path] = true
 			if !s.held {
 				changed = append(changed, s.note)
@@ -690,6 +740,7 @@ func (v *Vault) Scan(idx *index.Index) (ScanStats, error) {
 type scanned struct {
 	doc  index.NoteDoc
 	held bool            // the index holds this content: at most a Touch
+	gone bool            // no note to index after all: dropped if indexed
 	note index.Extracted // what to upsert, when not held
 	err  error
 }
@@ -718,6 +769,12 @@ func (v *Vault) readBatch(idx *index.Index, paths []string, stamps map[string]in
 
 func (v *Vault) readNote(idx *index.Index, p string, stamps map[string]index.Stamp) scanned {
 	n, err := loadNote(v.Root, p)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EISDIR) || errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) {
+		// Removed since List (a folder above it too), a named pipe or a
+		// socket (errNoFile), or a link to nothing, to a folder or to
+		// itself: one of them stopped the server at start.
+		return scanned{gone: true}
+	}
 	if err != nil {
 		return scanned{err: fmt.Errorf("load %s: %w", p, err)}
 	}
@@ -761,13 +818,13 @@ func (v *Vault) ProjectNames() ([]string, error) {
 // projectDirs is the top-level directories that are projects, by name
 // (os.ReadDir sorts).
 func (v *Vault) projectDirs() ([]fs.DirEntry, error) {
-	entries, err := os.ReadDir(v.Root)
+	entries, err := v.readRoot()
 	if err != nil {
 		return nil, err
 	}
 	var out []fs.DirEntry
 	for _, e := range entries {
-		if e.IsDir() && !v.skipDir(v.Root, filepath.Join(v.Root, e.Name())) {
+		if e.IsDir() && !v.skipTop(e.Name()) {
 			out = append(out, e)
 		}
 	}
@@ -791,9 +848,12 @@ func (v *Vault) ProjectsWhere(keep func(name string) bool) ([]Project, error) {
 		if keep != nil && !keep(name) {
 			continue
 		}
-		count, _ := v.countNotesIn(name)
+		count := v.countNotesIn(name)
 		var modTime time.Time
-		if info, err := e.Info(); err == nil {
+		// A stat now, not the entry's Info: the entry may be the kept
+		// listing's (rootlist.go), whose Info, on a filesystem that reports
+		// no type, is the one read with it.
+		if info, err := os.Stat(filepath.Join(v.Root, name)); err == nil {
 			modTime = info.ModTime()
 		}
 		out = append(out, Project{Name: name, NoteCount: count, ModTime: modTime})
@@ -802,30 +862,20 @@ func (v *Vault) ProjectsWhere(keep func(name string) bool) ([]Project, error) {
 	return out, nil
 }
 
-func (v *Vault) countNotesIn(dir string) (int, error) {
+// countNotesIn counts the notes List gives under the project dir.
+func (v *Vault) countNotesIn(dir string) int {
 	n := 0
-	root := filepath.Join(v.Root, dir)
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return skipVanished(root, path, err)
-		}
-		if d.IsDir() {
-			if v.skipDir(root, path) {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if v.IsNoteFile(d.Name()) {
-			n++
-		}
+	_ = v.walkFiles(filepath.Join(v.Root, dir), v.isNote, func(string, fs.DirEntry) error {
+		n++
 		return nil
 	})
-	return n, err
+	return n
 }
 
 // DeleteProject removes a top-level project directory and everything inside
-// it, recursively. It returns the list of vault-relative paths of the .md
-// notes that were removed so the caller can purge them from the index.
+// it, recursively. It returns the list of vault-relative paths of the note
+// files (IsNoteFile) that were removed, those of hidden and IN folders too,
+// so the caller can purge them from the index.
 func (v *Vault) DeleteProject(name string) ([]string, error) {
 	clean, err := v.CheckExistingProject(name)
 	if err != nil {
@@ -977,23 +1027,21 @@ func (v *Vault) ListAttachments(project string, allowedExt map[string]bool) ([]A
 		// Root-level attachments
 		dirs = append(dirs, filepath.Join(v.Root, "attachments"))
 		// Per-project attachments
-		entries, err := os.ReadDir(v.Root)
+		entries, err := v.projectDirs()
 		if err != nil {
 			return nil, err
 		}
 		for _, e := range entries {
-			if !e.IsDir() || v.skipDir(v.Root, filepath.Join(v.Root, e.Name())) {
-				continue
-			}
 			dirs = append(dirs, filepath.Join(v.Root, e.Name(), "attachments"))
 		}
 	}
 
 	var out []AttachmentInfo
 	for _, dir := range dirs {
-		if _, err := os.Stat(dir); err != nil {
-			continue // directory doesn't exist, skip
+		if len(out) >= maxResults {
+			break
 		}
+		// A missing dir is skipped: its error comes to the callback.
 		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
 				return nil
@@ -1027,40 +1075,25 @@ func (v *Vault) ListAttachments(project string, allowedExt map[string]bool) ([]A
 	return out, nil
 }
 
-// wikiLinkRegex matches [[anything]]; target/alias splitting is delegated to
-// splitWikiLink so we honor \| as a literal pipe (markdown-table escape).
+// wikiLinkRegex matches [[anything]], as the parser's pattern does;
+// target/alias splitting is parser.SplitWikiLink's, which honors \| as a
+// literal pipe (markdown-table escape).
 var wikiLinkRegex = regexp.MustCompile(`\[\[([^\]]+)\]\]`)
 
-// splitWikiLink mirrors parser.parseWikiLinkInner — duplicated to keep the
-// vault package free of a cross-import on internal/parser.
-func splitWikiLink(content string) (target, alias string) {
-	content = strings.ReplaceAll(content, `\|`, "|")
-	parts := strings.SplitN(content, "|", 2)
-	target = strings.TrimSpace(parts[0])
-	if len(parts) == 2 {
-		alias = strings.TrimSpace(parts[1])
-	}
-	return target, alias
-}
-
-// RenameNote renames a note from its current vault-relative path to a new
-// one. Beyond the filesystem rename it also:
+// RenameNoteRewriting renames a note from its current vault-relative path
+// to a new one. Beyond the filesystem rename it also:
 //   - reindexes the note under its new path
-//   - rewrites wiki-links in every note that referenced the old name, so
+//   - rewrites wiki-links in the notes that referenced the old name, so
 //     [[OldBase]] becomes [[NewBase]] (and [[OldBase|alias]] → [[NewBase|alias]])
+//
+// It rewrites the links of the notes rewrite allows only, every note when
+// it is nil: a writer rewrites the notes it may write, whose locks it
+// holds (BUG-148, BUG-150). The others keep the old link.
 //
 // Returns the list of notes whose content was rewritten (useful for the
 // caller to report or test). Wiki-link rewriting is best-effort:
 // basename-based matching covers the common case; fully-qualified targets
 // like [[folder/OldBase]] are caught when they end with the old basename.
-func (v *Vault) RenameNote(idx *index.Index, from, to string) ([]string, error) {
-	return v.RenameNoteRewriting(idx, from, to, nil)
-}
-
-// RenameNoteRewriting is RenameNote that rewrites the links of the notes
-// rewrite allows only, every note when it is nil: a writer rewrites the
-// notes it may write, whose locks it holds (BUG-148, BUG-150). The others
-// keep the old link.
 func (v *Vault) RenameNoteRewriting(idx *index.Index, from, to string, rewrite func(path string) bool) ([]string, error) {
 	fromRel, err := v.Rel(from)
 	if err != nil {
@@ -1174,7 +1207,7 @@ func rewriteWikiLinks(body []byte, oldBase, newBase, oldRel, newRel string) []by
 			continue // inside code
 		}
 		inner := string(body[m[2]:m[3]])
-		target, alias := splitWikiLink(inner)
+		target, alias := parser.SplitWikiLink(inner)
 		base, frag := target, ""
 		if i := strings.IndexByte(target, '#'); i >= 0 {
 			base, frag = target[:i], target[i:]
@@ -1221,26 +1254,29 @@ func rewriteWikiLinks(body []byte, oldBase, newBase, oldRel, newRel string) []by
 
 // codeSpans returns the byte ranges, in document order, of fenced code
 // blocks and inline code spans. It follows the line-based rules of
-// parser.StripCode, so a rename rewrites exactly the links the index sees.
+// parser.StripCode, its fences included, which the index reads after the
+// frontmatter, so a rename rewrites exactly the links the index sees.
 func codeSpans(body []byte) [][2]int {
 	var spans [][2]int
-	inFence, fenceStart := false, 0
+	var fences parser.Fences
+	fenceStart := -1
+	bodyStart := len(body) - len(parser.BodyAfterFrontmatter(body))
 	for off := 0; off < len(body); {
 		lineEnd := len(body)
 		if i := bytes.IndexByte(body[off:], '\n'); i >= 0 {
 			lineEnd = off + i
 		}
 		line := body[off:lineEnd]
-		trim := bytes.TrimSpace(line)
 		switch {
-		case bytes.HasPrefix(trim, []byte("```")) || bytes.HasPrefix(trim, []byte("~~~")):
-			if inFence {
-				spans = append(spans, [2]int{fenceStart, lineEnd})
-			} else {
+		case off >= bodyStart && fences.Code(string(line)):
+			if fenceStart < 0 {
 				fenceStart = off
 			}
-			inFence = !inFence
-		case !inFence:
+		case fenceStart >= 0:
+			spans = append(spans, [2]int{fenceStart, off - 1})
+			fenceStart = -1
+			fallthrough
+		default:
 			open := -1
 			for i, ch := range line {
 				if ch != '`' {
@@ -1259,23 +1295,17 @@ func codeSpans(body []byte) [][2]int {
 		}
 		off = lineEnd + 1
 	}
-	if inFence {
+	if fenceStart >= 0 {
 		spans = append(spans, [2]int{fenceStart, len(body)})
 	}
 	return spans
 }
 
-// MoveNote moves a note from its current location to the given target
-// project. Internally it computes the new vault-relative path
-// (<toProject>/<basename>) and delegates to RenameNote — which keeps the
-// wiki-link rewrite + index reindex logic in one place. An empty toProject
-// moves the note to the vault root.
-func (v *Vault) MoveNote(idx *index.Index, from, toProject string) ([]string, error) {
-	return v.MoveNoteRewriting(idx, from, toProject, nil)
-}
-
-// MoveNoteRewriting is MoveNote that rewrites the links of the notes
-// rewrite allows only, as RenameNoteRewriting does.
+// MoveNoteRewriting moves a note from its current location to the given
+// target project: it computes the new vault-relative path
+// (<toProject>/<basename>) and delegates to RenameNoteRewriting, with
+// rewrite, which keeps the wiki-link rewrite and the reindex in one place.
+// An empty toProject moves the note to the vault root.
 func (v *Vault) MoveNoteRewriting(idx *index.Index, from, toProject string, rewrite func(path string) bool) ([]string, error) {
 	fromRel, err := v.Rel(from)
 	if err != nil {
@@ -1285,7 +1315,7 @@ func (v *Vault) MoveNoteRewriting(idx *index.Index, from, toProject string, rewr
 	target := base
 	if toProject = strings.TrimSpace(toProject); toProject != "" {
 		check := v.CheckProject
-		if st, err := os.Stat(filepath.Join(v.Root, strings.TrimSpace(toProject))); err == nil && st.IsDir() {
+		if st, err := os.Stat(filepath.Join(v.Root, toProject)); err == nil && st.IsDir() {
 			check = v.CheckExistingProject
 		}
 		clean, err := check(toProject)
@@ -1295,16 +1325,6 @@ func (v *Vault) MoveNoteRewriting(idx *index.Index, from, toProject string, rewr
 		target = clean + "/" + base
 	}
 	return v.RenameNoteRewriting(idx, fromRel, target, rewrite)
-}
-
-// RenameProject renames a top-level project directory and reindexes all its
-// notes under the new prefix. Wiki-links by basename keep resolving because
-// the note filenames don't change; the references with the project's path
-// (wiki-links, links to its attachments, media pointers) stay as written:
-// RenameProjectRewriting rewrites them, in the notes its caller may write.
-func (v *Vault) RenameProject(idx *index.Index, from, to string) error {
-	_, err := v.RenameProjectRewriting(idx, from, to, nil)
-	return err
 }
 
 func toIndexNote(n *Note) index.NoteDoc {

@@ -2,9 +2,9 @@ import type { GraphEdge, GraphNode } from '@/api/graph'
 
 /**
  * Shared adapter between the API wire shape and the vasturiano
- * force-graph data model. Used by the 2D canvas today and by the 3D
- * renderer (3d-force-graph) planned for phase 2 — both libraries
- * consume the same `{ nodes, links }` structure.
+ * force-graph data model, for the 2D canvas and the 3D one
+ * (3d-force-graph): both libraries consume the same `{ nodes, links }`
+ * structure.
  */
 
 export interface FGNode {

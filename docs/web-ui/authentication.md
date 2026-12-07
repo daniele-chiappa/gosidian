@@ -247,7 +247,10 @@ account's TOTP secret. The accounts file holds that secret already, so
 a slower hash would protect nothing more, and a code is checked in
 microseconds, as a TOTP is. Codes
 issued by an older version keep their bcrypt hash, and its slower
-check, until the set is regenerated.
+check, until the set is regenerated. While unused ones remain,
+**Settings → Two-factor** asks for a new set, `/api/v1/me` says
+`"recovery_codes_older": true`, and `gosidian user list` shows
+`yes, renew the recovery codes` in the TOTP column.
 
 ### A code is good once
 
@@ -295,9 +298,20 @@ actions](#confirming-sensitive-actions)).
 Every refused sign-in answers "invalid credentials" and takes the time of
 a bcrypt comparison, even for a name with no account, so neither the
 answer nor its time tells which names exist. A disabled account is said
-(in the audit) only after the right password. With LDAP on, a name with
-no local account is checked against the directory, and that check takes
-the directory's time. A wrong second factor, TOTP or recovery code,
+(in the audit) only after the right password. With LDAP on, every
+sign-in also takes one round in the directory, whatever the name: two
+connections, two binds and a search. A local account's sign-in pays a
+decoy round, the search for its name and then the service account's bind
+(an anonymous one without `bind_dn`), never a bind to the entry; a name
+for the directory pays a decoy bcrypt comparison; a name the directory
+does not have pays the service account's bind after the search. The
+decoy's binds succeed, so the directory counts no failure for them. A
+local account, a directory's account and a name nobody has then answer
+in the same time: against an OpenLDAP on the same host, 47.2 to 47.9 ms,
+50 to 51 with StartTLS or `ldaps://`, where a local account took 47 ms
+and the others 1 to 2. A directory whose wrong password costs more than
+a right bind (an expensive hash, Active Directory's forwarding of a bad
+password) still shows it for its own accounts. A wrong second factor, TOTP or recovery code,
 adds microseconds to a wrong password's time, so the time does not tell
 that the password was right either (except for recovery codes issued by
 an older version, until they are regenerated); the account limiter
@@ -323,7 +337,11 @@ creation, no password stored in gosidian.
 3. **Local accounts win.** A local username always **shadows** LDAP — an
    existing local account is verified against its bcrypt hash, never
    against the directory. This keeps the bootstrap owner working even if
-   the directory is down.
+   the directory is down: its sign-in pays the decoy round above, which
+   gives up at once on a refused connection, and at 10 s on a directory
+   that does not answer: one deadline holds for the whole round, set on
+   the socket, so it covers the TLS handshakes of `ldaps://` and StartTLS
+   too, and a directory's sign-in ends at the same one.
 
 ### Configuration
 

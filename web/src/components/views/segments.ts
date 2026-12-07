@@ -132,9 +132,9 @@ export function hasMermaid(html: string): boolean {
 
 /**
  * splitViews cuts sanitized preview HTML at its top-level view placeholders
- * (`<div class="gosidian-view" data-view="N">`) and diagram blocks, so that
- * a component can show each view and draw each diagram while the rest stays
- * HTML. A placeholder keeps its own HTML as the fallback; a diagram nested
+ * (`<div class="gosidian-view" data-view="N">`) and its blocks (diagrams,
+ * Mermaid, pipelines, graphs, chats, calendars), so that a component can
+ * show each view and draw each block while the rest stays HTML. A placeholder keeps its own HTML as the fallback; a diagram nested
  * in other markup (a list, a quote) stays its code. A diagram's Mermaid
  * twin, right after it, is left out (the diagram is drawn); another
  * top-level Mermaid block is a segment of its own.

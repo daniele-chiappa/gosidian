@@ -1028,11 +1028,6 @@ const maxInProgressPlans = 10000
 // and drown the signal, so they are skipped. 4 runes is a pragmatic floor.
 const minMentionLen = 4
 
-// fmBlockRe matches a leading YAML frontmatter block so it can be stripped
-// before scanning prose — otherwise a note's own `title:` would self-match.
-// Mirrors parser's internal frontmatter regex (kept local to avoid exporting it).
-var fmBlockRe = regexp.MustCompile(`(?s)\A---\r?\n.*?\r?\n---\r?\n`)
-
 // wikilinkBlockRe blanks out existing [[wikilinks]] so their inner text is not
 // re-flagged as an unlinked mention of some other note.
 var wikilinkBlockRe = regexp.MustCompile(`\[\[[^\]]*\]\]`)
@@ -1168,7 +1163,8 @@ func checkUnlinkedMentions(ctx context.Context, l *Linter, project string) ([]Is
 // mentionProse returns the scannable prose of a note: frontmatter, fenced/inline
 // code and existing wikilinks removed, so mention matching sees only free text.
 func mentionProse(content []byte) string {
-	src := fmBlockRe.ReplaceAllString(string(content), "")
+	// Without the frontmatter: a note's own `title:` would match itself.
+	src := parser.BodyAfterFrontmatter(content)
 	src = parser.StripCode(src)
 	return wikilinkBlockRe.ReplaceAllString(src, " ")
 }

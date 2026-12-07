@@ -239,6 +239,27 @@ func TestAutomations_RowsPastOnePage(t *testing.T) {
 	}
 }
 
+// The automations find their databases past the first 500 (IMP-251):
+// Databases asked the index for one page, and a database whose path came
+// after the 500th never fired. 510 databases without automations come
+// before p/tasks.md here.
+func TestAutomations_DatabasesPastOnePage(t *testing.T) {
+	s, _, _, _ := automationServer(t)
+	for k := range 510 {
+		rel := fmt.Sprintf("p/a-db-%03d.md", k)
+		if err := s.writeAndIndex(rel, []byte("---\ntitle: A database\ntype: database\ntags: [p]\n---\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dbs, err := s.AutomationHost().Databases("p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dbs) != 1 || dbs[0].Path != "p/tasks.md" {
+		t.Fatalf("databases with automations: %+v, want p/tasks.md", dbs)
+	}
+}
+
 // A date alone is 23:59 of that day on the clock, on the days the clocks
 // change too (IMP-161, S3-15).
 func TestParseAsOf_DayEndAcrossDST(t *testing.T) {

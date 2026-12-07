@@ -7,6 +7,98 @@ one, newest first, and do what each one says. MCP clients keep the tool list
 they read when they connected, so reconnect them after an upgrade to see new
 tools and arguments. The full notes of every release are in `CHANGELOG.md`.
 
+## 2.185.0 — A save kept through a power cut, a frontmatter after a byte order mark
+
+- The first start re-indexes the whole vault, once: a frontmatter after a
+  UTF-8 byte order mark is now read. Until the scan ends the server
+  answers 503 and its healthcheck fails; on the lab's vault, about 30,000
+  notes, the server was healthy again in about 65 s. Coming from 2.183.0
+  or earlier, the vault is re-indexed once, not twice.
+- With `vault.durability` at `batch` (the default) or `always`, a synced
+  write now syncs the note's folder too: one more fsync per write, about
+  3 ms on the lab's disk (an MCP create, edit or append went from a median
+  of about 4 ms to about 7). With `none` nothing changes.
+- In a note whose frontmatter is not valid YAML, a key write whose value
+  the line-by-line reader would read back otherwise (a list item with a
+  comma, a quote or a backslash) is refused: 422 on
+  `PATCH /api/v1/notes/<path>/frontmatter`. Fix the frontmatter's YAML
+  first; the lint rule `frontmatter-invalid-yaml` lists such notes.
+- A heading's id on the rendered page is now the one a link's anchor
+  gives it: the ids of headings with a dash or other punctuation between
+  words, a link, a tag, HTML or an entity change. A `#fragment` saved from
+  a rendered page may no longer reach its heading; `[[note#Heading]]`
+  links are not affected.
+
+## 2.184.0 — The vault and the notes, read faster
+
+- The first start re-indexes the whole vault, once: a run of backticks
+  with a backtick in its info string no longer opens a code block, and a
+  frontmatter whose closing `---` ends the file is read, so such notes
+  gain the links, tags, titles and fields the index did not see. On the
+  lab's vault, 30,178 notes, the scan took 63 s; until it ends the server
+  answers 503.
+- A project's note count leaves out hidden notes, in the list of the
+  projects, the command palette and `memory_list_projects`: it may drop.
+
+## 2.182.0 — Settings in tabs, a plugin's own settings
+
+- A plugin whose new manifest declares `settings` has another SHA:
+  accept it (`gosidian plugin accept --pending`), and the owner finds its
+  tab in **Settings**, with the pipelines on. A save goes to the audit as
+  `plugin_settings`, with the names of the fields changed, never a value.
+
+## 2.179.1 — mcp-go 1.6.0
+
+- A JSON-RPC request to `/mcp` (or to the legacy SSE endpoint) larger
+  than what a tool can take is now refused 413: the largest of a package
+  in base64 (`mcp.package_max_bytes`), an attachment in base64 and a
+  note with its escapes, plus 1 MiB, about 28 MiB by default. Raise
+  `mcp.package_max_bytes` if a client sends larger packages inline; a
+  file already on disk is cheaper through `bridge_filename`,
+  `source_path` or `transfer: "http"` anyway.
+
+## 2.179.0 — The directory's time, the whole state dir, the older recovery codes
+
+- `[webauth] open_mode` in `config.toml` is checked as
+  `GOSIDIAN_OPEN_MODE` was: a value other than `off` and `readonly` now
+  stops the server at the start, and the log says why. It used to leave
+  anonymous access off in silence.
+- With LDAP on, a sign-in of a local account also goes to the directory:
+  the search for its name, then the service account's bind (`bind_dn`,
+  or an anonymous bind without it). The directory's logs show one more
+  search and one more successful bind for each sign-in, no failure. A
+  directory that does not answer holds a sign-in, local or not, 10 s at
+  most, StartTLS included, where it could hold it with no end.
+- `[ldap] url` must be `ldap://`, `ldaps://` or `ldapi://`: another
+  scheme stops the start. With `start_tls` the server's certificate can
+  now be verified (it needed `insecure_skip_verify` before).
+- Moving the state dir out of the vault (`GOSIDIAN_STATE_DIR`) now moves
+  every file of it. If you moved it with an earlier version, the files of
+  the later features may still sit in `<vault>/.gosidian` (`secrets.json`,
+  `plugins.json`, `calendar-feeds.json`, `chatbots.json`, `jobs.db`,
+  `marks.db`, `in.db` and `fonts/`) while the server made empty ones in
+  the new dir: the start moves only what the new dir lacks, and logs the
+  rest, which is yours to sort out by hand.
+- Accounts with two-factor whose recovery codes predate 2.178.12 see a
+  request to renew them in **Settings → Two-factor**; `gosidian user
+  list` names them.
+
+## 2.178.16 — `.gosidian` out of git, a limit on the push
+
+- If your vault's git history holds `.gosidian`, committed before
+  gosidian's `.gitignore` named it, the first commit after the upgrade
+  takes it out of git: a commit that deletes `.gosidian/…` from the
+  repository, while the files stay on disk. What was pushed before stays
+  in the remote's history: if the push token was among it, revoke it and
+  set a new one.
+- A push now stops after `git.push_timeout`, 5 minutes when unset. A
+  first push of a large vault over a slow link may need more: raise it
+  (`GOSIDIAN_GIT_PUSH_TIMEOUT`, up to `1h`).
+- The image starts gosidian under `tini`, which reaps the processes git
+  leaves behind and passes the signals on. A compose file that sets its
+  own `entrypoint` replaces it: start it with `/sbin/tini --`, or leave
+  the image's.
+
 ## 2.171.0 — Calendars in the notes
 
 - The first start re-indexes the whole vault, once: the notes a calendar's

@@ -35,24 +35,10 @@ func (v *Vault) ProjectAttachments(project string, allowedExt map[string]bool) (
 		return nil, nil
 	}
 	var out []AttachmentInfo
-	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return skipVanished(root, p, err)
-		}
-		if d.IsDir() {
-			if v.skipDir(root, p) {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if isHidden(d.Name()) || !d.Type().IsRegular() || !allowedExt[strings.ToLower(filepath.Ext(d.Name()))] {
-			return nil
-		}
-		rel, err := filepath.Rel(v.Root, p)
-		if err != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
+	keep := func(d fs.DirEntry) bool {
+		return d.Type().IsRegular() && allowedExt[strings.ToLower(filepath.Ext(d.Name()))]
+	}
+	err = v.walkFiles(root, keep, func(rel string, d fs.DirEntry) error {
 		if !strings.Contains("/"+rel, "/attachments/") {
 			return nil
 		}

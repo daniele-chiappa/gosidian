@@ -4,7 +4,8 @@ import "strings"
 
 // Fences tells, line after line, which lines belong to a fenced code block,
 // fence lines included, as CommonMark and the renderer pair them: a run of
-// three or more backticks or tildes opens a block, and only a run of the
+// three or more backticks or tildes opens a block, unless backticks are
+// followed by a backtick (```js``` is inline code), and only a run of the
 // same character, at least as long and with nothing after it, closes it.
 // Toggled by any ``` line, a ```` block showing a ``` sample was cut in two
 // at it, and the "## …" line after it was taken for a heading: sections and
@@ -17,7 +18,7 @@ func (f *Fences) Code(line string) bool {
 	run := fenceRun(trim)
 	switch {
 	case f.open == "":
-		if run == "" {
+		if run == "" || backtickInfo(run, trim[len(run):]) {
 			return false
 		}
 		f.open = run

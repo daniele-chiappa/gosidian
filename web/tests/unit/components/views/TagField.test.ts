@@ -154,6 +154,27 @@ describe('TagField (IMP-223)', () => {
     expect(w.find('[data-tag-message]').text()).toContain('p, other')
   })
 
+  it('drops the changes queued behind one refused, and writes none of them', async () => {
+    const conflict = new AxiosError('conflict', '409', undefined, undefined, {
+      status: 409,
+      data: { error: { details: { fields: { tags: ['p', 'type:note', 'theirs'] } } } },
+      statusText: '',
+      headers: {},
+      config: { headers: new AxiosHeaders() },
+    })
+    let refuse: (e: unknown) => void = () => {}
+    patch.mockReturnValueOnce(new Promise((_, r) => (refuse = r)))
+    const w = mountField()
+    await input(w).setValue('a')
+    await input(w).trigger('keydown', { key: 'Enter' })
+    // A second change while the first is on its way.
+    await w.find('[data-tag="type:note"] button').trigger('click')
+    refuse(conflict)
+    await flushPromises()
+    expect(patch).toHaveBeenCalledTimes(1)
+    expect(chips(w)).toEqual(['p', 'type:note', 'theirs'])
+  })
+
   it('shows the tags without buttons nor field to a reader who may not write', () => {
     const w = mountField({ writable: false })
     expect(chips(w)).toEqual(['p', 'type:note'])

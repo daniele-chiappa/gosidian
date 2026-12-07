@@ -63,7 +63,16 @@ vi.mock('@/api/notes', () => ({
 }))
 vi.mock('@/api/search', () => ({ search: async () => [] }))
 vi.mock('@/stores/access', () => ({ useAccessStore: () => ({ canWrite: () => true }) }))
-vi.mock('@/composables/useSSE', () => ({ useSSE: () => ({ on: () => () => {} }) }))
+// The window's note events, for a test to fire.
+const sse = vi.hoisted(() => ({ note: (_p: { path?: string; etag?: string; action?: string }) => {} }))
+vi.mock('@/composables/useSSE', () => ({
+  useSSE: () => ({
+    on: (_kind: string, fn: typeof sse.note) => {
+      sse.note = fn
+      return () => {}
+    },
+  }),
+}))
 vi.mock('plancia', async (orig) => ({
   ...(await orig<typeof import('plancia')>()),
   useWindowsStore: () => ({ open: vi.fn() }),
@@ -179,5 +188,27 @@ describe('DiagramWindow (IMP-169, F2)', () => {
     const w = await mountAt(1, ['styles are not kept'])
     expect((w.find('[data-diagram-twin]').element as HTMLInputElement).checked).toBe(true)
     expect(w.find('[data-diagram-notes]').text()).toContain('styles are not kept')
+  })
+})
+
+describe('DiagramWindow, the note changed elsewhere', () => {
+  beforeEach(() => {
+    remote = { content: NOTE, etag: 'e1' }
+    updates.length = 0
+    refuse = false
+  })
+  const banner = (w: Awaited<ReturnType<typeof mountAt>>) => w.text().includes('changed elsewhere')
+
+  it('says nothing after the event stream came back, when the note is the same', async () => {
+    const w = await mountAt(0)
+    await w.find('.stand-in').trigger('click')
+    sse.note({ action: 'resync' })
+    await settle()
+    expect(banner(w)).toBe(false)
+    // Changed meanwhile: then it says so.
+    remote = { content: NOTE.replace('text', 'other text'), etag: 'e9' }
+    sse.note({ action: 'resync' })
+    await settle()
+    expect(banner(w)).toBe(true)
   })
 })

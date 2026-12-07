@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -378,7 +379,7 @@ func StoreFromPath(v Saver, sourcePath, overrideFilename, project string, allowe
 	if err := ValidateSourcePath(sourcePath, allowedRoots); err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(filepath.Clean(sourcePath))
+	data, err := readAtMost(filepath.Clean(sourcePath), MaxBytes()+1)
 	if err != nil {
 		return nil, fmt.Errorf("read source file: %w", err)
 	}
@@ -387,6 +388,18 @@ func StoreFromPath(v Saver, sourcePath, overrideFilename, project string, allowe
 		filename = filepath.Base(sourcePath)
 	}
 	return Store(v, data, filename, project)
+}
+
+// readAtMost reads the file at path up to max bytes: one byte past the
+// attachment cap is enough for Store to refuse a file, which was read
+// whole first, gigabytes as well.
+func readAtMost(path string, max int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, max))
 }
 
 // Store validates, hashes, and persists an attachment. origFilename is the

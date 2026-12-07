@@ -19,7 +19,7 @@ import (
 type MediaRef struct {
 	Path   string `json:"path"`             // vault-relative attachment path (the resolved `media:` value)
 	URL    string `json:"url"`              // serving URL, e.g. /vault-files/<path>
-	MIME   string `json:"mime,omitempty"`   // image MIME type; empty when broken
+	MIME   string `json:"mime,omitempty"`   // the payload's MIME type (an image's, text/csv); empty when broken
 	Size   int64  `json:"size,omitempty"`   // bytes; 0 when broken
 	Broken bool   `json:"broken,omitempty"` // the pointer is missing/invalid/not a readable image
 }
@@ -59,9 +59,9 @@ func (v *Vault) ResolveAttachment(name, prefer string, visible func(project stri
 		candidates = append(candidates, prefer+"/attachments/"+name)
 	}
 	candidates = append(candidates, "attachments/"+name)
-	if entries, err := os.ReadDir(v.Root); err == nil {
+	if entries, err := v.projectDirs(); err == nil {
 		for _, e := range entries {
-			if e.IsDir() && e.Name() != prefer && !v.skipDir(v.Root, filepath.Join(v.Root, e.Name())) {
+			if e.Name() != prefer {
 				candidates = append(candidates, e.Name()+"/attachments/"+name)
 			}
 		}
@@ -87,17 +87,20 @@ func (v *Vault) ResolveAttachment(name, prefer string, visible func(project stri
 // so the read never fails. With the flag off the note is treated as ordinary
 // markdown, which keeps each feature fully backward-compatible.
 func (v *Vault) MediaRefForNote(rel string, content []byte) (*MediaRef, string) {
+	if !v.mediaNotes && !v.tableNotes {
+		return nil, "" // what each case below gives with both off
+	}
 	raw := parser.FrontmatterRawForPath(rel, content)
 	if raw == "" {
 		return nil, ""
 	}
-	fields := parser.ParseFrontmatterFields(raw)
+	fm := parser.ReadFrontmatter(raw)
 	var kind string
 	var extOK func(ext string) (mime string, ok bool)
 	// The type by the index's rule (parser.HasType, IMP-247): the field, or
 	// without one the tag.
 	switch {
-	case parser.HasType(raw, "image"):
+	case fm.HasType("image"):
 		if !v.mediaNotes {
 			return nil, ""
 		}
@@ -106,7 +109,7 @@ func (v *Vault) MediaRefForNote(rel string, content []byte) (*MediaRef, string) 
 			mime, isImage, err := attach.ValidateExt(ext)
 			return mime, err == nil && isImage
 		}
-	case parser.HasType(raw, "table"):
+	case fm.HasType("table"):
 		if !v.tableNotes {
 			return nil, ""
 		}
@@ -119,7 +122,7 @@ func (v *Vault) MediaRefForNote(rel string, content []byte) (*MediaRef, string) 
 		return nil, ""
 	}
 
-	mediaPath, _ := fields["media"].(string)
+	mediaPath, _ := fm.Fields()["media"].(string)
 	mediaPath = strings.TrimSpace(mediaPath)
 	if mediaPath == "" {
 		return &MediaRef{Broken: true}, kind

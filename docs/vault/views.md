@@ -28,8 +28,8 @@ view stays a readable code block.
 | `sort` | a field, or `path`, `title`, `modified`, optionally followed by `asc` or `desc` (default `desc`, `asc` for `path` and `title`). Up to four keys, as a list (`sort: [status asc, priority desc]`) or separated by commas (`sort: plans desc, id asc`): each key orders the notes the one before leaves tied, and the path breaks the last ties. A select field of the database the view lists sorts by its options (`low`, `medium`, `high`), not alphabetically |
 | `columns` | what to show; `title` links to the note, `path` and `modified` come from the note itself, anything else from its frontmatter. Default: `title` plus the fields used in `where` and `sort` |
 | `limit` | rows to show (default 50, max 500); a note under the table says when more match |
-| `as` | `table` (default), `list`, `board`, or `count` |
-| `group_by` | with `as: board`, the field whose values make the board's columns: a `select` or `checkbox` field of the database the view lists; with `as: count`, the field whose values the count is split by |
+| `as` | `table` (default), `list`, `board`, `count`, or `chart` ([charts](#charts)) |
+| `group_by` | with `as: board`, the field whose values make the board's columns: a `select` or `checkbox` field of the database the view lists; with `as: count`, the field whose values the count is split by; with `as: chart`, a series for each of its values |
 
 A **board** groups the notes by `group_by`. When the view lists the rows
 of a database, its columns follow the options of that select field (empty
@@ -120,6 +120,58 @@ or the view says so. In YAML write it in a block list (`- related contains
 [[note]]`) or quoted: inside `[ … ]` the brackets start a list. A
 database can give every row such views with [`row_views`](databases.md#row-views),
 and count or sum what a row's relations reach with [rollups](databases.md#rollups).
+
+## Charts
+
+`as: chart` draws the notes a view lists: lines, bars or points along an
+axis. The server computes the points as it computes a table; the web UI
+draws them, with the theme's colours, and opens a point's note on a click;
+agents read the points as a table, a row for each x.
+
+````markdown
+```view
+from: health/days
+where:
+  - date >= today-30d
+as: chart
+x: date
+y: [sleep_min, deep_min, rem_min]
+```
+
+```view
+from: myproject/docs/improvements
+as: chart
+x: priority
+group_by: status
+```
+````
+
+| Key | Meaning |
+|---|---|
+| `x` | required: the field along the horizontal axis, or `modified`, `title` or `path` |
+| `y` | a field or a list of fields with numbers, at most 8. None: the chart counts the notes at each x |
+| `chart` | `line` (the default with `y`), `bar` (the default without), or `point` |
+| `aggregate` | how the notes that share an x combine: `avg` (the default with `y`), `sum`, `min`, `max` or `count` (the notes with a value). Not for `point`, where each note is a point |
+| `group_by` | a series for each value of the field: stacked bars, a line or a colour of points each. With one `y`, or none to count |
+| `band` | `[low, high]`: with `chart: line` and one `y`, the range between two fields shaded around the line, the least low and the greatest high at each x |
+
+- **The axis** reads `x` by the schema of the database the view lists: a
+  `date` field is time, a `number` field a number, a `select` or
+  `checkbox` field categories in the order of its options. Without a
+  schema it reads the values: time when they are all dates, numbers when
+  they are all numbers, categories otherwise (alphabetically, then the
+  notes without a value). A note of a list field counts at each of its
+  values.
+- **A missing value is a gap**, never a zero: a line breaks where a day
+  has no value, or where days are missing. Notes without an `x` a time
+  or number axis can place are left out, and counted under the chart.
+- **Which notes**: a chart reads up to `limit` notes (500 when not set),
+  by `sort`; without a `sort`, from the latest `x`. Under the chart a
+  note says when more matched. `columns` does not apply: `x`, `y`,
+  `band` and `group_by` name what it reads.
+- **Agents** read the chart as its caption and a table, an x a row (a
+  note a row for `point`); cut to fit a session file, a chart of dates
+  keeps its latest rows.
 
 ## Embeds
 
@@ -226,8 +278,8 @@ backticks (`` `` `=count(…)` `` ``), the way to show the syntax in prose.
 A view is always computed with the reader's own scope: it never lists a
 note its reader could not open.
 
-- **Web UI** — the note shows the table, list or board in place of the
-  block, with links you can follow. `POST /api/v1/preview` also returns
+- **Web UI** — the note shows the table, list, board or chart in place
+  of the block, with links you can follow. `POST /api/v1/preview` also returns
   each view as data in `views` (columns typed by the database's schema,
   the rows with their fields and whether the reader may edit them, a
   board's columns, and for a database the values a new row starts with,

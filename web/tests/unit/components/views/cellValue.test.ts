@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ViewColumn, ViewRow } from '@/api/preview'
 import {
-  displayValue,
   expectValue,
   isEditable,
   lastItemStart,
@@ -27,10 +26,7 @@ describe('cell values', () => {
     expect(isEditable(col('status', 'select'), { ...row, writable: false })).toBe(false)
   })
 
-  it('shows lists joined and absent fields empty', () => {
-    expect(displayValue(row, col('labels'))).toBe('ui, api')
-    expect(displayValue(row, col('due'))).toBe('')
-    expect(displayValue(row, col('modified'))).toBe('2026-10-03')
+  it('compares an absent field as null, a list as it is', () => {
     expect(expectValue(row, col('due'))).toBeNull()
     expect(expectValue(row, col('labels'))).toEqual(['ui', 'api'])
   })

@@ -32,4 +32,8 @@ describe('tagProblems', () => {
     expect(tagProblems('# A\n\ntags: [a,, b c]\n')).toEqual({ empty: 0, spaced: [] })
     expect(tagProblems(fm('subtags: [a,, b c]'))).toEqual({ empty: 0, spaced: [] })
   })
+
+  it('reads the frontmatter after a byte order mark, as the server does (IMP-258)', () => {
+    expect(tagProblems('\uFEFF' + fm('tags: [a,, b c]'))).toEqual({ empty: 1, spaced: ['b c'] })
+  })
 })

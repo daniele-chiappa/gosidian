@@ -50,3 +50,23 @@ describe('wikilinkSource (IMP-218, F-27)', () => {
     expect(suggestNoteTitles).toHaveBeenCalledWith('', 10)
   })
 })
+
+describe('wikilinkSource, the typing', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('asks for the titles after a pause in the typing, not at a key typed meanwhile', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(suggestNoteTitles).mockResolvedValue([])
+      const ctx = new CompletionContext(EditorState.create({ doc: '[[no' }), 4, false)
+      const asked = wikilinkSource(ctx)
+      // Another key: CodeMirror aborts this context.
+      Object.defineProperty(ctx, 'aborted', { get: () => true })
+      await vi.advanceTimersByTimeAsync(200)
+      expect(await asked).toBeNull()
+      expect(suggestNoteTitles).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

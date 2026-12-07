@@ -2,6 +2,7 @@ package parser
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -250,15 +251,55 @@ func TestExtractHeadings_InlineCode(t *testing.T) {
 
 func TestHeadingOffsets(t *testing.T) {
 	body := []byte("---\ntitle: x\n---\n# Top `code` heading\n\nbody\n\n```\n# fake heading inside code\n```\n\n## Sub è\n")
-	offs := HeadingOffsets(body)
-	if len(offs) != len(ExtractHeadings(body)) {
-		t.Fatalf("offsets %v do not match the headings", offs)
+	hs := ExtractHeadings(body)
+	if len(hs) != 2 {
+		t.Fatalf("headings %v", hs)
 	}
 	for i, want := range []string{"# Top `code` heading\n", "## Sub è\n"} {
-		if got := string(body[offs[i]:]); !strings.HasPrefix(got, want) {
+		if got := string(body[hs[i].Offset:]); !strings.HasPrefix(got, want) {
 			t.Errorf("offset %d points at %q, want %q", i, got, want)
 		}
 	}
+}
+
+// headingsOracle is ExtractHeadings as it was: the code blanked over the
+// whole body to tell the fenced lines, the text taken from the original.
+func headingsOracle(body []byte) []Heading {
+	src := string(body)
+	off := 0
+	if m := frontmatterRe.FindStringSubmatch(src); m != nil {
+		off = len(m[0])
+		src = src[off:]
+	}
+	var out []Heading
+	orig := strings.Split(src, "\n")
+	for n, line := range strings.Split(stripCode(src), "\n") {
+		if n >= len(orig) {
+			break
+		}
+		lineOff := off
+		off += len(orig[n]) + 1
+		if level, _ := parseHeadingLine(line); level == 0 {
+			continue
+		}
+		level, text := parseHeadingLine(orig[n])
+		if text == "" {
+			continue
+		}
+		out = append(out, Heading{Level: level, Text: text, ID: headingID(text), Offset: lineOff})
+	}
+	return out
+}
+
+func FuzzExtractHeadings(f *testing.F) {
+	for _, s := range []string{"# a\n## b `c`\n", "```\n# x\n```\n# y", "---\nt: 1\n---\n# h", "#`x` y\n# `a", "####### seven\n#\ttab", "~~~\n# in\n~~~~\n# out", "# a\r\n# b\r\n", "````\n```\n# in\n```\n````\n# out"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if got, want := ExtractHeadings([]byte(s)), headingsOracle([]byte(s)); !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: got %v, want %v", s, got, want)
+		}
+	})
 }
 
 func TestExtractSection(t *testing.T) {
@@ -515,5 +556,73 @@ func TestTitleForPath(t *testing.T) {
 		if title != tc.want {
 			t.Errorf("the indexer reads %q of %q, want %q", title, tc.body, tc.want)
 		}
+	}
+}
+
+// A frontmatter whose closing --- ends the note, without a newline after
+// it, is one: the frontmatter writer and the vault read it so, and the
+// index saw no title, tags or fields in it.
+func TestFrontmatter_ClosedAtTheEnd(t *testing.T) {
+	body := []byte("---\ntitle: Hello\ntags: [a]\n---")
+	if _, tags, title := Extract(body); title != "Hello" || len(tags) != 1 || tags[0] != "a" {
+		t.Errorf("title %q, tags %v", title, tags)
+	}
+	if got := BodyAfterFrontmatter(body); got != "" {
+		t.Errorf("body %q", got)
+	}
+	if got := ExtractFrontmatterRaw([]byte("---\r\ntitle: Hi\r\n---")); got != "title: Hi" {
+		t.Errorf("raw %q", got)
+	}
+}
+
+// A note that starts with a UTF-8 byte order mark, as some editors on
+// Windows write it, has its frontmatter read: its title, tags and fields
+// were lost, and the frontmatter went into the body and the page as text
+// (IMP-258).
+func TestExtractNote_FrontmatterAfterABOM(t *testing.T) {
+	body := []byte("\uFEFF---\ntitle: Con BOM\ntags: [p, type:doc]\nstatus: done\n---\n# Titolo\n\nTesto #dopo.\n")
+	x := ExtractNote(body)
+	if x.Title != "Con BOM" {
+		t.Errorf("title %q, want Con BOM", x.Title)
+	}
+	if !slices.Contains(x.Tags, "type:doc") || !slices.Contains(x.Tags, "dopo") {
+		t.Errorf("tags %q, want type:doc and dopo", x.Tags)
+	}
+	if got := x.Frontmatter.Fields()["status"]; got != "done" {
+		t.Errorf("status %v, want done", got)
+	}
+	if strings.Contains(x.Body, "title:") || !strings.HasPrefix(x.Body, "# Titolo") {
+		t.Errorf("body %q, want the text after the frontmatter", x.Body)
+	}
+	if hs := ExtractHeadings(body); len(hs) != 1 || hs[0].Text != "Titolo" {
+		t.Errorf("headings %+v, want Titolo", hs)
+	}
+	html, err := NewRenderer().Render(body, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(html, "title:") || strings.Contains(html, "<hr") {
+		t.Errorf("the page shows the frontmatter: %s", html)
+	}
+}
+
+// A note with a byte order mark and no frontmatter has its first heading
+// read: the mark before its # made it a paragraph on the page, and left it
+// out of the outline and of the sections (IMP-258).
+func TestHeadings_FirstLineAfterABOM(t *testing.T) {
+	body := []byte("\uFEFF# Titolo\n\nTesto.\n\n## Due\n")
+	hs := ExtractHeadings(body)
+	if len(hs) != 2 || hs[0].Text != "Titolo" || hs[0].Offset != len("\uFEFF") {
+		t.Errorf("headings %+v, want Titolo at 3, then Due", hs)
+	}
+	if got := ExtractSection(body, "Titolo"); !strings.HasPrefix(got, "# Titolo") {
+		t.Errorf("section %q, want the one of Titolo", got)
+	}
+	html, err := NewRenderer().Render(body, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(html, `<h1 id="titolo">Titolo</h1>`) {
+		t.Errorf("no heading Titolo on the page: %s", html)
 	}
 }

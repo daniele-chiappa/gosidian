@@ -86,7 +86,7 @@ func keepVersions(rel, abs string, content []byte) ([]byte, error) {
 	if !isMarkdown(rel) {
 		return content, nil
 	}
-	old, err := os.ReadFile(abs)
+	old, _, err := readRegular(abs)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -119,8 +119,9 @@ func WithoutVersionKeys(rel string, content []byte) []byte {
 	return out
 }
 
-// emptyFrontmatter is what removing the only key of a frontmatter leaves.
-var emptyFrontmatter = regexp.MustCompile(`^---\r?\n---\r?\n`)
+// emptyFrontmatter is what removing the only key of a frontmatter leaves,
+// after a byte order mark if there is one, which stays.
+var emptyFrontmatter = regexp.MustCompile(`^(\x{FEFF})?---\r?\n---\r?\n`)
 
 // withVersionKey gives content with key at tag, or without it for "", and
 // then without the frontmatter the key alone made.
@@ -137,7 +138,7 @@ func withVersionKey(content []byte, key, tag string) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %w", ErrValidVersion, err)
 	}
 	if tag == "" {
-		out = emptyFrontmatter.ReplaceAll(out, nil)
+		out = emptyFrontmatter.ReplaceAll(out, []byte("$1"))
 	}
 	return out, nil
 }
@@ -169,7 +170,7 @@ func (v *Vault) setVersionKey(rel, key, tag string) error {
 		return fmt.Errorf("%w: only a markdown note has one, and %q is not", ErrValidVersion, r)
 	}
 	abs := filepath.Join(v.Root, filepath.FromSlash(r))
-	old, err := os.ReadFile(abs)
+	old, _, err := readRegular(abs)
 	if err != nil {
 		return err
 	}

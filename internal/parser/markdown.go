@@ -5,9 +5,11 @@ import (
 	stdhtml "html"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/parser"
 	gmhtml "github.com/yuin/goldmark/renderer/html"
@@ -18,10 +20,6 @@ import (
 type Resolver interface {
 	Resolve(target string) string
 }
-
-type ResolverFunc func(string) string
-
-func (f ResolverFunc) Resolve(t string) string { return f(t) }
 
 // ImageResolver maps an Obsidian image-embed target (`![[target]]`) to a URL
 // — an attachment path or a media note's image. Returns "" when it cannot be
@@ -85,15 +83,13 @@ func (codePre) End(code bool) string {
 // simpler than writing a goldmark extension and good enough for our needs.
 // The body may contain frontmatter; it's stripped.
 func (r *Renderer) Render(body []byte, resolver Resolver) (string, error) {
-	src := string(body)
-	if m := frontmatterRe.FindStringSubmatch(src); m != nil {
-		src = src[len(m[0]):]
-	}
+	src := afterFrontmatter(string(body))
 
 	// Rewrite Obsidian-style callouts (> [!warning] Title ...) into HTML
 	// wrappers BEFORE the wiki-link / tag pass so the callout body is still
 	// plain markdown when those rewrites run.
 	src = preprocessCallouts(src)
+	written := headingLines(src)
 
 	// Image embeds (`![[image]]`) are resolved first, BEFORE the wiki-link pass,
 	// so the leading `!` + inner `[[...]]` aren't mistaken for a plain wiki-link.
@@ -106,7 +102,7 @@ func (r *Renderer) Render(body []byte, resolver Resolver) (string, error) {
 		if hasImg {
 			segment = imageEmbedRe.ReplaceAllStringFunc(segment, func(match string) string {
 				sub := imageEmbedRe.FindStringSubmatch(match)
-				target, alias := parseWikiLinkInner(sub[1])
+				target, alias := SplitWikiLink(sub[1])
 				if u := imgResolver.ResolveImage(target); u != "" {
 					return "![" + alias + "](" + u + ")"
 				}
@@ -115,7 +111,7 @@ func (r *Renderer) Render(body []byte, resolver Resolver) (string, error) {
 		}
 		segment = wikiLinkRe.ReplaceAllStringFunc(segment, func(match string) string {
 			sub := wikiLinkRe.FindStringSubmatch(match)
-			target, alias := parseWikiLinkInner(sub[1])
+			target, alias := SplitWikiLink(sub[1])
 
 			// Optional #heading suffix → block/heading reference.
 			heading := ""
@@ -166,25 +162,100 @@ func (r *Renderer) Render(body []byte, resolver Resolver) (string, error) {
 		})
 		// Not inside a link's text: [[#Intro]] reads "#Intro", and a tag
 		// link nested in it sent the click to the tag page (BUG-114, S4-2).
-		segment = outsideAnchors(segment, func(part string) string {
-			return tagRe.ReplaceAllStringFunc(part, func(match string) string {
-				m := tagRe.FindStringSubmatch(match)
-				prefix := m[1]
-				tag := m[2]
-				if IsColorTag(tag) {
-					return match
-				}
-				return prefix + `<a class="tag" href="/tags/` + url.PathEscape(tag) + `">#` + stdhtml.EscapeString(tag) + `</a>`
-			})
-		})
+		segment = outsideAnchors(segment, linkInlineTags)
 		return segment
 	})
 
 	var buf bytes.Buffer
-	if err := r.md.Convert([]byte(src), &buf); err != nil {
+	ids := headingIDs{of: map[string]string{}, seen: map[string]bool{}}
+	if lines := headingLines(src); len(lines) == len(written) {
+		for i, l := range lines {
+			if _, ok := ids.of[l]; !ok {
+				ids.of[l] = headingID(written[i])
+			}
+		}
+	}
+	ctx := parser.NewContext(parser.WithIDs(ids))
+	if err := r.md.Convert([]byte(src), &buf, parser.WithContext(ctx)); err != nil {
 		return "", err
 	}
 	return buf.String(), nil
+}
+
+// headingIDs gives the headings of the page the ids that links and the
+// outline use, headingID of the heading's line as the note has it: goldmark
+// gave its own, "BUG-014 — titolo" was bug-014--titolo in the page and
+// bug-014-titolo in links, so a link's anchor missed its heading (IMP-258).
+// goldmark passes the line after Render wrote its links and tags in it, so
+// of maps each heading's line as written by Render to the id of its line in
+// the note. A heading the outline does not list (setext, in a quote) takes
+// the id of its line without Render's tags. A repeated id takes a number, as
+// goldmark's did, and one with no letter or digit is "heading".
+type headingIDs struct {
+	of   map[string]string
+	seen map[string]bool
+}
+
+func (ids headingIDs) Generate(value []byte, _ ast.NodeKind) []byte {
+	id, ok := ids.of[string(value)]
+	if !ok {
+		text := string(value)
+		if strings.IndexByte(text, '<') >= 0 {
+			text = stdhtml.UnescapeString(htmlTagRe.ReplaceAllString(text, ""))
+		}
+		id = headingID(text)
+	}
+	if id == "" {
+		id = "heading"
+	}
+	if ids.seen[id] {
+		for n := 1; ; n++ {
+			if next := id + "-" + strconv.Itoa(n); !ids.seen[next] {
+				id = next
+				break
+			}
+		}
+	}
+	ids.seen[id] = true
+	return []byte(id)
+}
+
+func (ids headingIDs) Put(value []byte) { ids.seen[string(value)] = true }
+
+// headingLines is the text of each heading line of src outside code, as
+// ExtractHeadings reads it.
+func headingLines(src string) []string {
+	var out []string
+	var fences Fences
+	for line := range strings.SplitSeq(src, "\n") {
+		if fences.Code(line) {
+			continue
+		}
+		if level, text := parseHeadingLine(line); level > 0 && text != "" {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+// linkInlineTags makes each #tag of s, color codes aside, a link to its tag
+// page.
+func linkInlineTags(s string) string {
+	var b strings.Builder
+	last := 0
+	eachInlineTag(s, func(at int, tag string) {
+		if IsColorTag(tag) {
+			return
+		}
+		b.WriteString(s[last:at])
+		b.WriteString(`<a class="tag" href="/tags/` + url.PathEscape(tag) + `">#` + stdhtml.EscapeString(tag) + `</a>`)
+		last = at + 1 + len(tag)
+	})
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 // outsideAnchors applies fn to the parts of s outside its <a …>…</a>
@@ -224,15 +295,14 @@ func processOutsideCode(src string, fn func(string) string) string {
 			continue
 		}
 		// Split line on backticks, transforming only even (non-code) parts.
-		parts := strings.Split(line, "`")
-		for j, p := range parts {
-			if j%2 == 0 {
-				out.WriteString(fn(p))
-			} else {
-				out.WriteByte('`')
-				out.WriteString(p)
+		for j, p := range strings.Split(line, "`") {
+			if j > 0 {
 				out.WriteByte('`')
 			}
+			if j%2 == 0 {
+				p = fn(p)
+			}
+			out.WriteString(p)
 		}
 		if i < len(lines)-1 {
 			out.WriteByte('\n')
@@ -268,8 +338,14 @@ var calloutFirstRe = regexp.MustCompile(`^> \[!(\w+)\][ \t]*(.*)$`)
 func preprocessCallouts(src string) string {
 	lines := strings.Split(src, "\n")
 	var out []string
+	// A callout in a code block is code: a note showing the syntax.
+	var fences Fences
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
+		if fences.Code(line) {
+			out = append(out, line)
+			continue
+		}
 		m := calloutFirstRe.FindStringSubmatch(line)
 		if m == nil {
 			out = append(out, line)

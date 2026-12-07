@@ -9,7 +9,7 @@ import ScrollRegion from '@/components/primitives/ScrollRegion.vue'
 import DateTime from '@/components/primitives/DateTime.vue'
 import { formatSize } from '@/api/format'
 import { announce } from '@/composables/useAnnounce'
-import { useAuditCatalog } from '@/composables/useAuditCatalog'
+import { useExtraCatalog } from '@/composables/useExtraCatalog'
 import { auditArg, auditDefaults, auditFilterOf, type AuditFilter } from './auditFilter'
 
 // The filter, the order and the page the window's address holds; what the
@@ -22,7 +22,7 @@ const { t, tm, locale } = useI18n()
 // The actions said in words, by group (IMP-220, F-25). Their catalogue,
 // loaded by this page only, holds the groups; a Go test keeps it in step
 // with the actions the server writes. Until it is in, the codes show.
-const { ready } = useAuditCatalog()
+const { ready } = useExtraCatalog('audit')
 const actionGroups = computed(() =>
   Object.entries((ready.value && (tm('admin.audit.actions') as Record<string, Record<string, unknown>>)) || {}).map(([group, phrases]) => ({
     group,
@@ -69,7 +69,11 @@ function said(say: Say): string {
   return t(shown.value.order === 'desc' ? 'admin.audit.newest_first' : 'admin.audit.oldest_first')
 }
 
+// Only the last page asked is shown: Apply, Reset and the order, unlike
+// the turn of a page, may be pressed while one is on its way.
+let loadGen = 0
 async function load(say?: Say) {
+  const mine = ++loadGen
   loading.value = true
   error.value = null
   const f = shown.value
@@ -84,17 +88,18 @@ async function load(say?: Say) {
       order: f.order,
       offset: offset.value,
     })
+    if (mine !== loadGen) return
     entries.value = page.items
     total.value = page.total
     // A page past the end, as an older address may ask: the last one.
     past = !page.items.length && page.total > 0 && f.page > 1
     if (say && !past) announce(said(say))
   } catch (e) {
-    error.value = errorText(e, t, t('admin.audit.load_failed'))
+    if (mine === loadGen) error.value = errorText(e, t, t('admin.audit.load_failed'))
   } finally {
-    loading.value = false
+    if (mine === loadGen) loading.value = false
   }
-  if (past) await show({ page: pages.value }, say)
+  if (past && mine === loadGen) await show({ page: pages.value }, say)
 }
 
 /** Shows the audit with change, and puts it in the window's address. */

@@ -597,6 +597,8 @@
     "export_mermaid": "Mermaid (.mmd)",
     "export_canvas": "Canvas Obsidian (.canvas)",
     "export_svg_file": "Image SVG",
+    "export_failed": "Le diagramme n'a pas pu être exporté : son code est illisible.",
+    "export_no_drawing": "Le diagramme n'a pas pu être exporté : il n'y a pas encore de dessin.",
     "twin": "Jumeau Mermaid pour Obsidian",
     "twin_hint": "Sous le diagramme, un bloc Mermaid qu'Obsidian dessine. Il est réécrit à chaque enregistrement ; gosidian ne l'affiche pas.",
     "convert_mermaid": "Convertir en diagramme",
@@ -959,7 +961,7 @@
   },
   "settings_view": {
     "title": "Paramètres",
-    "read_only": "Les paramètres du serveur sont en lecture seule pour votre rôle ; votre mot de passe, votre double authentification et vos jetons MCP ci-dessous, c'est vous qui les gérez.",
+    "read_only": "Les paramètres du serveur sont en lecture seule pour votre rôle ; votre mot de passe, votre double authentification et vos jetons MCP sont dans Compte.",
     "totp": "Double authentification (TOTP)",
     "totp_policy": "Règle pour tous",
     "totp_off": "Désactivée — pas de double authentification",
@@ -969,6 +971,7 @@
     "totp_on": "La double authentification est activée pour votre compte.",
     "recovery_left": "Codes de récupération restants :",
     "recovery_low": "il en reste peu, régénérez-les bientôt",
+    "recovery_older": "Ces codes de récupération sont dans un ancien format, moins sûr : régénérez-les.",
     "regen_open": "Régénérer les codes de récupération…",
     "regen_hint": "Saisissez un code actuel de votre application d'authentification. Tous les codes de récupération existants cessent de fonctionner.",
     "regen": "Régénérer",
@@ -1002,7 +1005,26 @@
     "default_language": "Langue par défaut",
     "default_language_hint": "La langue par défaut est celle dans laquelle démarre un navigateur ; elle doit faire partie des langues proposées.",
     "saved": "Enregistré.",
-    "load_failed": "Impossible de lire les paramètres"
+    "load_failed": "Impossible de lire les paramètres",
+    "tab": {
+      "account": "Compte",
+      "appearance": "Apparence",
+      "projects": "Projets",
+      "server": "Serveur"
+    },
+    "plugin": {
+      "state": "Le plugin",
+      "exposed": "Exposé dans",
+      "exposed_none": "aucun projet pour l'instant",
+      "intro": "Ces paramètres sont enregistrés dans le plugin : un secret lui parvient une fois et n'est plus jamais affiché.",
+      "secret_set": "Enregistré ; il n'est plus affiché.",
+      "secret_unset": "Pas encore défini.",
+      "secret_keep": "Laissez vide pour le garder",
+      "test": "Vérifier",
+      "test_ok": "Le plugin accepte les paramètres enregistrés.",
+      "test_failed": "Le plugin a refusé les paramètres enregistrés : {message}",
+      "load_failed": "Impossible de lire les paramètres du plugin"
+    }
   },
   "my_tokens": {
     "intro": "Jetons pour les clients MCP. Un jeton ne va jamais au-delà de votre propre accès : à chaque requête, il est restreint aux projets que vous pouvez lire et écrire à ce moment-là. Hériter suit votre accès quand il change ; personnalisé fige une partie des projets que vous voyez maintenant. Les connexions OAuth (claude.ai, Claude Code) sont aussi listées ici et peuvent être révoquées.",
@@ -1257,7 +1279,9 @@
     "member_restricted": "{role} — {r} projet(s) en lecture, {w} en écriture (restreint : droits d'accès uniquement)",
     "guest": "Compte en lecture seule",
     "menu": "Menu du compte : {name}, {role}",
-    "menu_anonymous": "Menu du compte"
+    "menu_anonymous": "Menu du compte",
+    "insights": "{n} nouvelle observation à examiner | {n} nouvelles observations à examiner",
+    "insights_window": "Observations"
   },
   "select": {
     "clear": "Effacer",

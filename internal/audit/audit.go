@@ -79,7 +79,10 @@ const (
 	// ActionPluginCall: an agent called a plugin's tool through gosidian
 	// (IMP-182). Path is the project, To the tool (<plugin>_<tool>), Size
 	// the bytes of its arguments.
-	ActionPluginCall       Action = "plugin_call"
+	ActionPluginCall Action = "plugin_call"
+	// ActionPluginSettings: the owner saved a plugin's own settings
+	// (IMP-257). Path is the plugin, To the fields saved, never a value.
+	ActionPluginSettings   Action = "plugin_settings"
 	ActionDeleteAttachment Action = "delete_attachment"
 	// The catalog of fonts of the page-layout editor (IMP-226). Path is the
 	// font's id, To its family and style.
@@ -194,7 +197,7 @@ var Actions = []Action{
 	ActionCreate, ActionUpdate, ActionAppend, ActionDelete, ActionRename, ActionRestore,
 	ActionCreateProject, ActionDeleteProject, ActionRenameProject,
 	ActionUploadAttachment, ActionIngestPackage,
-	ActionPipelineRun, ActionPipelineResume, ActionPipelineCancel, ActionPluginCall,
+	ActionPipelineRun, ActionPipelineResume, ActionPipelineCancel, ActionPluginCall, ActionPluginSettings,
 	ActionDeleteAttachment,
 	ActionNoteTag,
 	ActionNoteValid,

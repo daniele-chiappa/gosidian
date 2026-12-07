@@ -23,6 +23,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronRight, Dot, Plus, Lock, Globe, Inbox } from 'lucide-vue-next'
 import { useRecentlyViewed } from '@/composables/useRecentlyViewed'
+import { TREE_OPEN_PREFIX } from '@/composables/useSessionReset'
 import { useOpenFocused } from '@/composables/useOpenFocused'
 import { useAccessStore } from '@/stores/access'
 import { visibilityHelp } from '@/api/access'
@@ -39,7 +40,7 @@ const openWindow = useOpenFocused()
 const access = useAccessStore()
 const menu = useTreeMenu()
 
-const expandedKey = computed(() => `gosidian.tree.open:${props.node.path}`)
+const expandedKey = computed(() => `${TREE_OPEN_PREFIX}${props.node.path}`)
 
 const canWriteHere = computed(() => access.canWrite(props.node.path))
 
@@ -51,7 +52,9 @@ const visibility = computed(() =>
 function toggleExpanded(open: boolean) {
   isOpen.value = open
   try {
-    localStorage.setItem(expandedKey.value, open ? '1' : '0')
+    // A closed folder leaves no key: one per folder ever toggled piled up.
+    if (open) localStorage.setItem(expandedKey.value, '1')
+    else localStorage.removeItem(expandedKey.value)
   } catch {
     // ignore
   }

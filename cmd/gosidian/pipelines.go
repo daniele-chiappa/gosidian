@@ -144,7 +144,7 @@ func startPipelines(ctx context.Context, cfg *config.Config, sdir string, runner
 		RunTokenRate:   pc.RunTokenRate,
 		Categories:     categories(pc.Categories),
 		Tasks: pipeline.TaskConfig{Lease: cfg.Agents.Lease, MaxAttempts: cfg.Agents.MaxAttempts, MaxTasks: cfg.Agents.MaxTasks, HoldMax: cfg.Agents.HoldMax,
-			MaxReport: cfg.Agents.MaxReport, MaxPromptReport: cfg.Agents.MaxPromptReport,
+			MaxReport: cfg.Agents.MaxReport, MaxPromptReport: cfg.Agents.PromptReport(),
 			MaxPromptNotes: cfg.Agents.MaxPromptNotes},
 	}, sec, slog.Default())
 	reg, err := newPlugins(pc, sdir, sec, slog.Default())
@@ -329,7 +329,7 @@ func runSecretCmd(args []string) {
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "NAME\tUPDATED")
 		for _, e := range list {
-			fmt.Fprintf(w, "%s\t%s\n", e.Name, e.Updated.UTC().Format("2006-01-02 15:04"))
+			fmt.Fprintf(w, "%s\t%s\n", e.Name, cliTime(e.Updated))
 		}
 		_ = w.Flush()
 	case "delete":
@@ -452,9 +452,9 @@ func runPipelineCmd(args []string) {
 		for _, t := range list {
 			used := "-"
 			if !t.LastUsed.IsZero() {
-				used = t.LastUsed.UTC().Format("2006-01-02 15:04")
+				used = cliTime(t.LastUsed)
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", t.ID, t.Ref, t.Name, t.Created.UTC().Format("2006-01-02"), used)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", t.ID, t.Ref, t.Name, cliDate(t.Created), used)
 		}
 		_ = w.Flush()
 	case "revoke":

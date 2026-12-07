@@ -44,12 +44,6 @@ export function cellValue(row: ViewRow, col: ViewColumn): string | string[] | un
   return row.fields[col.name]
 }
 
-/** The text a cell shows, as the server's table does: lists joined. */
-export function displayValue(row: ViewRow, col: ViewColumn): string {
-  const v = cellValue(row, col)
-  return Array.isArray(v) ? v.join(', ') : (v ?? '')
-}
-
 /** The cell's value in the form `expect` compares: null when empty. */
 export function expectValue(row: ViewRow, col: ViewColumn): FieldValue {
   const v = cellValue(row, col)

@@ -129,6 +129,44 @@ func TestGitConfig_CommitMaxWait(t *testing.T) {
 	}
 }
 
+// The push's timeout (IMP-251): 5 minutes unset, which a save keeps unset;
+// from the file or the environment between 10s and 1h, anything else
+// refused with the setting's names.
+func TestGitConfig_PushTimeout(t *testing.T) {
+	if got := Default().Git.PushWait(); got != 5*time.Minute {
+		t.Errorf("default %s, want 5m", got)
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := Save(path, Default()); err != nil {
+		t.Fatal(err)
+	}
+	if loaded, err := Load(path); err != nil || loaded.Git.PushTimeout != 0 {
+		t.Errorf("saved and loaded: %s %v, want it unset", loaded.Git.PushTimeout, err)
+	}
+	t.Setenv("GOSIDIAN_GIT_PUSH_TIMEOUT", "30s")
+	c := Default()
+	if err := c.ApplyEnv(); err != nil || c.Git.PushWait() != 30*time.Second {
+		t.Errorf("from the environment: %s %v", c.Git.PushWait(), err)
+	}
+	for _, bad := range []string{"5s", "2h", "-1m", "soon"} {
+		t.Setenv("GOSIDIAN_GIT_PUSH_TIMEOUT", bad)
+		if err := Default().ApplyEnv(); err == nil || !strings.Contains(err.Error(), "GOSIDIAN_GIT_PUSH_TIMEOUT") {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+	t.Setenv("GOSIDIAN_GIT_PUSH_TIMEOUT", "")
+	if err := os.WriteFile(path, []byte("[git]\npush_timeout = \"2s\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ApplyEnv(); err == nil || !strings.Contains(err.Error(), "push_timeout") {
+		t.Errorf("2s from the file: %v", err)
+	}
+}
+
 // An unset max wait stays unset through a save: 4 debounces of the debounce
 // in force, not of the one when the file was saved.
 func TestSave_MaxWaitUnsetStaysUnset(t *testing.T) {
@@ -1045,10 +1083,61 @@ func TestWebauthLoginLimits(t *testing.T) {
 	}
 }
 
+// A max_report under 16384 with no max_prompt_report, from the file or the
+// environment, is no error: the prompt's share follows it (IMP-251). The
+// default was set before either was read, and 16384 over a max_report of
+// 8192 stopped the server at its start. Saved, it stays unset.
+func TestAgents_PromptReportFollowsMaxReport(t *testing.T) {
+	if got := Default().Agents.PromptReport(); got != 16<<10 {
+		t.Errorf("default %d, want 16384", got)
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("[agents]\nmax_report = 8192\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ApplyEnv(); err != nil {
+		t.Fatalf("max_report 8192 from the file: %v", err)
+	}
+	if got := c.Agents.PromptReport(); got != 8192 {
+		t.Errorf("from the file: %d, want 8192", got)
+	}
+	if err := Save(path, c); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := Load(path); err != nil || again.Agents.MaxPromptReport != 0 {
+		t.Errorf("saved and loaded: %d %v, want it unset", again.Agents.MaxPromptReport, err)
+	}
+
+	t.Setenv("GOSIDIAN_AGENTS_MAX_REPORT", "4096")
+	env := Default()
+	if err := env.ApplyEnv(); err != nil {
+		t.Fatalf("max_report 4096 from the environment: %v", err)
+	}
+	if got := env.Agents.PromptReport(); got != 4096 {
+		t.Errorf("from the environment: %d, want 4096", got)
+	}
+
+	// One set by hand over max_report is still refused.
+	if err := os.WriteFile(path, []byte("[agents]\nmax_report = 8192\nmax_prompt_report = 16384\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOSIDIAN_AGENTS_MAX_REPORT", "")
+	if c, err = Load(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ApplyEnv(); err == nil || !strings.Contains(err.Error(), "max_prompt_report") {
+		t.Errorf("max_prompt_report over max_report: %v", err)
+	}
+}
+
 // The settings of the agent teams (IMP-195): their defaults, the file, the
 // environment over it, and the values refused, from either.
 func TestAgents(t *testing.T) {
-	if a := Default().Agents; a != (AgentsConfig{MaxRunning: 0, Lease: 15 * time.Minute, MaxAttempts: 3, MaxTasks: 50, HoldMax: time.Hour, MaxReport: 64 << 10, MaxPromptReport: 16 << 10, MaxPromptNotes: 64 << 10}) {
+	if a := Default().Agents; a != (AgentsConfig{MaxRunning: 0, Lease: 15 * time.Minute, MaxAttempts: 3, MaxTasks: 50, HoldMax: time.Hour, MaxReport: 64 << 10, MaxPromptNotes: 64 << 10}) {
 		t.Fatalf("defaults %+v", a)
 	}
 	if err := Default().ApplyEnv(); err != nil {

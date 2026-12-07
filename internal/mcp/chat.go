@@ -48,6 +48,9 @@ func (h chatHost) ChatNotes() ([]chatbot.Note, error) {
 }
 
 func (h chatHost) Note(rel string) (chatbot.Note, error) {
+	if h.s.isTemplate(rel) {
+		return chatbot.Note{}, errTemplate(rel)
+	}
 	note, err := h.s.vault.Load(rel)
 	if err != nil {
 		return chatbot.Note{}, err

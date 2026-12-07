@@ -10,7 +10,7 @@
  * target note as a sibling window.
  */
 import { useI18n } from 'vue-i18n'
-import { computed, defineAsyncComponent, inject, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useDebounceFn } from '@vueuse/core'
 import { fetchGraph, fetchGraphSources, type GraphNode, type GraphResponse, type GraphSource } from '@/api/graph'
 import { createNote } from '@/api/notes'
@@ -22,6 +22,7 @@ import SearchSelect from '@/components/primitives/SearchSelect.vue'
 import GraphList from '@/components/graph/GraphList.vue'
 import { useWindowsStore, type OpenSpec } from 'plancia'
 import { planciaKey, base } from '@/composables/planciaKey'
+import { claimGraphWindow, releaseGraphWindow } from '@/views/graphWindow'
 import { useUIStore, type GraphRenderMode } from '@/stores/ui'
 import type { ZMode } from '@/components/graph/adapter'
 import { errorText } from '@/api/errors'
@@ -126,15 +127,22 @@ const selected = ref<GraphNode | null>(null)
 const notice = ref<string | null>(null)
 let refreshNext = false
 
+// The sources of the project chosen last: those of one chosen before,
+// landing after, offered graphs the project does not have.
+let sourcesGen = 0
 async function loadSources() {
+  const mine = ++sourcesGen
   if (!project.value) {
     sources.value = []
     if (plugin.value) source.value = 'links'
     return
   }
   try {
-    sources.value = await fetchGraphSources(project.value)
+    const list = await fetchGraphSources(project.value)
+    if (mine !== sourcesGen) return
+    sources.value = list
   } catch (e) {
+    if (mine !== sourcesGen) return
     sources.value = []
     notice.value = errorText(e, t, t('graph.sources_failed'))
   }
@@ -190,27 +198,22 @@ async function saveAsNote() {
 /** Ego windows (opened from the "direct links" button) render compact. */
 const compact = computed(() => Boolean(props.focus) && !props.global)
 
-// URL persistence for the full view: plancia has no "current window"
-// injection, but graph keys are deterministic (sidebar singleton `graph`,
-// ProjectsView `graph:project:<name>`), so the view can find its own
-// window once and push filter changes back via identify() — the codec
-// then re-encodes them into the `?w=` token. Ego windows never sync
-// (their props are static). Promote a proper CURRENT_WINDOW injection
-// to plancia if a second window type ever needs this (ADR-004 gate).
+// URL persistence for the full view: the view finds its window once, by
+// the props it was opened with (graphWindow.ts), and pushes filter changes
+// back via identify(), keeping the window's key; the codec then re-encodes
+// them into the `?w=` token. Ego windows never sync (their props are
+// static).
 const selfId = ref<string | null>(null)
+let selfWin: object | undefined
 function resolveSelf() {
   if (compact.value) return
-  const candidates = props.project
-    ? [`graph:project:${props.project}`, planciaKey('graph')]
-    : [planciaKey('graph')]
-  for (const k of candidates) {
-    const w = store.windows.find((w) => w.type === 'graph' && w.key === k)
-    if (w) {
-      selfId.value = w.id
-      return
-    }
+  const w = claimGraphWindow(store.windows, store.focusedId, { ...props })
+  if (w) {
+    selfId.value = w.id
+    selfWin = w
   }
 }
+onBeforeUnmount(() => releaseGraphWindow(selfWin))
 function syncWindow() {
   if (!selfId.value) return
   const w = store.windows.find((w) => w.id === selfId.value)

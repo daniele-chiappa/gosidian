@@ -36,13 +36,13 @@ var (
 	fieldDateRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$`)
 )
 
-// extractFields turns a note's raw frontmatter and its tags into rows. The
-// frontmatter is read by parser.FrontmatterEntries (IMP-138): a list gives a
-// row per item, a scalar one row, a nested map nothing.
-func extractFields(meta string, tags []string) []fieldRow {
+// extractFields turns a note's frontmatter and its tags into rows. The
+// frontmatter's entries are parser.FrontmatterEntries' (IMP-138): a list
+// gives a row per item, a scalar one row, a nested map nothing.
+func extractFields(fm parser.Frontmatter, tags []string) []fieldRow {
 	var out []fieldRow
 	seen := map[string]bool{}
-	for _, e := range parser.FrontmatterEntries(meta) {
+	for _, e := range fm.Entries() {
 		if !fieldKeyRe.MatchString(e.Key + ":") {
 			continue
 		}
@@ -54,7 +54,7 @@ func extractFields(meta string, tags []string) []fieldRow {
 				out = append(out, typedField(e.Key, t, "list"))
 			}
 		case e.Kind == parser.FMList:
-			for _, v := range parser.FrontmatterList(meta, e.Key) {
+			for _, v := range fm.List(e.Key) {
 				out = append(out, typedField(e.Key, v, "list"))
 			}
 		case e.Kind == parser.FMScalar && e.Text != "":

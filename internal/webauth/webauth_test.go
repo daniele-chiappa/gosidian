@@ -141,6 +141,8 @@ func (f *fakeLDAP) Authenticate(username, password string) error {
 	return errors.New("ldap: invalid credentials")
 }
 
+func (f *fakeLDAP) Decoy(string) {}
+
 func TestAuthenticate(t *testing.T) {
 	s := newStore(t)
 	if _, err := s.Setup("owner", "ownerpass1", false, "test"); err != nil {
@@ -332,6 +334,8 @@ func (l ldapProvisionsLocal) Authenticate(username, _ string) error {
 	}
 	return nil
 }
+
+func (ldapProvisionsLocal) Decoy(string) {}
 
 func TestAuthenticate_LDAPCollisionRefusesLocalAccount(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "auth.json"))

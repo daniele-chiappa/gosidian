@@ -9,9 +9,3 @@
 # id = "GHSA-xxxx-xxxx-xxxx"  # or its CVE, GO-, ALPINE-…: the aliases count
 # ignoreUntil = 2027-02-01
 # reason = "Only the development server uses it; no request reaches it."
-
-# mcp-go's HTTP client follows redirects with its headers and tokens.
-[[IgnoredVulns]]
-id = "GO-2026-6911"
-ignoreUntil = 2027-02-08
-reason = "gosidian's one MCP client, to its plugins, passes its own http.Client, whose CheckRedirect refuses every redirect (internal/plugins/registry.go), so no Location header is followed; the plugins do not use the client. Until mcp-go has a fix."

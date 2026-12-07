@@ -1,6 +1,6 @@
 /**
  * Where a link of a note leads, for the previews that take the clicks
- * (MarkdownPreview, HTMLPreview): a note opens in a window, an attachment,
+ * (usePreviewLinks, for MarkdownPreview and CutPreview; HTMLPreview): a note opens in a window, an attachment,
  * a web page or any other address in a new tab. Nothing navigates the SPA
  * itself away: a relative markdown link (`[x](design.md)`) did, and the
  * drafts of every window went with it (BUG-117, S7-3).

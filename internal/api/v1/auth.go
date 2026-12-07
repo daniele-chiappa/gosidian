@@ -55,6 +55,9 @@ type userView struct {
 	// RecoveryCodesRemaining counts the unused recovery codes; omitted when
 	// not enrolled, so the SPA can tell "none left" from "not applicable".
 	RecoveryCodesRemaining *int `json:"recovery_codes_remaining,omitempty"`
+	// RecoveryCodesOlder is true while unused codes of a set made before
+	// v2.178.12 remain: the SPA asks for a renewal (IMP-250).
+	RecoveryCodesOlder bool `json:"recovery_codes_older,omitempty"`
 	// AuthSource is "ldap" for an account whose password the directory
 	// owns: the SPA offers no password change there.
 	AuthSource string `json:"auth_source,omitempty"`
@@ -179,6 +182,7 @@ func (r *Router) handleLogin(w http.ResponseWriter, req *http.Request) {
 			Role:                   string(user.Role),
 			TOTPEnrolled:           user.TOTPSec != "",
 			RecoveryCodesRemaining: recoveryRemaining(user),
+			RecoveryCodesOlder:     user.RecoveryCodesOlder(),
 			AuthSource:             user.AuthSource,
 			PasswordChangeRequired: user.MustChangePassword,
 		},
@@ -229,6 +233,7 @@ func (r *Router) handleMe(w http.ResponseWriter, req *http.Request) {
 	if full, ok := r.deps.Auth.WebAuth.UserByID(u.ID); ok {
 		view.TOTPEnrolled = full.TOTPSec != ""
 		view.RecoveryCodesRemaining = recoveryRemaining(full)
+		view.RecoveryCodesOlder = full.RecoveryCodesOlder()
 		view.AuthSource = full.AuthSource
 		view.PasswordChangeRequired = full.MustChangePassword
 	}

@@ -597,6 +597,8 @@
     "export_mermaid": "Mermaid (.mmd)",
     "export_canvas": "Obsidian canvas (.canvas)",
     "export_svg_file": "SVG image",
+    "export_failed": "The diagram could not be exported: its code does not read.",
+    "export_no_drawing": "The diagram could not be exported: there is no drawing yet.",
     "twin": "Mermaid twin for Obsidian",
     "twin_hint": "Under the diagram, a Mermaid block Obsidian draws. It is written again at every save; gosidian does not show it.",
     "convert_mermaid": "Convert to a diagram",
@@ -959,7 +961,7 @@
   },
   "settings_view": {
     "title": "Settings",
-    "read_only": "The server settings are read-only for your role; your own password, two-factor and MCP tokens below are yours to change.",
+    "read_only": "The server settings are read-only for your role; your own password, two-factor and MCP tokens are in Account.",
     "totp": "Two-factor (TOTP)",
     "totp_policy": "Policy for everyone",
     "totp_off": "Off — two-factor disabled",
@@ -969,6 +971,7 @@
     "totp_on": "Two-factor is on for your account.",
     "recovery_left": "Recovery codes left:",
     "recovery_low": "running low, regenerate them soon",
+    "recovery_older": "These recovery codes are in an older, less safe format: regenerate them.",
     "regen_open": "Regenerate recovery codes…",
     "regen_hint": "Enter a current code from your authenticator. Every existing recovery code stops working.",
     "regen": "Regenerate",
@@ -1002,7 +1005,26 @@
     "default_language": "Default language",
     "default_language_hint": "The default is the language a browser starts in; it must be one of the languages offered.",
     "saved": "Saved.",
-    "load_failed": "The settings could not be read"
+    "load_failed": "The settings could not be read",
+    "tab": {
+      "account": "Account",
+      "appearance": "Appearance",
+      "projects": "Projects",
+      "server": "Server"
+    },
+    "plugin": {
+      "state": "The plugin",
+      "exposed": "Exposed in",
+      "exposed_none": "no project yet",
+      "intro": "These settings are saved in the plugin: a secret reaches it once and is never shown again.",
+      "secret_set": "Saved; it is never shown again.",
+      "secret_unset": "Not set yet.",
+      "secret_keep": "Leave empty to keep it",
+      "test": "Check",
+      "test_ok": "The plugin accepts the saved settings.",
+      "test_failed": "The plugin refused the saved settings: {message}",
+      "load_failed": "The plugin's settings could not be read"
+    }
   },
   "my_tokens": {
     "intro": "Tokens for MCP clients. A token never goes beyond your own access: on every request it is narrowed to the projects you can read and write at that moment. Inherit follows your access as it changes; custom pins a subset of the projects you see now. OAuth logins (claude.ai, Claude Code) are listed here too and can be revoked.",
@@ -1257,7 +1279,9 @@
     "member_restricted": "{role} — {r} project(s) readable, {w} writable (restricted: grants only)",
     "guest": "Read-only account",
     "menu": "Account menu: {name}, {role}",
-    "menu_anonymous": "Account menu"
+    "menu_anonymous": "Account menu",
+    "insights": "{n} new insight to review | {n} new insights to review",
+    "insights_window": "Insights"
   },
   "select": {
     "clear": "Clear",

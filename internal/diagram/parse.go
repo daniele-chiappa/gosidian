@@ -96,15 +96,6 @@ func (r *reader) linkOf(f map[string]*yaml.Node) string {
 	return r.link(f["link"], r.str(f["link"], "link"))
 }
 
-func oneOf(v string, allowed []string) bool {
-	for _, a := range allowed {
-		if v == a {
-			return true
-		}
-	}
-	return false
-}
-
 // pairs is a mapping's keys and values, in order.
 type pair struct{ key, val *yaml.Node }
 
@@ -125,7 +116,7 @@ func (r *reader) fields(n *yaml.Node, what string, allowed ...string) map[string
 	}
 	for _, p := range pairs(n) {
 		k := p.key.Value
-		if !oneOf(k, allowed) {
+		if !slices.Contains(allowed, k) {
 			r.bad(p.key, "%s has no field %q (it has %s)", what, k, strings.Join(allowed, ", "))
 			continue
 		}
@@ -231,7 +222,7 @@ func Parse(src string) (*Diagram, []Problem) {
 	}
 	for _, p := range pairs(root) {
 		k := p.key.Value
-		if !oneOf(k, []string{"diagram", "kind", "title", "description", "layout"}) && !oneOf(k, allowed) {
+		if !slices.Contains([]string{"diagram", "kind", "title", "description", "layout"}, k) && !slices.Contains(allowed, k) {
 			r.bad(p.key, "a %s diagram has no field %q (it has %s)", d.Kind, k, strings.Join(allowed, ", "))
 		}
 	}
@@ -259,7 +250,7 @@ func (r *reader) direction(d *Diagram, n *yaml.Node) {
 		return
 	}
 	v := strings.ToUpper(r.str(n, "direction"))
-	if !oneOf(v, directions) {
+	if !slices.Contains(directions, v) {
 		r.bad(n, "direction %q is one of %s", v, strings.Join(directions, ", "))
 		return
 	}
@@ -286,13 +277,13 @@ func (r *reader) flow(d *Diagram, top map[string]*yaml.Node) {
 			node.ID = r.str(f["id"], "id")
 			node.Label = r.str(f["label"], "label")
 			if s := r.str(f["shape"], "shape"); s != "" {
-				if !oneOf(s, shapes) {
+				if !slices.Contains(shapes, s) {
 					r.bad(f["shape"], "shape %q is one of %s", s, strings.Join(shapes, ", "))
 				}
 				node.Shape = s
 			}
 			if c := r.str(f["class"], "class"); c != "" {
-				if !oneOf(c, classes) {
+				if !slices.Contains(classes, c) {
 					r.bad(f["class"], "class %q is one of %s", c, strings.Join(classes, ", "))
 				}
 				node.Class = c
@@ -353,7 +344,7 @@ func (r *reader) flow(d *Diagram, top map[string]*yaml.Node) {
 			f := r.fields(n, "an edge", "from", "to", "label", "style")
 			e.From, e.To, e.Label = r.str(f["from"], "from"), r.str(f["to"], "to"), r.str(f["label"], "label")
 			if s := r.str(f["style"], "style"); s != "" {
-				if !oneOf(s, styles) {
+				if !slices.Contains(styles, s) {
 					r.bad(f["style"], "style %q is one of %s", s, strings.Join(styles, ", "))
 				}
 				e.Style = s
@@ -409,7 +400,7 @@ func (r *reader) branch(n *yaml.Node, depth int) *Branch {
 		ps := pairs(n)
 		full := false
 		for _, p := range ps {
-			if oneOf(p.key.Value, branchFields) {
+			if slices.Contains(branchFields, p.key.Value) {
 				full = true
 			}
 		}
@@ -594,7 +585,8 @@ func (r *reader) matrix(d *Diagram, root *yaml.Node, top map[string]*yaml.Node) 
 		f := r.fields(n, "an item", "label", "x", "y", "link")
 		it := Item{Label: r.str(f["label"], "label"), Line: n.Line}
 		it.Link = r.linkOf(f)
-		for name, dst := range map[string]*float64{"x": &it.X, "y": &it.Y} {
+		for _, c := range []coord{{"x", &it.X}, {"y", &it.Y}} {
+			name, dst := c.name, c.dst
 			v, ok := r.num(f[name], name)
 			if !ok {
 				if f[name] == nil {
@@ -687,7 +679,7 @@ func (r *reader) task(n *yaml.Node) Task {
 	}
 	t.Link = r.linkOf(f)
 	if s := r.str(f["status"], "status"); s != "" {
-		if !oneOf(s, statuses) {
+		if !slices.Contains(statuses, s) {
 			r.bad(f["status"], "status %q is one of %s", s, strings.Join(statuses, ", "))
 		}
 		t.Status = s
@@ -746,10 +738,10 @@ func (r *reader) layout(d *Diagram, n *yaml.Node) {
 		}
 		f := r.fields(p.val, "a position", "x", "y", "w", "h")
 		var pt Point
-		for name, dst := range map[string]*float64{"x": &pt.X, "y": &pt.Y, "w": &pt.W, "h": &pt.H} {
-			if f[name] != nil {
-				if v, ok := r.num(f[name], name); ok {
-					*dst = v
+		for _, c := range []coord{{"x", &pt.X}, {"y", &pt.Y}, {"w", &pt.W}, {"h", &pt.H}} {
+			if f[c.name] != nil {
+				if v, ok := r.num(f[c.name], c.name); ok {
+					*c.dst = v
 				}
 			}
 		}
@@ -758,4 +750,11 @@ func (r *reader) layout(d *Diagram, n *yaml.Node) {
 		}
 		d.Layout[id] = pt
 	}
+}
+
+// coord is a field of a position read into dst: a slice of them keeps the
+// order of the problems, which a map's did not.
+type coord struct {
+	name string
+	dst  *float64
 }

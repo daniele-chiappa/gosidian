@@ -5,18 +5,19 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // wiki-link: [[target]] or [[target|alias]]. Captures the entire inner
 // content as a single group; target/alias splitting happens in
-// parseWikiLinkInner so we can honor the \| escape sequence used inside
+// SplitWikiLink so we can honor the \| escape sequence used inside
 // markdown tables (where a literal | would otherwise terminate a cell).
 var wikiLinkRe = regexp.MustCompile(`\[\[([^\]]+)\]\]`)
 
-// lineFrontmatterTags is the line reader's tags (see FrontmatterEntries for
-// the reader of record). It reads the YAML-ish `tags:` field from a
-// frontmatter block and returns the values. Accepts both inline list and
-// indented list syntax:
+// lineFrontmatterList is the line reader's FrontmatterList (see
+// FrontmatterEntries for the reader of record): a list-valued field by key,
+// read forgivingly, in either form:
 //
 //	tags: [foo, bar]
 //	tags: foo, bar
@@ -25,35 +26,17 @@ var wikiLinkRe = regexp.MustCompile(`\[\[([^\]]+)\]\]`)
 //	  - bar
 //
 // Each value is trimmed and any leading '#' is stripped. Quotes (single or
-// double) around values are removed. We avoid a real YAML dependency since
-// only this one field matters and the spec is forgiving.
-func lineFrontmatterTags(fm string) []string {
-	return extractFrontmatterListByRe(fm, frontTagsKeyRe)
-}
-
-// lineFrontmatterList is the line reader's FrontmatterList: an arbitrary
-// list-valued frontmatter field by key, with the same forgiving inline/block
-// parsing as the tags field (see lineFrontmatterTags). Returns nil when the key is absent or has
-// no values. Used e.g. for `tag_vocabulary:` in memory/conventions.md
-// (per-project lint vocabulary, IMP-075).
+// double) around values are removed. Returns nil when the key is absent or
+// has no values.
 func lineFrontmatterList(fm, key string) []string {
-	re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(key) + `:\s*(.*)$`)
-	return extractFrontmatterListByRe(fm, re)
-}
-
-// extractFrontmatterListByRe is the shared inline/block list parser behind
-// extractFrontmatterTags and FrontmatterList. re must capture the inline
-// remainder of the `key:` line as group 1.
-func extractFrontmatterListByRe(fm string, re *regexp.Regexp) []string {
 	var out []string
 	lines := strings.Split(fm, "\n")
 	for i := 0; i < len(lines); i++ {
-		m := re.FindStringSubmatch(lines[i])
-		if m == nil {
+		rest, ok := strings.CutPrefix(lines[i], key+":")
+		if !ok {
 			continue
 		}
-		rest := strings.TrimSpace(m[1])
-		if rest != "" {
+		if rest = strings.TrimSpace(rest); rest != "" {
 			// Inline form. Drop optional brackets, then split on comma.
 			rest = strings.TrimPrefix(rest, "[")
 			rest = strings.TrimSuffix(rest, "]")
@@ -91,17 +74,17 @@ func normalizeTag(s string) string {
 func WikiLinks(s string) []WikiLinkRef {
 	var out []WikiLinkRef
 	for _, m := range wikiLinkRe.FindAllStringSubmatch(s, -1) {
-		target, alias := parseWikiLinkInner(m[1])
+		target, alias := SplitWikiLink(m[1])
 		out = append(out, WikiLinkRef{Target: target, Alias: alias})
 	}
 	return out
 }
 
-// parseWikiLinkInner takes the raw content between [[ and ]] and returns
+// SplitWikiLink takes the raw content between [[ and ]] and returns
 // (target, alias). The \| sequence is recognized as a markdown-table escape
 // for the pipe and treated identically to a regular | alias separator —
 // matching Obsidian's behavior for wikilinks placed inside table cells.
-func parseWikiLinkInner(content string) (target, alias string) {
+func SplitWikiLink(content string) (target, alias string) {
 	content = strings.ReplaceAll(content, `\|`, "|")
 	parts := strings.SplitN(content, "|", 2)
 	target = strings.TrimSpace(parts[0])
@@ -111,9 +94,41 @@ func parseWikiLinkInner(content string) (target, alias string) {
 	return target, alias
 }
 
-// #tag: letters, digits, underscore, dash, slash. Not starting with digit.
-// Must be preceded by start-of-line or whitespace.
-var tagRe = regexp.MustCompile(`(^|[\s>(])#([\p{L}_][\p{L}\p{N}_\-/]*)`)
+// eachInlineTag calls fn with each #tag of s, in order: at is the offset of
+// its '#', tag what follows it. A tag comes at the start of s or after ASCII
+// whitespace, '>' or '(', starts with a letter or '_', and goes on with
+// letters, digits, '_', '-' and '/': what the pattern
+// (^|[\s>(])#([\p{L}_][\p{L}\p{N}_\-/]*) finds, scanned from '#' to '#'
+// instead of tried at every byte (a fifth of a note's extraction).
+func eachInlineTag(s string, fn func(at int, tag string)) {
+	for i := 0; i < len(s); {
+		k := strings.IndexByte(s[i:], '#')
+		if k < 0 {
+			return
+		}
+		at := i + k
+		i = at + 1
+		if at > 0 {
+			switch s[at-1] {
+			case ' ', '\t', '\n', '\f', '\r', '>', '(':
+			default:
+				continue
+			}
+		}
+		end := i
+		for end < len(s) {
+			r, w := utf8.DecodeRuneInString(s[end:])
+			if !unicode.IsLetter(r) && r != '_' && (end == i || !unicode.IsNumber(r) && r != '-' && r != '/') {
+				break
+			}
+			end += w
+		}
+		if end > i {
+			fn(at, s[i:end])
+			i = end
+		}
+	}
+}
 
 // IsColorTag reports whether an inline #tag is a hex color code, such as
 // #AC1F24 or #fff: a word of 3, 4, 6 or 8 hex digits is no tag (IMP-145),
@@ -149,21 +164,36 @@ func IsColorTag(tag string) bool {
 	return digit || len(tag) >= 6 || same || !lower
 }
 
-// frontmatter: lines between --- / --- at top
-var frontmatterRe = regexp.MustCompile(`(?s)\A---\r?\n(.*?)\r?\n---\r?\n`)
+// bom is the UTF-8 byte order mark some editors on Windows write first.
+const bom = "\uFEFF"
+
+// afterFrontmatter is src without its frontmatter, or without a byte order
+// mark that starts a note with none: the mark before a first heading made
+// it text (IMP-258).
+func afterFrontmatter(src string) string {
+	if m := frontmatterRe.FindStringIndex(src); m != nil {
+		return src[m[1]:]
+	}
+	return strings.TrimPrefix(src, bom)
+}
+
+// frontmatter: lines between --- / --- at top; the closing --- may end the
+// note, as the frontmatter writer and the vault read it. A UTF-8 byte order
+// mark may come first, as some editors on Windows write it: its frontmatter
+// was lost to the readers and shown as text (IMP-258).
+var frontmatterRe = regexp.MustCompile(`(?s)\A(?:\x{FEFF})?---\r?\n(.*?)\r?\n---(?:\r?\n|\z)`)
 var frontTitleRe = regexp.MustCompile(`(?m)^title:[ \t]*(.*)$`)
-var frontTagsKeyRe = regexp.MustCompile(`(?m)^tags:\s*(.*)$`)
 var frontScalarRe = regexp.MustCompile(`(?m)^([a-zA-Z_][\w-]*):\s*(.*)$`)
 
 // ExtractFrontmatterRaw returns the YAML block between --- / --- markers at
 // the top of body, with the enclosing markers stripped. Returns "" if no
 // frontmatter is present.
 func ExtractFrontmatterRaw(body []byte) string {
-	m := frontmatterRe.FindStringSubmatch(string(body))
+	m := frontmatterRe.FindSubmatchIndex(body)
 	if m == nil {
 		return ""
 	}
-	return m[1]
+	return string(body[m[2]:m[3]]) // a copy of the block, not of the note
 }
 
 // FrontmatterRawForPath returns a note's raw YAML frontmatter, dispatching on
@@ -185,7 +215,7 @@ func FrontmatterRawForPath(path string, body []byte) string {
 // name (index.Extract). A note read off the vault is named by its file; this
 // gives the title a reader of it is shown (IMP-219).
 func TitleForPath(path string, body []byte) string {
-	return frontmatterTitle(FrontmatterRawForPath(path, body))
+	return ReadFrontmatter(FrontmatterRawForPath(path, body)).Title()
 }
 
 // BodyAfterFrontmatter returns the markdown body that follows the top
@@ -216,9 +246,8 @@ func lineParseFrontmatterFields(raw string) map[string]any {
 		return out
 	}
 
-	// Tags first (supports inline and block forms — delegates to the existing
-	// extractFrontmatterTags which already handles both).
-	if tags := lineFrontmatterTags(raw); len(tags) > 0 {
+	// Tags first (inline and block forms alike).
+	if tags := lineFrontmatterList(raw, "tags"); len(tags) > 0 {
 		out["tags"] = tags
 	}
 
@@ -334,58 +363,37 @@ func lineExtractFrontmatterBlock(raw, key string) map[string]any {
 
 // Heading is one entry in a note's table of contents.
 type Heading struct {
-	Level int    // 1..6
-	Text  string // human text without the leading #s
-	ID    string // anchor id matching goldmark's auto-heading-id output
+	Level  int    // 1..6
+	Text   string // human text without the leading #s
+	ID     string // anchor id, see headingID
+	Offset int    // byte offset in the body of the heading's line
 }
 
 // ExtractHeadings returns the list of ATX-style headings (#, ##, …) in the
-// given markdown body, in document order. The id is computed using the same
-// rules as goldmark's WithAutoHeadingID so anchor links match the rendered
-// HTML: lowercase, non-alphanumerics → '-', collapsed dashes.
+// given markdown body, in document order, those of fenced code aside. The
+// text is the line's, inline code included (BUG-088).
 func ExtractHeadings(body []byte) []Heading {
-	var out []Heading
-	scanHeadings(body, func(h Heading, _ int) { out = append(out, h) })
-	return out
-}
-
-// HeadingOffsets returns the byte offset in body of the line of each heading
-// ExtractHeadings returns, in the same order.
-func HeadingOffsets(body []byte) []int {
-	var out []int
-	scanHeadings(body, func(_ Heading, off int) { out = append(out, off) })
-	return out
-}
-
-// scanHeadings calls fn for each ATX heading of body with the byte offset of
-// its line. Code is blanked line by line (stripCode keeps the line count), so
-// the n-th line of the stripped text is the n-th line of the original.
-func scanHeadings(body []byte, fn func(h Heading, off int)) {
 	src := string(body)
 	off := 0
-	if m := frontmatterRe.FindStringSubmatch(src); m != nil {
-		off = len(m[0])
-		src = src[off:]
+	if m := frontmatterRe.FindStringIndex(src); m != nil {
+		off = m[1]
+	} else if strings.HasPrefix(src, bom) {
+		off = len(bom)
 	}
-	orig := strings.Split(src, "\n")
-	for n, line := range strings.Split(stripCode(src), "\n") {
-		if n >= len(orig) {
-			break
-		}
+	src = src[off:]
+	var out []Heading
+	var fences Fences
+	for line := range strings.SplitSeq(src, "\n") {
 		lineOff := off
-		off += len(orig[n]) + 1
-		// The stripped line says whether this is a heading (a "# …" in a
-		// fence is blanked); the text comes from the original line, where
-		// inline code is still there instead of spaces (BUG-088).
-		if level, _ := parseHeadingLine(line); level == 0 {
+		off += len(line) + 1
+		if fences.Code(line) {
 			continue
 		}
-		level, text := parseHeadingLine(orig[n])
-		if text == "" {
-			continue
+		if level, text := parseHeadingLine(line); level > 0 && text != "" {
+			out = append(out, Heading{Level: level, Text: text, ID: headingID(text), Offset: lineOff})
 		}
-		fn(Heading{Level: level, Text: text, ID: headingID(text)}, lineOff)
 	}
+	return out
 }
 
 // ExtractSection returns the slice of body that belongs to the given heading
@@ -394,10 +402,7 @@ func scanHeadings(body []byte, fn func(h Heading, off int)) {
 // case-insensitive and trims surrounding whitespace. Returns "" when the
 // heading is not found. Frontmatter is stripped before scanning.
 func ExtractSection(body []byte, heading string) string {
-	src := string(body)
-	if m := frontmatterRe.FindStringSubmatch(src); m != nil {
-		src = src[len(m[0]):]
-	}
+	src := afterFrontmatter(string(body))
 	heading = strings.TrimSpace(heading)
 	if heading == "" {
 		return ""
@@ -532,7 +537,9 @@ func parseHeadingLine(line string) (int, string) {
 	return i, strings.TrimSpace(line[i+1:])
 }
 
-// headingID mirrors goldmark's default auto-id slug.
+// headingID is the anchor id of a heading's text: lowercase ASCII letters
+// and digits, each run of other characters one dash. The page gives its
+// headings the same ids (headingIDs).
 func headingID(s string) string {
 	var b strings.Builder
 	prevDash := false
@@ -555,55 +562,66 @@ func headingID(s string) string {
 	return out
 }
 
-// Extract parses a markdown body (raw bytes) and returns wiki-links, tags, and
-// an optional frontmatter-provided title.
+// Extraction is what ExtractNote reads off a markdown note.
+type Extraction struct {
+	Links []WikiLinkRef
+	Tags  []string
+	// Title is the frontmatter's title, or "".
+	Title string
+	// Frontmatter is the frontmatter read (ExtractFrontmatterRaw), Body the
+	// text after it (BodyAfterFrontmatter).
+	Frontmatter Frontmatter
+	Body        string
+}
+
+// ExtractNote parses a markdown body (raw bytes): its wiki-links, tags and
+// frontmatter-provided title, with the frontmatter it read and the body
+// after it, so the index does not read the frontmatter again for each of
+// its questions.
 //
 // We intentionally use regex instead of goldmark AST walking for extraction,
 // because it sidesteps code-span/fence edge cases at a small cost in accuracy.
 // Code fences are stripped before scanning.
-func Extract(body []byte) (links []WikiLinkRef, tags []string, title string) {
+func ExtractNote(body []byte) Extraction {
 	src := string(body)
-
-	var fmTags []string
-	if m := frontmatterRe.FindStringSubmatch(src); m != nil {
-		title = frontmatterTitle(m[1])
-		fmTags = extractFrontmatterTags(m[1])
-		src = src[len(m[0]):]
+	var x Extraction
+	if m := frontmatterRe.FindStringSubmatchIndex(src); m != nil {
+		x.Frontmatter = ReadFrontmatter(src[m[2]:m[3]])
+		src = src[m[1]:]
 	}
+	x.Body = src
+	x.Title = x.Frontmatter.Title()
 
 	// strip fenced code blocks ``` ... ``` and inline `...`
 	stripped := stripCode(src)
 
 	for _, m := range wikiLinkRe.FindAllStringSubmatch(stripped, -1) {
-		target, alias := parseWikiLinkInner(m[1])
+		target, alias := SplitWikiLink(m[1])
 		if target == "" {
 			continue
 		}
-		links = append(links, WikiLinkRef{Target: target, Alias: alias})
+		x.Links = append(x.Links, WikiLinkRef{Target: target, Alias: alias})
 	}
 
 	seen := map[string]struct{}{}
 	// Frontmatter tags first so the source-of-truth ordering (file → body)
 	// is preserved when both forms are present.
-	for _, t := range fmTags {
+	add := func(t string) {
 		if _, ok := seen[t]; ok {
-			continue
+			return
 		}
 		seen[t] = struct{}{}
-		tags = append(tags, t)
+		x.Tags = append(x.Tags, t)
 	}
-	for _, m := range tagRe.FindAllStringSubmatch(stripped, -1) {
-		t := m[2]
-		if IsColorTag(t) {
-			continue
-		}
-		if _, ok := seen[t]; ok {
-			continue
-		}
-		seen[t] = struct{}{}
-		tags = append(tags, t)
+	for _, t := range x.Frontmatter.Tags() {
+		add(t)
 	}
-	return links, tags, title
+	eachInlineTag(stripped, func(_ int, t string) {
+		if !IsColorTag(t) {
+			add(t)
+		}
+	})
+	return x
 }
 
 // StripCode returns s with fenced code blocks (``` / ~~~) and inline `code`
@@ -648,13 +666,15 @@ func replaceInlineCode(line string) string {
 	return b.String()
 }
 
-// Importance returns the `importance` scalar of a raw frontmatter block,
-// clamped to [1,5]. Missing or unparseable values return 3, the convention's
-// default, so an unannotated note ranks and filters as "normal".
-func Importance(raw string) int {
-	v, ok := ParseFrontmatterFields(raw)["importance"].(string)
-	if !ok {
-		return 3
+// Importance returns the frontmatter's `importance` scalar, clamped to
+// [1,5]. Missing or unparseable values return 3, the convention's default,
+// so an unannotated note ranks and filters as "normal".
+func (f Frontmatter) Importance() int {
+	var v string
+	if f.lines {
+		v, _ = f.Fields()["importance"].(string)
+	} else if e, ok := entry(f.entries, "importance"); ok && e.Kind == FMScalar {
+		v = e.Text // what Fields gives it, without the map of all of them
 	}
 	n, err := strconv.Atoi(strings.TrimSpace(v))
 	if err != nil {

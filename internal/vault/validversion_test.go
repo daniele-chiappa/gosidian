@@ -264,3 +264,18 @@ func TestChosenTags(t *testing.T) {
 		}
 	}
 }
+
+// Removing the only key of the frontmatter after a byte order mark leaves
+// the mark and the text, as it leaves the text of a note without one: an
+// empty frontmatter stayed (IMP-258).
+func TestWithVersionKey_RemovesAnEmptyFrontmatterAfterABOM(t *testing.T) {
+	for _, bom := range []string{"", "\uFEFF"} {
+		got, err := withVersionKey([]byte(bom+"---\nvalid_version: v1\n---\ntext\n"), ValidVersionKey, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := bom + "text\n"; string(got) != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}

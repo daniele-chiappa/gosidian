@@ -19,11 +19,14 @@ type pluginView struct {
 	SHA     string             `json:"sha,omitempty"`
 	Nodes   []plugins.NodeInfo `json:"nodes"`
 	// Sources are the accepted manifest's (IMP-172 phase 2).
-	Sources  []plugins.SourceSpec `json:"sources"`
-	Accepted *acceptedPluginView  `json:"accepted,omitempty"`
-	Checked  *time.Time           `json:"checked,omitempty"`
-	Error    string               `json:"error,omitempty"`
-	URL      string               `json:"url,omitempty"`
+	Sources []plugins.SourceSpec `json:"sources"`
+	// Settings: the accepted manifest has settings, which the owner edits
+	// in a tab of the Settings (IMP-257).
+	Settings bool                `json:"settings,omitempty"`
+	Accepted *acceptedPluginView `json:"accepted,omitempty"`
+	Checked  *time.Time          `json:"checked,omitempty"`
+	Error    string              `json:"error,omitempty"`
+	URL      string              `json:"url,omitempty"`
 }
 
 type acceptedPluginView struct {
@@ -113,6 +116,7 @@ func pluginViewOf(s plugins.State, owner bool) pluginView {
 	}
 	if a := s.Accepted; a != nil {
 		v.Accepted = &acceptedPluginView{Version: a.Manifest.Version, SHA: short(a.SHA), At: a.At, By: a.By}
+		v.Settings = a.Manifest.Settings != nil
 	}
 	if owner {
 		v.URL, v.Error = s.URL, s.Error

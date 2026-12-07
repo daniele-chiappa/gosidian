@@ -1,15 +1,30 @@
 /**
  * The apps of the plugins (IMP-226), for the notes whose type one opens:
- * asked once a minute at most, none when the pipelines are off.
+ * asked once a minute at most, none when the server said its pipelines are
+ * off. A version that did not answer says nothing: the apps are asked.
  */
 import { listPluginApps, type PluginApp } from '@/api/layouts'
+import { useUIStore, versionRead } from '@/stores/ui'
 
 const TTL = 60_000
 let cached: { at: number; apps: Promise<PluginApp[]> } | null = null
 
 export function pluginApps(): Promise<PluginApp[]> {
-  if (!cached || Date.now() - cached.at > TTL)
-    cached = { at: Date.now(), apps: listPluginApps().catch(() => []) }
+  if (!cached || Date.now() - cached.at > TTL) {
+    // With the pipelines off the server answers 404: asked all the same, at
+    // every note opened once a minute. A failure is not kept: a note opened
+    // after it would wait a minute for its app.
+    const apps: Promise<PluginApp[]> = versionRead
+      .then(() => {
+        const ui = useUIStore()
+        return ui.versionAnswered && !ui.pipelinesEnabled ? [] : listPluginApps()
+      })
+      .catch(() => {
+        if (cached?.apps === apps) cached = null
+        return []
+      })
+    cached = { at: Date.now(), apps }
+  }
   return cached.apps
 }
 

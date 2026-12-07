@@ -11,35 +11,22 @@ import (
 // scalar or a list's items; without the key, by a tag type:<t>. The
 // value's case does not count, as for the index's COLLATE NOCASE; types are
 // ASCII words.
-func HasType(meta, t string) bool {
+func HasType(meta, t string) bool { return ReadFrontmatter(meta).HasType(t) }
+
+// HasType is the package's HasType.
+func (fm Frontmatter) HasType(t string) bool {
 	is := func(v string) bool { return v != "" && strings.EqualFold(v, t) }
-	es, ok := yamlEntries(meta)
-	if !ok {
-		es = lineEntries(meta)
-	}
-	keyed, has := false, false
-	for _, e := range es {
-		if e.Key != "type" {
-			continue
-		}
-		keyed = true
+	// Each reader keeps a key once.
+	if e, ok := entry(fm.Entries(), "type"); ok {
 		switch e.Kind {
 		case FMScalar:
-			has = has || is(e.Text)
+			return is(e.Text)
 		case FMList:
-			has = has || slices.ContainsFunc(FrontmatterList(meta, "type"), is)
+			return slices.ContainsFunc(fm.List("type"), is)
 		}
+		return false
 	}
-	if keyed {
-		return has
-	}
-	var tags []string
-	if !ok {
-		tags = extractFrontmatterTags(meta)
-	} else if e, found := entry(es, "tags"); found {
-		tags = listOf(e)
-	}
-	return slices.ContainsFunc(tags, func(tag string) bool {
+	return slices.ContainsFunc(fm.Tags(), func(tag string) bool {
 		ns, v, _ := strings.Cut(tag, ":")
 		return ns == "type" && is(v)
 	})

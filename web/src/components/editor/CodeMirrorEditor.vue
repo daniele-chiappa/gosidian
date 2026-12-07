@@ -153,11 +153,16 @@ function handleDrop(event: DragEvent, _view: EditorView): boolean {
   return true
 }
 
+// Numbers the uploads, so that each placeholder is its own: pasted
+// screenshots are all image.png, and the first upload done took the last
+// placeholder, the images swapped.
+let uploads = 0
+
 async function uploadAndInsert(file: File) {
   if (!view) return
   // Insert a placeholder while uploading, replace with the real
   // markdown when /attach returns.
-  const placeholder = `![uploading ${file.name}…]()`
+  const placeholder = `![uploading ${file.name} (${++uploads})…]()`
   const cursor = view.state.selection.main.head
   view.dispatch({
     changes: { from: cursor, insert: placeholder },

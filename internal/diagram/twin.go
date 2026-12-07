@@ -1,6 +1,7 @@
 package diagram
 
 import (
+	"bytes"
 	"fmt"
 	"hash/fnv"
 	"regexp"
@@ -60,7 +61,7 @@ func Twins(body []byte) []Twin {
 		return nil
 	}
 	diagrams := parser.FindFenced(body, Lang)
-	lineOf := func(off int) int { return strings.Count(string(body[:off]), "\n") + 1 }
+	lineOf := func(off int) int { return bytes.Count(body[:off], []byte{'\n'}) + 1 }
 	var out []Twin
 	for _, m := range mermaid {
 		mark := twinRe.FindStringSubmatch(m.Spec)

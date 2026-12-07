@@ -374,3 +374,41 @@ func TestWatcher_SkipsWhatTheIndexHolds(t *testing.T) {
 	cancel()
 	<-done
 }
+
+// A folder renamed in its case alone: the event of the old name finds it
+// gone and dropped the notes under it from the index, and the renamed ones
+// with them, the index's LIKE ignoring case.
+func TestWatcher_FolderRenamedInCase(t *testing.T) {
+	v := newTestVault(t)
+	write(t, v.Root, "p/docs/a.md", "# a")
+	idx := openIndex(t)
+	if err := v.ScanInto(idx); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- v.Watch(ctx, idx, nil)
+	}()
+	time.Sleep(150 * time.Millisecond) // readiness, as above
+	if err := os.Rename(filepath.Join(v.Root, "p", "docs"), filepath.Join(v.Root, "p", "Docs")); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if n, _ := idx.Note("p/Docs/a.md"); n != nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond) // past the old name's 100 ms
+	cancel()
+	<-done
+	if n, _ := idx.Note("p/Docs/a.md"); n == nil {
+		t.Error("the note of the renamed folder left the index")
+	}
+	if n, _ := idx.Note("p/docs/a.md"); n != nil {
+		t.Error("the note under the old name is still indexed")
+	}
+}

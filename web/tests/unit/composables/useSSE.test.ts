@@ -4,6 +4,11 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useSSE, _resetSSEForTests } from '@/composables/useSSE'
 import { useAuthStore } from '@/stores/auth'
 
+// The API client, as far as a stream that closed asks it: a test says
+// whether the session is still there (the real client ends it on a 401).
+const api = vi.hoisted(() => ({ get: vi.fn(async (_url: string) => ({ data: {} })) }))
+vi.mock('@/api/client', () => ({ default: { get: api.get } }))
+
 // Minimal EventSource: records every instance so a test can drive its
 // readyState and handlers the way a browser would.
 class FakeEventSource {
@@ -121,5 +126,34 @@ describe('useSSE reconnect', () => {
     useAuthStore().token = 'tok-2'
     useSSE()
     expect(FakeEventSource.instances).toHaveLength(2)
+  })
+})
+
+describe('useSSE, a session gone', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal('EventSource', FakeEventSource)
+    FakeEventSource.instances = []
+    setActivePinia(createPinia())
+    useAuthStore().token = 'tok-1'
+  })
+  afterEach(() => {
+    _resetSSEForTests()
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it('asks the server once when the stream is refused, and stops when the session is gone', async () => {
+    api.get.mockImplementationOnce(async () => {
+      // As the client does on a 401: the session ends.
+      useAuthStore().token = ''
+      throw new Error('401')
+    })
+    useSSE()
+    refuse(last())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.get).toHaveBeenCalledWith('/me')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(FakeEventSource.instances).toHaveLength(1)
   })
 })

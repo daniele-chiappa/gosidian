@@ -1,5 +1,5 @@
 /**
- * Axios client for the gosidian REST API. Three responsibilities:
+ * Axios client for the gosidian REST API:
  *
  *  1. Attach the Bearer token from the auth store to every outgoing
  *     request, so handlers don't repeat the header dance.
@@ -8,15 +8,16 @@
  *     resume after re-auth. A session that ended is marked in the
  *     store for the login page, after the editors kept their drafts
  *     (BUG-142).
- *  3. Surface 412 ("etag mismatch") as a typed event the editor
+ *  3. Raise the password-change and TOTP-enrolment gates when the
+ *     server answers 403 with their codes.
+ *  4. Surface 412 ("etag mismatch") as a typed event the editor
  *     conflict dialog listens for. Other 4xx/5xx pass through as
  *     promise rejections — call sites decide whether to toast,
  *     retry, or render an error pane.
  *
- * The router import is lazy (inside the interceptor) to break a
- * cycle: stores import the api client, the router imports the
- * stores, the api client imports the router. Resolving the router
- * at call time keeps the module graph acyclic.
+ * The interceptor imports the router when it redirects. The cycle that
+ * import once broke (the router imported the stores that import this
+ * client) is gone: the router imports the auth store alone.
  */
 import axios, { type AxiosError, type AxiosRequestConfig } from 'axios'
 import { useAuthStore } from '@/stores/auth'
@@ -98,7 +99,7 @@ client.interceptors.response.use(
         toLogin = true
         try {
           const next = encodeURIComponent(window.location.pathname + window.location.search)
-          // Lazy router import to avoid the auth/api/router cycle.
+          // The router when it redirects (see the header).
           const { router } = await import('@/router')
           await router.push(`/login?next=${next}`)
         } finally {

@@ -181,6 +181,9 @@ export interface PluginInfo {
   /** The owner's only: they name hosts of the network. */
   error?: string
   url?: string
+  /** The accepted manifest has settings of its own, a tab of the
+   *  Settings (IMP-257). */
+  settings?: boolean
 }
 
 export async function listPlugins(): Promise<PluginInfo[]> {

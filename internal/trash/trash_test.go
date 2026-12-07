@@ -332,3 +332,33 @@ func TestBin_PercentInNames(t *testing.T) {
 		}
 	}
 }
+
+// A copy that fails leaves nothing in the trash: a cut file was a listed,
+// restorable entry.
+func TestCopyFile_RemovesACutCopy(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "missing.md"), filepath.Join(dir, "copy.md")
+	if err := copyFile(src, dst); err == nil {
+		t.Fatal("copied a missing file")
+	}
+	if err := os.WriteFile(src, []byte("note"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A directory where the copy would read: io.Copy fails after Create.
+	srcDir := filepath.Join(dir, "folder.md")
+	if err := os.Mkdir(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyFile(srcDir, dst); err == nil {
+		t.Fatal("copied a folder")
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Errorf("a cut copy stayed: %v", err)
+	}
+	if err := copyFile(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dst); string(b) != "note" {
+		t.Errorf("copy %q", b)
+	}
+}

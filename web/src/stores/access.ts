@@ -15,7 +15,6 @@ interface AccessState {
   projects: Record<string, AccessProject>
   restricted: boolean
   canCreateProjects: boolean
-  personalProject: string
   /** A delete goes to the trash; null until loaded, when a confirmation
    *  promises neither the trash nor a delete for good (BUG-116, S6-3). */
   trash: boolean | null
@@ -41,7 +40,6 @@ export const useAccessStore = defineStore('access', {
     projects: {},
     restricted: false,
     canCreateProjects: false,
-    personalProject: '',
     trash: null,
     loaded: false,
     loading: false,
@@ -78,7 +76,6 @@ export const useAccessStore = defineStore('access', {
         this.projects = next
         this.restricted = view.restricted
         this.canCreateProjects = view.can_create_projects
-        this.personalProject = view.personal_project ?? ''
         this.trash = view.trash === true
         this.loaded = true
       } catch {
@@ -99,7 +96,6 @@ export const useAccessStore = defineStore('access', {
       this.projects = {}
       this.restricted = false
       this.canCreateProjects = false
-      this.personalProject = ''
       this.trash = null
       this.loaded = false
     },
@@ -115,18 +111,9 @@ export const useAccessStore = defineStore('access', {
       return this.projects[project]?.visibility
     },
 
-    canRead(pathOrProject: string): boolean {
-      return LEVEL_RANK[this.level(pathOrProject)] >= LEVEL_RANK.read
-    },
-
     /** May create, edit and delete notes in the project of the path. */
     canWrite(pathOrProject: string): boolean {
       return LEVEL_RANK[this.level(pathOrProject)] >= LEVEL_RANK.write
-    },
-
-    /** May change the project's settings (visibility, flags, rename, delete). */
-    canAdmin(pathOrProject: string): boolean {
-      return LEVEL_RANK[this.level(pathOrProject)] >= LEVEL_RANK.admin
     },
   },
 })

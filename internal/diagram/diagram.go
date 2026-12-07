@@ -8,6 +8,7 @@
 package diagram
 
 import (
+	"bytes"
 	"strconv"
 	"strings"
 
@@ -44,8 +45,6 @@ const (
 
 // Kinds lists the kinds, in the order of the docs.
 var Kinds = []Kind{Flow, Tree, Mindmap, Fishbone, Venn, Matrix, Gantt}
-
-func (k Kind) hierarchy() bool { return k == Tree || k == Mindmap || k == Fishbone }
 
 // Diagram is a diagram as read, its short forms made full.
 type Diagram struct {
@@ -177,7 +176,7 @@ func Find(body []byte) []Block {
 	fenced := parser.FindFenced(body, Lang)
 	out := make([]Block, 0, len(fenced))
 	for _, b := range fenced {
-		out = append(out, Block{Line: strings.Count(string(body[:b.Start]), "\n") + 1, Src: b.Spec})
+		out = append(out, Block{Line: bytes.Count(body[:b.Start], []byte{'\n'}) + 1, Src: b.Spec})
 	}
 	return out
 }
@@ -227,8 +226,8 @@ func Links(d *Diagram) []parser.WikiLinkRef {
 // as each one reads: the index counts them as the note's links.
 func LinksIn(body []byte) []parser.WikiLinkRef {
 	var out []parser.WikiLinkRef
-	for _, b := range Find(body) {
-		d, _ := Parse(b.Src)
+	for _, b := range parser.FindFenced(body, Lang) {
+		d, _ := Parse(b.Spec)
 		out = append(out, Links(d)...)
 	}
 	return out

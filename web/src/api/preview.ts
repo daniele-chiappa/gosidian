@@ -37,13 +37,56 @@ export interface ViewCount {
   count: number
 }
 
+/** The note of a point chart. */
+export interface ChartPoint {
+  x: string
+  y: number
+  path: string
+  title: string
+}
+
+/**
+ * A line, a set of bars or a set of points: a y field, or a value of
+ * group_by ("" for the notes without one); other draws the groups past
+ * eight. values, low, high, n and paths are aligned with the chart's xs; a
+ * null value is a gap.
+ */
+export interface ChartSeries {
+  name: string
+  other?: boolean
+  values?: (number | null)[]
+  low?: (number | null)[]
+  high?: (number | null)[]
+  n?: number[]
+  paths?: string[]
+  points?: ChartPoint[]
+}
+
+/** The chart of a view with as: chart (IMP-171), computed by the server. */
+export interface ChartData {
+  kind: 'line' | 'bar' | 'point'
+  x_type: 'date' | 'number' | 'category'
+  x: ViewColumn
+  /** None: the notes are counted. */
+  y?: ViewColumn[]
+  aggregate?: 'avg' | 'sum' | 'min' | 'max' | 'count'
+  band?: ViewColumn[]
+  /** The values along the axis, in order (line and bar). */
+  xs?: string[]
+  series: ChartSeries[]
+  notes: number
+  skipped?: number
+}
+
 export interface ViewData {
-  as?: 'table' | 'list' | 'board' | 'count'
+  as?: 'table' | 'list' | 'board' | 'count' | 'chart'
   columns?: ViewColumn[]
   group?: ViewColumn
   groups?: string[]
   /** The groups of a count view with group_by. */
   counts?: ViewCount[]
+  /** The chart of a view with as: chart; group is its group_by field. */
+  chart?: ChartData
   rows?: ViewRow[]
   total: number
   database?: string
@@ -112,18 +155,11 @@ export interface PreviewResponse {
 }
 
 /**
- * POST /api/v1/preview — render markdown to sanitized HTML. `path` is the
- * note being shown, so its ```view blocks can use this.<field>.
- */
-export async function renderPreview(markdown: string, path?: string): Promise<string> {
-  const { data } = await client.post<PreviewResponse>('/preview', { markdown, path })
-  return data.html
-}
-
-/**
- * As renderPreview, plus the note's views as data, in the order of the
- * data-view index of their placeholder in the HTML, and the notes the
- * links of its diagrams resolve to.
+ * POST /api/v1/preview — markdown rendered to sanitized HTML, with the
+ * note's views as data, in the order of the data-view index of their
+ * placeholder in the HTML, and the notes the links of its diagrams resolve
+ * to. `path` is the note being shown, so its ```view blocks can use
+ * this.<field>.
  */
 export async function renderPreviewData(
   markdown: string,

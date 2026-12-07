@@ -452,7 +452,7 @@ it as text: `ratings: {"{{ trigger.turn }}": "{{ trigger.rating }}"}`
 | Type | `with` | Output |
 |---|---|---|
 | `note.read` | `path` (inside the project; relative to it), `at` (a version, [below](#the-valid-version-of-a-note)), `media`: `keep` (default) or `inline`, the images as text ([below](#chunks-for-an-archive-of-vectors)), with `media_words` and `inline_max_side` | `path`, `title`, `frontmatter` (its values with their types, [below](#frontmatter-values)), `body`, `etag`; with `media: inline`, `media` (the images counted) |
-| `note.write` | `path`, `body`, `title`, `frontmatter` (a map), `mode`: `upsert` (default), `create`, `replace`, or `append` (adds `body` after the note's, a blank line between, and merges `frontmatter` into its own; a note it does not find it creates), `frontmatter_merge` (merges `frontmatter` into the note's instead of replacing it, and keeps its body unless `body` is given: a map merges into a map, `null` removes a key) | `path`, `etag`, `created` |
+| `note.write` | `path`, `body`, `title`, `frontmatter` (a map), `mode`: `upsert` (default), `create`, `replace`, or `append` (adds `body` after the note's, a blank line between, and merges `frontmatter` into its own; a note it does not find it creates; the note's other keys stay as written, [above](#what-a-run-leaves)), `frontmatter_merge` (merges `frontmatter` into the note's instead of replacing it, and keeps its body unless `body` is given: a map merges into a map, `null` removes a key) | `path`, `etag`, `created` |
 | `note.list` | `folder` (inside the project, relative to it; empty: all of it), `recursive` (default yes), `where` (memory_query's conditions, `{field, op, value}`), `sort` (default `path`), `fields` (frontmatter fields to give, with their types as `note.read` gives them), `limit` (default 500, at most `[pipelines] max_list_items`, 5000), `cursor` | `notes` (`path`, `title`, `fields`), `count` (this page), `total` (all that match), `next` (the cursor of the next page; empty at the last) |
 | `note.sections` | `path`, `at` (a version, [below](#the-valid-version-of-a-note)), `version` (ends each chunk's id after an `@`), `levels` (default `[section, paragraph]`; `[paragraph]` still cuts the sections, the paragraphs' parents and paths, but gives the paragraphs only), `max_chars` (default 6000; 200 to `max_output_bytes`), `context`: `heading` (default), `path`, `none`, `text` (default yes), `only` (bases, up to `max_list_items`), `meta` (added to each chunk's, up to `max_chunk_meta` bytes), `media`: `inline` (default) or `keep`, `media_words`, `inline_max_side`, `media_numbers`, `media_paragraphs`: `apart` (default) or `join`, `icon_descriptions`: `none` (default), `first` or `all` | `doc`, `title`, `version`, `sections`, `paragraphs`, `chunks` (as an archive's `upsert` takes them; with `media_numbers`, each with its `media`), `count`, `media` — see [below](#chunks-for-an-archive-of-vectors) |
 | `note.mark` | `path`, `set` (a name: `cut`, `review`), `marks` (each `base`, a chunk of `note.sections`, or `section`, the path of its headings, and `block`, its paragraph from 1; `color`: `blue`, `green`, `orange`, `red`, `cyan`, `grey`; `label`, `text`) | `path`, `set`, `count` — see [below](#marks-on-a-note) |
@@ -920,7 +920,11 @@ answers with the pipelines off too.
   and, for an arrival, the file it came from (`trigger.file`): an
   attachment as `source: '[[<file>]]'`, a file of the IN folder as its
   path, as text, in `in_file` (a file of the IN folder is no note, and a
-  wikilink to it would never resolve).
+  wikilink to it would never resolve). A note that was there before and
+  that no pipeline made (a person's diary a step appends to) keeps its
+  frontmatter as written, a date a date and the keys in their order: a
+  step changes only the keys its `frontmatter` and `title` set, and adds
+  no origin; a note a pipeline made gets the run that wrote it last.
 - **One line a day** in `<pipeline>-runs.md` beside the pipeline: how many
   runs ended, how many failed, the last one with its time and error.
 - **The run itself**, in `jobs.db`: every step with its status, attempts,

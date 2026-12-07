@@ -1,6 +1,7 @@
 package statedir
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,5 +183,218 @@ func TestMigrate_MovesTheAutomationsState(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(target, "automations.json")); err != nil {
 		t.Errorf("automations.json stayed behind: %v", err)
+	}
+}
+
+// write puts content at dir/rel, making its folders.
+func write(t *testing.T, dir, rel, content string) {
+	t.Helper()
+	p := filepath.Join(dir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The state of the features that came after the first list moves too
+// (IMP-253): it stayed behind, and the server started them empty in the
+// new state dir: the secrets, the plugins' accepted manifests, the jobs,
+// the marks, the IN folders, the calendar links, the chat bots, the fonts.
+func TestMigrate_MovesTheLaterFeaturesState(t *testing.T) {
+	legacy := filepath.Join(t.TempDir(), DefaultSubdir)
+	target := filepath.Join(t.TempDir(), "state")
+	rels := []string{"secrets.json", "plugins.json", "calendar-feeds.json", "chatbots.json",
+		"jobs.db", "jobs.db-wal", "jobs.db-shm", "marks.db", "in.db", "in.db-wal",
+		"fonts/a.ttf", "fonts/family/b.otf"}
+	for _, rel := range rels {
+		write(t, legacy, rel, rel)
+	}
+	if _, err := Migrate(legacy, target, func(f string, a ...any) { t.Errorf("logged: "+f, a...) }); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range rels {
+		if b, err := os.ReadFile(filepath.Join(target, filepath.FromSlash(rel))); err != nil || string(b) != rel {
+			t.Errorf("%s in the state dir: %q %v", rel, b, err)
+		}
+		if _, err := os.Stat(filepath.Join(legacy, filepath.FromSlash(rel))); err == nil {
+			t.Errorf("%s still in the vault", rel)
+		}
+	}
+}
+
+// A database moves with its -wal and -shm, or not at all (IMP-253): a WAL
+// next to another database would corrupt it. One of the three already in
+// the state dir leaves all three in the vault, and says so.
+func TestMigrate_ADatabaseMovesWithItsSidecarsOrNotAtAll(t *testing.T) {
+	legacy := filepath.Join(t.TempDir(), DefaultSubdir)
+	target := filepath.Join(t.TempDir(), "state")
+	write(t, legacy, "in.db", "old")
+	write(t, legacy, "in.db-wal", "old wal")
+	write(t, target, "in.db-shm", "new shm")
+	var logged []string
+	moved, err := Migrate(legacy, target, func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(moved) != 0 {
+		t.Errorf("moved %v", moved)
+	}
+	for _, rel := range []string{"in.db", "in.db-wal"} {
+		if _, err := os.Stat(filepath.Join(legacy, rel)); err != nil {
+			t.Errorf("%s left the vault: %v", rel, err)
+		}
+		if _, err := os.Stat(filepath.Join(target, rel)); err == nil {
+			t.Errorf("%s reached the state dir", rel)
+		}
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "in.db") {
+		t.Errorf("logged %q", logged)
+	}
+}
+
+// A folder moves whole, across filesystems too, with its files' modes;
+// one already in the state dir stays, and says so (IMP-253).
+func TestMigrate_AFolderAcrossDevices(t *testing.T) {
+	orig := rename
+	rename = func(string, string) error { return &os.LinkError{Op: "rename", Err: syscall.EXDEV} }
+	t.Cleanup(func() { rename = orig })
+
+	legacy := filepath.Join(t.TempDir(), DefaultSubdir)
+	target := filepath.Join(t.TempDir(), "state")
+	write(t, legacy, "fonts/a.ttf", "a")
+	write(t, legacy, "fonts/family/b.otf", "b")
+	if err := os.Chmod(filepath.Join(legacy, "fonts", "a.ttf"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Migrate(legacy, target, func(f string, a ...any) { t.Errorf("logged: "+f, a...) }); err != nil {
+		t.Fatal(err)
+	}
+	for rel, want := range map[string]string{"fonts/a.ttf": "a", "fonts/family/b.otf": "b"} {
+		if b, err := os.ReadFile(filepath.Join(target, filepath.FromSlash(rel))); err != nil || string(b) != want {
+			t.Errorf("%s: %q %v", rel, b, err)
+		}
+	}
+	if st, err := os.Stat(filepath.Join(target, "fonts", "a.ttf")); err != nil || st.Mode().Perm() != 0o644 {
+		t.Errorf("mode of a.ttf: %v %v", st, err)
+	}
+	if _, err := os.Stat(filepath.Join(legacy, "fonts")); err == nil {
+		t.Errorf("the folder is still in the vault")
+	}
+
+	// One in the state dir already: the vault's stays.
+	write(t, legacy, "fonts/c.ttf", "c")
+	var logged []string
+	if _, err := Migrate(legacy, target, func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(legacy, "fonts", "c.ttf")); err != nil || len(logged) != 1 {
+		t.Errorf("a folder in both places: %v, logged %q", err, logged)
+	}
+}
+
+// A database's group moves all or none when a move fails halfway (IMP-253,
+// from the review): jobs.db reached the state dir and its -wal, whose copy
+// failed, stayed in the vault; the next start opened the database without
+// its WAL, and lost what the WAL held.
+func TestMigrate_AGroupThatFailsHalfwayStaysInTheVault(t *testing.T) {
+	orig := rename
+	rename = func(string, string) error { return &os.LinkError{Op: "rename", Err: syscall.EXDEV} }
+	t.Cleanup(func() { rename = orig })
+	legacy := filepath.Join(t.TempDir(), DefaultSubdir)
+	target := filepath.Join(t.TempDir(), "state")
+	write(t, legacy, "jobs.db", "db")
+	// A -wal whose copy fails: a folder cannot be read as a file.
+	if err := os.MkdirAll(filepath.Join(legacy, "jobs.db-wal"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Migrate(legacy, target, func(string, ...any) {}); err == nil {
+		t.Fatal("the move did not fail")
+	}
+	if b, err := os.ReadFile(filepath.Join(legacy, "jobs.db")); err != nil || string(b) != "db" {
+		t.Errorf("jobs.db in the vault: %q %v", b, err)
+	}
+	for _, name := range []string{"jobs.db", "jobs.db-wal", "jobs.db.moving"} {
+		if exists(filepath.Join(target, name)) {
+			t.Errorf("%s in the state dir after a failed move", name)
+		}
+	}
+}
+
+// A move of a group cut off by the end of the process, during a copy across
+// filesystems, is undone at the next start, then made again (IMP-253): the
+// vault's files are the whole ones.
+func TestMigrate_AGroupCutOffIsMadeAgain(t *testing.T) {
+	for name, c := range map[string]struct{ legacy, target map[string]string }{
+		"a copy that did not end": {
+			legacy: map[string]string{"in.db": "db", "in.db-wal": "wal"},
+			target: map[string]string{"in.db": "d", "in.db.moving": ""},
+		},
+		"the database moved, its -wal not yet": {
+			legacy: map[string]string{"in.db-wal": "wal"},
+			target: map[string]string{"in.db": "db", "in.db.moving": ""},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			legacy := filepath.Join(t.TempDir(), DefaultSubdir)
+			target := filepath.Join(t.TempDir(), "state")
+			for rel, s := range c.legacy {
+				write(t, legacy, rel, s)
+			}
+			for rel, s := range c.target {
+				write(t, target, rel, s)
+			}
+			if _, err := Migrate(legacy, target, func(f string, a ...any) {}); err != nil {
+				t.Fatal(err)
+			}
+			for rel, want := range map[string]string{"in.db": "db", "in.db-wal": "wal"} {
+				if b, err := os.ReadFile(filepath.Join(target, rel)); err != nil || string(b) != want {
+					t.Errorf("%s in the state dir: %q %v", rel, b, err)
+				}
+				if exists(filepath.Join(legacy, rel)) {
+					t.Errorf("%s still in the vault", rel)
+				}
+			}
+			if exists(filepath.Join(target, "in.db.moving")) {
+				t.Error("the marker stayed")
+			}
+		})
+	}
+}
+
+// A link in a folder of the state moves as a link, across filesystems too;
+// a folder that cannot move (a pipe in it) stays in the vault, and the log
+// says so, where it stopped every start (IMP-253, from the review).
+func TestMigrate_AFoldersLinksAndWhatCannotMove(t *testing.T) {
+	orig := rename
+	rename = func(string, string) error { return &os.LinkError{Op: "rename", Err: syscall.EXDEV} }
+	t.Cleanup(func() { rename = orig })
+
+	legacy := filepath.Join(t.TempDir(), DefaultSubdir)
+	target := filepath.Join(t.TempDir(), "state")
+	write(t, legacy, "fonts/a.ttf", "a")
+	if err := os.Symlink("a.ttf", filepath.Join(legacy, "fonts", "b.ttf")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Migrate(legacy, target, func(f string, a ...any) { t.Errorf("logged: "+f, a...) }); err != nil {
+		t.Fatal(err)
+	}
+	if to, err := os.Readlink(filepath.Join(target, "fonts", "b.ttf")); err != nil || to != "a.ttf" {
+		t.Errorf("the link: %q %v", to, err)
+	}
+
+	legacy = filepath.Join(t.TempDir(), DefaultSubdir)
+	target = filepath.Join(t.TempDir(), "state")
+	write(t, legacy, "fonts/a.ttf", "a")
+	if err := syscall.Mkfifo(filepath.Join(legacy, "fonts", "pipe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var logged []string
+	if _, err := Migrate(legacy, target, func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }); err != nil {
+		t.Fatalf("a folder that cannot move stopped the start: %v", err)
+	}
+	if !exists(filepath.Join(legacy, "fonts", "a.ttf")) || exists(filepath.Join(target, "fonts")) || len(logged) != 1 {
+		t.Errorf("the folder that cannot move: logged %q", logged)
 	}
 }

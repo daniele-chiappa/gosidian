@@ -646,6 +646,11 @@ func (s *Store) secondFactor(u *User, code string) (usedRecovery bool, err error
 // disabled.
 type LDAPAuthenticator interface {
 	Authenticate(username, password string) error
+	// Decoy spends, for username, the directory's part of a login without
+	// its password and without binding to its entry: the round a login of
+	// a local account pays too, so that the time does not tell a local
+	// account from a directory's name (IMP-250). It reports nothing.
+	Decoy(username string)
 }
 
 // UserByUsername returns a copy of the account with the given username.
@@ -691,7 +696,10 @@ type AuthResult struct {
 
 // Authenticate is the unified web-login entry point. A local username always
 // shadows LDAP (an existing local account is never checked against the
-// directory). ldap may be nil (LDAP disabled).
+// directory). ldap may be nil (LDAP disabled). With it, every login costs
+// one bcrypt comparison and one round in the directory, whatever the name
+// (IMP-250): a local account's pays a decoy round, a directory's a decoy
+// comparison.
 //   - local account → bcrypt password, then the shared second-factor stage;
 //   - ldap account   → password verified against LDAP, second factor from the local record;
 //   - unknown + LDAP → LDAP bind, then auto-provision a guest account.
@@ -707,8 +715,11 @@ func (s *Store) Authenticate(username, password, totpCode string, ldap LDAPAuthe
 			return AuthResult{}, noAccount(password)
 		}
 		// The directory first, as for a name it does not know: a disabled
-		// account is said only after the right password.
-		if err := ldap.Authenticate(username, password); err != nil {
+		// account is said only after the right password. A local account's
+		// bcrypt too, so the time is a local login's (IMP-250).
+		err := ldap.Authenticate(username, password)
+		_ = noAccount(password)
+		if err != nil {
 			return AuthResult{}, ErrInvalidCredentials
 		}
 		if !existing.Enabled() {
@@ -718,6 +729,10 @@ func (s *Store) Authenticate(username, password, totpCode string, ldap LDAPAuthe
 
 	case found:
 		local, err := s.verifyPassword(username, password)
+		if ldap != nil {
+			// The round a directory's name costs (IMP-250).
+			ldap.Decoy(username)
+		}
 		if err != nil {
 			return AuthResult{}, err
 		}
@@ -727,7 +742,9 @@ func (s *Store) Authenticate(username, password, totpCode string, ldap LDAPAuthe
 		if ldap == nil {
 			return AuthResult{}, noAccount(password)
 		}
-		if err := ldap.Authenticate(username, password); err != nil {
+		err := ldap.Authenticate(username, password)
+		_ = noAccount(password) // a local login's bcrypt (IMP-250)
+		if err != nil {
 			return AuthResult{}, ErrInvalidCredentials
 		}
 		added, err := s.AddLDAPUser(username)
@@ -1287,6 +1304,10 @@ func (s *Store) ListInvites() []Invite {
 }
 
 // saveLocked writes the accounts JSON to disk. Caller must hold s.mu.Lock().
+// writeAccounts writes the accounts file; a seam for the tests of a
+// failed save.
+var writeAccounts = statefile.Write
+
 func (s *Store) saveLocked() error {
 	s.file.Version = accountsVersion
 	data, err := json.MarshalIndent(s.file, "", "  ")
@@ -1294,7 +1315,7 @@ func (s *Store) saveLocked() error {
 		return err
 	}
 	// The stamp of our own write, so reloadIfStale doesn't re-read it.
-	stamp, err := statefile.Write(s.path, data, 0o600)
+	stamp, err := writeAccounts(s.path, data, 0o600)
 	if err != nil {
 		return err
 	}

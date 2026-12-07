@@ -18,6 +18,8 @@ vi.mock('@/api/teams', () => ({
 }))
 vi.mock('@/stores/access', () => ({ useAccessStore: () => ({ load: vi.fn() }) }))
 
+import { setProjectMember } from '@/api/projects'
+import { getProjectAccess } from '@/api/teams'
 import ProjectMembersView from '@/views/ProjectMembersView.vue'
 
 describe('ProjectMembersView', () => {
@@ -33,5 +35,26 @@ describe('ProjectMembersView', () => {
     const badges = w.findAll('[data-level]')
     expect(badges.map((b) => b.text())).toEqual(['scrittura', 'lettura'])
     expect(badges.map((b) => b.attributes('title'))).toEqual(['write', 'read'])
+  })
+})
+
+describe('ProjectMembersView, a change refused', () => {
+  it("puts the account's level back", async () => {
+    vi.mocked(getProjectAccess).mockResolvedValue({
+      project: 'p',
+      visibility: 'private',
+      users: [{ user_id: 'u1', username: 'alice', level: 'write' }],
+      teams: [],
+      can_admin: true,
+      candidates: { users: [], teams: [] },
+    } as never)
+    vi.mocked(setProjectMember).mockRejectedValue(new Error('no'))
+    const i18n = createI18n({ legacy: false, locale: 'en', messages: { en: enUI } })
+    const w = mount(ProjectMembersView, { props: { project: 'p' }, global: { plugins: [i18n] } })
+    await flushPromises()
+    const select = w.findAll('select').find((s) => (s.element as HTMLSelectElement).value === 'write')!
+    await select.setValue('admin')
+    await flushPromises()
+    expect((select.element as HTMLSelectElement).value).toBe('write')
   })
 })

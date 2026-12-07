@@ -39,3 +39,26 @@ describe('GraphBlock, the graph as text (IMP-224, F-32)', () => {
     expect(w.find('[data-graph-list]').text()).toContain('Beta')
   })
 })
+
+describe('GraphBlock, its block changed', () => {
+  it('draws the graph of the block as it is now, the older answer dropped', async () => {
+    const graphOf = (p: string) =>
+      ({ nodes: [{ id: `${p}/a.md`, label: `In ${p}`, degree: 0, project: p }], edges: [], stats: { node_count: 1, edge_count: 0 } }) as unknown as GraphResponse
+    let releaseOld: (g: GraphResponse) => void = () => {}
+    vi.mocked(fetchGraph)
+      .mockReset()
+      .mockReturnValueOnce(new Promise((r) => (releaseOld = r)))
+      .mockResolvedValueOnce(graphOf('b'))
+    const w = mount(GraphBlock, {
+      props: { source: 'source: links\nproject: a\n', notePath: 'a/g.md' },
+      global: { plugins: [i18n()], stubs: { GraphCanvas: true, Graph3DCanvas: true } },
+    })
+    await w.setProps({ source: 'source: links\nproject: b\n' })
+    await flushPromises()
+    expect(vi.mocked(fetchGraph).mock.calls.at(-1)![0]).toMatchObject({ project: 'b' })
+    releaseOld(graphOf('a'))
+    await flushPromises()
+    await w.find('[data-graph-list-toggle]').trigger('click')
+    expect(w.find('[data-graph-list]').text()).toContain('In b')
+  })
+})

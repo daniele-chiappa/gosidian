@@ -198,6 +198,29 @@ describe('DiagramBlock Edit (IMP-169, F2)', () => {
   })
 })
 
+describe('DiagramBlock, Edit and Export that do nothing say why', () => {
+  it('says the diagram is no longer in the note, and a drawing that cannot be exported', async () => {
+    // The note changed since it was drawn: the block is gone.
+    notes['p/gone.md'] = '# N\n\nno diagram now\n'
+    const openWindow = vi.fn(() => 'w1')
+    const w = mount(MarkdownPreview, {
+      props: { html: '<p>x</p><pre><code class="language-diagram">kind: tree\nroot: R\n</code></pre>', notePath: 'p/gone.md', diagramsEditable: true },
+      global: { plugins: [i18n()], provide: { openWindow } },
+    })
+    await vi.waitFor(() => expect(w.find('[data-diagram-edit]').exists()).toBe(true), { timeout: 10000 })
+    await w.find('[data-diagram-edit]').trigger('click')
+    await vi.waitFor(() => expect(w.find('[data-edit-error]').exists()).toBe(true), { timeout: 10000 })
+    expect(w.find('[data-edit-error]').text()).toContain('no longer in the note')
+    expect(openWindow).not.toHaveBeenCalled()
+
+    exportSVG.mockReturnValueOnce(null as never)
+    await w.find('[data-diagram-export]').trigger('click')
+    await w.find('[data-diagram-export-as="svg"]').trigger('click')
+    await vi.waitFor(() => expect(w.find('[data-diagram-export-failed]').exists()).toBe(true), { timeout: 10000 })
+    expect(w.find('[data-diagram-export-failed]').text()).toBe('The diagram could not be exported: there is no drawing yet.')
+  })
+})
+
 describe('A Mermaid block of a note (IMP-169, F3)', () => {
   it('converts to a diagram in place, for who may write the note, and opens it', async () => {
     notes['p/m.md'] = '# M\n\n```diagram\nkind: tree\nroot: R\n```\n\n```mermaid\nflowchart LR\n  a --> b\n```\n\nAfter.\n'

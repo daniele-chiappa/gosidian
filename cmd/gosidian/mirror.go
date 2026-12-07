@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gosidian/gosidian/internal/config"
 	"github.com/gosidian/gosidian/internal/mirror"
 )
 
@@ -80,10 +81,10 @@ func mirrorConfig(fs *flag.FlagSet, args []string) (dir, baseURL, project, token
 		if flagVal != "" {
 			return flagVal
 		}
-		if v := os.Getenv(key); v != "" {
+		if v := config.Env(key); v != "" {
 			return v
 		}
-		return file[key]
+		return strings.TrimSpace(file[key])
 	}
 	return *dirFlag, pick(*urlFlag, "GOSIDIAN_URL"), pick(*projectFlag, "GOSIDIAN_PROJECT"), pick("", "GOSIDIAN_TOKEN")
 }

@@ -35,18 +35,17 @@
     "plancia": "https://github.com/daniele-chiappa/plancia/releases/download/v0.7.0/plancia-0.7.0.tgz",
     "plancia-calendar": "https://github.com/daniele-chiappa/plancia/releases/download/calendar-v0.3.0/plancia-calendar-0.3.0.tgz",
     "plancia-diagrams": "https://github.com/daniele-chiappa/plancia/releases/download/diagrams-v0.8.0/plancia-diagrams-0.8.0.tgz",
-    "reka-ui": "^2.0.0",
     "vue": "^3.5.43",
     "vue-i18n": "^11.4.16",
     "vue-router": "^4.4.0",
     "yaml": "2.9.1"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "@intlify/unplugin-vue-i18n": "^11.2.8",
     "@playwright/test": "1.59.1",
     "@tailwindcss/forms": "^0.5.0",
     "@tailwindcss/typography": "^0.5.0",
-    "@types/dompurify": "^3.0.0",
     "@types/node": "^22.0.0",
     "@vitejs/plugin-vue": "^6.0.7",
     "@vue/test-utils": "^2.4.0",
@@ -55,7 +54,6 @@
     "eslint": "^9.10.0",
     "eslint-plugin-vue": "^9.27.0",
     "happy-dom": "21.0.4",
-    "msw": "^2.4.0",
     "playwright": "1.59.1",
     "postcss": "^8.4.0",
     "prettier": "^3.3.0",
@@ -73,13 +71,13 @@
     "postcss-selector-parser": "^7.1.6",
     "katex": "^0.18.9",
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "^11.0.1"
+      "minimatch": "^11.0.9"
     },
     "glob": {
-      "minimatch": "^11.0.1"
+      "minimatch": "^11.0.9"
     },
     "editorconfig": {
-      "minimatch": "^11.0.1"
+      "minimatch": "^11.0.9"
     }
   }
 }

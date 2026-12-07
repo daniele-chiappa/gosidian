@@ -88,10 +88,15 @@ const written = computed(() => {
 const dirty = computed(() => written.value !== current.value.text)
 const canSave = computed(() => !props.readonly && dirty.value && !saving.value && written.value.trim() !== '')
 
+// Only the last preview asked is drawn: an older one landing after it
+// showed text already replaced.
+let previewGen = 0
 const renderPreview = useDebounceFn(async () => {
   if (image.value) return
+  const mine = ++previewGen
   try {
-    previewHTML.value = (await renderPreviewData(text.value, props.path)).html
+    const html = (await renderPreviewData(text.value, props.path)).html
+    if (mine === previewGen) previewHTML.value = html
   } catch {
     /* the text is what counts: the preview waits for the next change */
   }

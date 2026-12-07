@@ -78,9 +78,15 @@ onMounted(async () => {
   }
 })
 
+// The field that takes the focus, once the form is in the page. Focused
+// from the ref, it took the focus back at every render (Vue calls a
+// function ref at each one): at each key typed or option ticked elsewhere
+// in the form; and the first call comes before the form is in the page.
+let firstField: HTMLElement | null = null
 function focusOnMount(el: unknown) {
-  if (el instanceof HTMLElement) el.focus()
+  if (el instanceof HTMLElement && !firstField) firstField = el
 }
+onMounted(() => firstField?.focus())
 
 const show = (k: string, v: Exclude<FieldValue, null>) =>
   (Array.isArray(v) ? v : [String(v)]).map((x) => valueName(columnOf(k), x)).join(', ')

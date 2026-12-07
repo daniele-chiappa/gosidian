@@ -362,6 +362,13 @@ func TestRewriteWikiLinks(t *testing.T) {
 		{"inline code untouched", "`[[old]]` and [[old]]", "`[[old]]` and [[new]]"},
 		{"fenced code untouched", fence + "\n[[old]]\n" + fence + "\n[[old]]", fence + "\n[[old]]\n" + fence + "\n[[new]]"},
 		{"unclosed fence runs to the end", "[[old]]\n" + fence + "\n[[old]]", "[[new]]\n" + fence + "\n[[old]]"},
+		// A ```` block shows a ``` sample: only a ```` line closes it, as
+		// the index reads it, which counts only the second link.
+		{"a shorter fence does not close", "````\n" + fence + "\n[[old]]\n" + fence + "\n````\n[[old]]", "````\n" + fence + "\n[[old]]\n" + fence + "\n````\n[[new]]"},
+		// The index reads fences after the frontmatter: one written in a
+		// value is no code block.
+		{"a fence in the frontmatter", "---\ndesc: |\n  " + fence + "\n---\nSee [[old]]\n", "---\ndesc: |\n  " + fence + "\n---\nSee [[new]]\n"},
+		{"a fence with text after it does not close", fence + "\n" + fence + "go\n[[old]]\n" + fence + "\n[[old]]", fence + "\n" + fence + "go\n[[old]]\n" + fence + "\n[[new]]"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -674,5 +681,53 @@ func TestUnreferenced_MatchesTheWaysALinkWritesIt(t *testing.T) {
 	}
 	if len(got) != 1 || !got["lost.png"] {
 		t.Errorf("unreferenced = %v, want lost.png only", got)
+	}
+}
+
+// A note listed that cannot be read as a file, a link to nothing (a git
+// checkout can leave one), to a folder or to itself, or one removed since
+// the listing, is no note: it stopped the server at start, the scan's
+// error being fatal.
+func TestVault_ScanSkipsWhatIsNoNote(t *testing.T) {
+	v := newTestVault(t)
+	write(t, v.Root, "p/a.md", "# a")
+	if err := os.Symlink(filepath.Join(v.Root, "nowhere.md"), filepath.Join(v.Root, "p", "dangling.md")); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+	if err := os.MkdirAll(filepath.Join(v.Root, "elsewhere"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(v.Root, "elsewhere"), filepath.Join(v.Root, "p", "folder.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("loop.md", filepath.Join(v.Root, "p", "loop.md")); err != nil {
+		t.Fatal(err)
+	}
+	idx := openIndex(t)
+	st, err := v.Scan(idx)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if st.Notes != 1 {
+		t.Errorf("notes %d, want 1", st.Notes)
+	}
+	if n, _ := idx.Note("p/a.md"); n == nil {
+		t.Error("p/a.md is not indexed")
+	}
+}
+
+// A project's note count is of the notes List gives: hidden ones were
+// counted, which nothing else shows.
+func TestVault_ProjectNoteCountSkipsHidden(t *testing.T) {
+	v := newTestVault(t)
+	write(t, v.Root, "p/a.md", "# a")
+	write(t, v.Root, "p/.draft.md", "# hidden")
+	write(t, v.Root, "p/sub/._x.md", "# hidden")
+	ps, err := v.Projects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ps) != 1 || ps[0].NoteCount != 1 {
+		t.Errorf("projects %+v, want p with 1 note", ps)
 	}
 }

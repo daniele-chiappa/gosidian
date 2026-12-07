@@ -12,7 +12,7 @@ import (
 // first-class note when the html-notes feature is enabled (see ADR-011). To
 // participate in the graph and search it must expose the same signals a
 // markdown note does — title, tags, wiki-links, and a plain-text body for FTS —
-// which ExtractHTML derives without a full HTML parser (pure stdlib, regex +
+// which ExtractHTMLNote derives without a full HTML parser (pure stdlib, regex +
 // html.UnescapeString, no new dependency, CGO-free).
 
 var (
@@ -34,8 +34,9 @@ var (
 	htmlTagRe         = regexp.MustCompile(`(?s)<[^>]+>`)
 )
 
-// ExtractHTML parses a single-file HTML note and returns its wiki-links, tags,
-// frontmatter title, and a plain-text projection for full-text search.
+// ExtractHTMLNote parses a single-file HTML note: its wiki-links, tags and
+// frontmatter title, the frontmatter it read, and as its Body a plain-text
+// projection for full-text search.
 //
 // Metadata convention (keeps the markdown parser reusable):
 //   - frontmatter: a leading HTML comment wrapping a `--- YAML ---` block.
@@ -44,8 +45,9 @@ var (
 //   - wiki-links: `[[target]]` in the body, after <script>/<style>/comments are
 //     stripped, so links inside code or markup attributes are not picked up.
 //   - text: tag-stripped, entity-decoded visible text, used as the FTS body.
-func ExtractHTML(body []byte) (links []WikiLinkRef, tags []string, title, text string) {
+func ExtractHTMLNote(body []byte) Extraction {
 	src := string(body)
+	var x Extraction
 
 	// 1. Frontmatter (title + tags). The convention is a leading HTML comment
 	//    wrapping a `--- YAML ---` block (ADR-011, invisible when rendered). We
@@ -53,16 +55,10 @@ func ExtractHTML(body []byte) (links []WikiLinkRef, tags []string, title, text s
 	//    top (some authors/agents write it that way): it is parsed the same and
 	//    the renderer strips it from the view so it never shows.
 	rest := src
-	if m := htmlFrontmatterRe.FindStringSubmatch(src); m != nil {
-		raw := m[1]
-		title = frontmatterTitle(raw)
-		tags = extractFrontmatterTags(raw)
-		rest = src[len(m[0]):]
-	} else if m := frontmatterRe.FindStringSubmatch(src); m != nil {
-		raw := m[1]
-		title = frontmatterTitle(raw)
-		tags = extractFrontmatterTags(raw)
-		rest = src[len(m[0]):]
+	if m := htmlFrontmatterLoc(src); m != nil {
+		x.Frontmatter = ReadFrontmatter(src[m[2]:m[3]])
+		x.Title, x.Tags = x.Frontmatter.Title(), x.Frontmatter.Tags()
+		rest = src[m[1]:]
 	}
 
 	// 2. Strip executable/style content + comments before scanning. Order
@@ -75,7 +71,7 @@ func ExtractHTML(body []byte) (links []WikiLinkRef, tags []string, title, text s
 	// 3. Wiki-links from the remaining body, de-duplicated on (target, alias).
 	seen := map[string]struct{}{}
 	for _, m := range wikiLinkRe.FindAllStringSubmatch(stripped, -1) {
-		target, alias := parseWikiLinkInner(m[1])
+		target, alias := SplitWikiLink(m[1])
 		if target == "" {
 			continue
 		}
@@ -84,30 +80,36 @@ func ExtractHTML(body []byte) (links []WikiLinkRef, tags []string, title, text s
 			continue
 		}
 		seen[key] = struct{}{}
-		links = append(links, WikiLinkRef{Target: target, Alias: alias})
+		x.Links = append(x.Links, WikiLinkRef{Target: target, Alias: alias})
 	}
 
 	// 4. FTS text: drop remaining tags, decode entities, collapse whitespace.
 	plain := htmlTagRe.ReplaceAllString(stripped, " ")
-	text = strings.Join(strings.Fields(html.UnescapeString(plain)), " ")
-	return links, tags, title, text
+	x.Body = strings.Join(strings.Fields(html.UnescapeString(plain)), " ")
+	return x
+}
+
+// htmlFrontmatterLoc returns the submatch indexes of an HTML note's
+// frontmatter, group 1 its YAML: the block in a leading comment, or else a
+// bare --- block at the top, which some authors write; nil without one.
+func htmlFrontmatterLoc(src string) []int {
+	if m := htmlFrontmatterRe.FindStringSubmatchIndex(src); m != nil {
+		return m
+	}
+	return frontmatterRe.FindStringSubmatchIndex(src)
 }
 
 // ExtractHTMLFrontmatterRaw returns the inner YAML of an HTML note's leading
-// comment-wrapped frontmatter block (the convention ExtractHTML parses), or ""
+// comment-wrapped frontmatter block (the convention ExtractHTMLNote parses), or ""
 // when absent. It lets callers that only need the frontmatter — e.g. the linter
 // deciding whether a note has one — reuse the same detection as the indexer
 // without running the full HTML extraction. The returned string mirrors what
 // ExtractFrontmatterRaw yields for markdown notes, so it feeds the same
 // ParseFrontmatterFields machinery.
 func ExtractHTMLFrontmatterRaw(body []byte) string {
-	if m := htmlFrontmatterRe.FindStringSubmatch(string(body)); m != nil {
-		return m[1]
-	}
-	// Tolerate a bare markdown-style `--- YAML ---` block at the top of an
-	// .html note (parsed identically; the renderer strips it from the view).
-	if m := frontmatterRe.FindStringSubmatch(string(body)); m != nil {
-		return m[1]
+	src := string(body)
+	if m := htmlFrontmatterLoc(src); m != nil {
+		return src[m[2]:m[3]]
 	}
 	return ""
 }

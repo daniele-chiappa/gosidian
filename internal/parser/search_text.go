@@ -55,7 +55,7 @@ func SearchText(s string) string {
 // linkWords is what a reader sees of a link: its alias, or else the target's
 // file name (without .md or .html) and heading.
 func linkWords(inner string) string {
-	target, alias := parseWikiLinkInner(inner)
+	target, alias := SplitWikiLink(inner)
 	if alias != "" {
 		return alias
 	}

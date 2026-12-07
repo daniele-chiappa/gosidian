@@ -890,6 +890,74 @@ func TestSync_ARecordDoesNotPushBackTheCommit(t *testing.T) {
 	}
 }
 
+// The watcher's echo of a write already recorded does not push back the
+// commit either (IMP-253): it came a few milliseconds after the write and
+// started the debounce again, a whole debounce more for every write made
+// through gosidian. A change no write accounts for still does.
+func TestSync_TheWatchersEchoDoesNotPushBackTheCommit(t *testing.T) {
+	s, _, write := startWrites(t)
+	timer := func() *time.Timer {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.timer
+	}
+	write("p/a.md", "# A\n")
+	s.RecordWrite("update", "p/a.md", "", "alice")
+	first := timer()
+	s.TriggerCommitFor("p/a.md")
+	if again := timer(); first == nil || again != first {
+		t.Errorf("the echo started the debounce again (timer %p, then %p)", first, again)
+	}
+	write("p/b.md", "# B\n")
+	s.TriggerCommitFor("p/b.md")
+	if again := timer(); again == first {
+		t.Errorf("a change of a file no write names left the debounce where it was")
+	}
+}
+
+// A write that comes after the stop, while the server shuts down (the
+// runner's last step lands before the last commit, by design), is in the
+// Flush of the shutdown (IMP-253): stopped, RecordWrite noted it but asked
+// for no commit, and the Flush found nothing pending.
+func TestSync_TheShutdownsFlushTakesAWriteAfterTheStop(t *testing.T) {
+	requireGit(t)
+	dir := t.TempDir()
+	s := New(dir, testCfg())
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		s.mu.Lock()
+		stopped := s.stopped
+		s.mu.Unlock()
+		if stopped {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the sync did not stop")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.md"), []byte("# A\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.RecordWrite("create", "a.md", "", "alice")
+	s.TriggerCommitFor("a.md")
+	s.mu.Lock()
+	timer := s.timer
+	s.mu.Unlock()
+	if timer != nil {
+		t.Errorf("a timer started after the stop")
+	}
+	s.Flush()
+	if log := gitLog(t, dir); len(log) != 1 || log[0].subject != "create a.md" {
+		t.Errorf("history = %+v, want alice's create, from the shutdown's Flush", log)
+	}
+}
+
 // A commit with a message of its own (CommitNow) leaves a write on its way
 // out too: the record would give its verb to the next commit of the note.
 func TestSync_CommitNowLeavesAWriteOnItsWayOut(t *testing.T) {

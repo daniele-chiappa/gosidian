@@ -134,7 +134,7 @@
     {
       "name": "get, p50 (ms)",
       "metric": "latency.memory_get.p50_ms",
-      "ref": 0.432,
+      "ref": 0.288,
       "pct": 25,
       "min": 0.1
     },
@@ -176,21 +176,21 @@
     {
       "name": "create, p50 (ms)",
       "metric": "latency.memory_create.p50_ms",
-      "ref": 4.007,
+      "ref": 6.498,
       "pct": 25,
       "min": 1
     },
     {
       "name": "edit, p50 (ms)",
       "metric": "latency.memory_edit.p50_ms",
-      "ref": 4.021,
+      "ref": 7.004,
       "pct": 25,
       "min": 1
     },
     {
       "name": "append, p50 (ms)",
       "metric": "latency.memory_append.p50_ms",
-      "ref": 3.995,
+      "ref": 7.012,
       "pct": 25,
       "min": 1
     },
@@ -230,19 +230,19 @@
     {
       "name": "Git sync, a round: the whole vault (ms)",
       "metric": "git_sync.first_ms",
-      "ref": 191.2,
+      "ref": 89.1,
       "pct": 15
     },
     {
       "name": "Git sync, a round: one note (ms)",
       "metric": "git_sync.round_ms",
-      "ref": 128.9,
+      "ref": 23.9,
       "pct": 15
     },
     {
       "name": "Web UI, first load (bytes sent)",
       "metric": "spa.bytes",
-      "ref": 153951,
+      "ref": 150355,
       "target": 200000
     },
     {
@@ -915,6 +915,71 @@
         "base-2026-11-23-0e1a8d5.json"
       ],
       "metrics": [
+        "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-12-02",
+      "why": "v2.179.0, IMP-253 and IMP-250: a write gosidian has noted no longer starts the commit's debounce again when the watcher sees it, so git sync's round of one note goes from 128.9 ms to 23.9 and the round of the whole vault from 191.2 to 89.1; the request to renew the older recovery codes, its string in the English and Italian catalogues of the first load, takes it from 153,951 bytes sent to 154,016 (+65), a cost the user accepted on 2026-12-01. The guard of the lab's image at 606698c (the same code) on 2026-12-01, three runs at a load under 4: only these three numbers past their limits",
+      "from": [
+        "base-2026-12-01-606698c.json"
+      ],
+      "metrics": [
+        "git_sync.first_ms",
+        "git_sync.round_ms",
+        "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-12-04",
+      "why": "v2.180.0, IMP-256: the bridge tools/1 is code of the plugin apps' window, loaded with it, so the first load changes only in that piece's name in its scripts, the same 13 files: from 154,016 bytes sent to 154,013 (-3), better past the noise. The guard of main at 27bb050 (v2.180.0) on 2026-12-04, three runs at a load under 4, every other number within its limit; the user moved it the same day",
+      "from": [
+        "base-2026-12-04-27bb050.json"
+      ],
+      "metrics": [
+        "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-12-05",
+      "why": "v2.182.0, IMP-257: v2.181.0 (IMP-213's round of the web UI) took the first load from 154,013 bytes sent to 149,977, not moved then; the settings in tabs and a plugin's tab add their names and texts to the English and Italian catalogues of the first load, 150,346 (+369 on v2.181.0), better past the noise against 154,013. The guard of the lab at 39412cd3 on 2026-12-04, three runs at a load under 4, every other number within its limit; the user moved it on 2026-12-05",
+      "from": [
+        "base-2026-12-04-39412cd3.json"
+      ],
+      "metrics": [
+        "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-12-05",
+      "why": "v2.183.0, IMP-171: the charts of the views load apart, with the first chart, and add no byte to the first load's files before compression; the router's and the client's scripts name chunks whose hashes changed, and their gzip takes 8 bytes more, 150,354 (+8 on v2.182.0). Seen file by file against main's image at 95abe180. The guard of the CI's image at 02c74d4a on 2026-12-05, three runs at a load under 4, every other number within its limit; the user moved it on 2026-12-05",
+      "from": [
+        "base-2026-12-05-02c74d4a.json"
+      ],
+      "metrics": [
+        "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-12-06",
+      "why": "v2.184.0, IMP-213's round of the vault and the notes: a note's read opens and stats the file once and reads it into a buffer of its size, and the media and table lookup returns at once when both kinds are off; memory_get's median from 0.432 ms to 0.288 (p95 0.410 against 0.619, within its limit). The lab's image at 63e5e09e gave 0.296 twice at a load under 4. The guard of the CI's image at 63e5e09e on 2026-12-06, three runs at a load under 4, every other number within its limit; the user moved it on 2026-12-06",
+      "from": [
+        "base-2026-12-06-63e5e09e.json"
+      ],
+      "metrics": [
+        "latency.memory_get.p50_ms"
+      ]
+    },
+    {
+      "set": "2026-12-07",
+      "why": "v2.185.0, IMP-258, the vault's choices: a synced write syncs the note's folder too, and the parent of each folder it made, so a power cut right after a save keeps the note, a cost of about 3 ms a write the user chose and accepted; create's median from 4.007 ms to 6.498, edit's from 4.021 to 7.004, append's from 3.995 to 7.012 (the lab's image at ac19fe55 gave the same at a load of 1.6). The web UI reads a note's frontmatter after a byte order mark, and the first load goes from 150,354 bytes sent to 150,355. The guard of the CI's image at ac19fe55 on 2026-12-07, three runs at a load under 4, every other number within its limit; the user moved it on 2026-12-07",
+      "from": [
+        "base-2026-12-07-ac19fe55.json"
+      ],
+      "metrics": [
+        "latency.memory_create.p50_ms",
+        "latency.memory_edit.p50_ms",
+        "latency.memory_append.p50_ms",
         "spa.bytes"
       ]
     }

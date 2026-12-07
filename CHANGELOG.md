@@ -10,6 +10,565 @@ This file is the single source for per-release notes — each GitHub Release
 pulls its body from the matching section below. There are no separate
 `RELEASE_NOTES_*` files.
 
+## [2.185.0] — 2026-12-07 — "charts in the views, settings in tabs"
+
+The releases from 2.178.16 to 2.185.0 in one: charts drawn from the notes
+a view lists; the Settings in tabs, with a tab for each plugin that
+declares its own settings, and apps that read their plugin's tools; a
+vault indexed in a quarter of the time and read with fewer calls, whose
+saves survive a power cut and whose start no broken link, named pipe or
+byte order mark stops; a web UI that asks the server less and always shows
+the answer asked last; a git push that gives up after a limit; mcp-go
+1.6.0, a bound on the size of an MCP request, and the presets on plugins
+at their latest fixes. Pull the image and restart. Read the entries from
+2.185.0 down to 2.178.16 of [docs/upgrading.md](docs/upgrading.md); in
+short:
+
+- the first start re-indexes the vault once, also when you skip 2.184.0,
+  and the server answers 503 until the scan ends;
+- a synced write costs one more fsync, about 3 ms on our test disk;
+- in a frontmatter that is not valid YAML, a key write that the
+  line-by-line reader would read back otherwise is refused (422);
+- some heading ids on the rendered page change; `[[note#Heading]]` links
+  do not;
+- a plugin that declares settings asks for a new accept;
+- a request to `/mcp` larger than what a tool can take is refused 413;
+- `[webauth] open_mode` and `[ldap] url` with a value they do not know
+  stop the start;
+- a `.gosidian` committed to git leaves it at the first commit: if the
+  push token went to the remote with it, revoke it;
+- accounts with recovery codes older than 2.178.12 are asked to renew
+  them;
+- the image starts gosidian under `tini`; a compose file with its own
+  `entrypoint` replaces it.
+
+### Added
+- **Charts in the views** ([charts](docs/vault/views.md#charts)): a
+  ```` ```view ```` block with `as: chart` draws the notes it lists as
+  lines, bars or points: `x` names the field along the axis (or
+  `modified`, `title`, `path`), `y` up to 8 number fields (none counts
+  the notes), `chart` is `line`, `bar` or `point`, `aggregate` how notes
+  that share an x combine (`avg`, `sum`, `min`, `max`, `count`),
+  `group_by` a series for each value, and `band` (`[low, high]`) the
+  range shaded around one line. The axis is time, a number or categories
+  by the schema of the database the view lists, else by the values. A
+  missing value is a gap, never a zero; notes without an `x` are left out
+  and counted under the chart. A chart reads up to 500 notes, from the
+  latest `x` when it sets no `sort`; past eight groups, those with the
+  fewest notes draw as one series, `(other)`. The server computes the
+  points as it computes a table, with the reader's scope; the web UI
+  draws them in an SVG of its own, with no chart library: lines broken
+  where a value or days are missing, bars from zero (stacked by
+  `group_by`, side by side for several `y`), points. The pointer or the
+  arrow keys read every series at an x, and a click or Enter opens the
+  note behind a value. Under the chart come its caption, the legend from
+  two series up, what was left out, and the table of the values. The
+  eight colours are checked for colour blindness on the theme presets: on
+  Catppuccin Mocha and Tokyo Night all pass, on Catppuccin Latte and
+  Solarized Light four fall under 3:1, which the table under every chart
+  makes up for. Agents read the caption and the table (`render_views`),
+  cut to fit a session file from the latest rows. The chart loads with
+  the first note that has one, its words in a catalogue of their own: the
+  first load's files are the same, 8 bytes more in gzip for the new
+  chunks' names. The skill `design-project-databases` names `as: chart`
+  for a trend.
+- **The Settings in tabs** ([settings](docs/web-ui/settings.md)): the
+  Settings were one long page; they show one tab at a time, as Admin
+  does: Account (password, two-factor, my MCP tokens), Appearance (theme,
+  language), Projects (the owner's: project access) and Server (git sync,
+  trash, languages, read only but for the owner). The tab is in the
+  window's address (`/settings/<tab>`) and title. Nothing changes inside
+  a tab; a member's read-only notice says where the account's own
+  settings are. The tabs' names and the plugin tab's texts take the first
+  load from 149,977 bytes to 150,346 (+369), in the English and Italian
+  catalogues.
+- **A plugin's own settings, saved from gosidian's Settings**: a plugin's
+  manifest may declare `settings: {schema, get, set, test?}`: a JSON
+  Schema object of up to 32 fields, strings (with an `enum`, or
+  `writeOnly` for a secret), numbers and integers (with a `minimum` and a
+  `maximum`) and booleans, their `title` and `description` in English and
+  in the web UI's other languages (`titles`, `descriptions`), and the
+  plugin's internal tools that read, save and check them. A manifest
+  whose fields or tools are not so is refused. The owner gets a tab,
+  named after the plugin, for each plugin whose accepted manifest has
+  settings: the plugin's state, read only (version, state, the projects
+  it is exposed in, the accept command while its manifest waits), and a
+  form drawn from the schema, its labels in the reader's language. A
+  secret is a password field that says only whether one is saved; Save
+  sends the fields changed alone, a secret only when typed; Check runs
+  the plugin's test of what is saved. The values live in the plugin:
+  gosidian hands a secret on and never keeps it, never gives it back
+  (even when the plugin's `get` does) and never writes it in the audit.
+  `GET` and `PUT /api/v1/plugins/<plugin>/settings` and
+  `POST …/settings/test` serve the tab, the owner's alone: a save, up to
+  64 KiB, is checked against the schema and goes to the audit as
+  `plugin_settings` with the fields' names, never a value. The list of
+  the plugins says which have settings, and `gosidian plugin show` names
+  them, which of them are secrets and the tools, before the manifest is
+  accepted. A manifest that adds settings has another SHA: accept it
+  again (`gosidian plugin accept --pending`).
+- **Apps that read their plugin's tools: the bridge `tools/1`**
+  ([plugins](docs/plugins.md#the-bridge-tools1)): a plugin's app
+  for the notes of a type may now show what the plugin keeps (a watch's
+  data, an archive's statistics): its page asks the window, which calls
+  the plugin's `read` tools in the note's project, with the rights of
+  whoever is logged in, and hands the page the note's frontmatter, which
+  says what to show. The page holds no credentials and writes nothing.
+  `POST /api/v1/plugins/<plugin>/tools/<tool>` serves the window: only a
+  plugin with an app of that bridge, exposed in the project, and only its
+  read tools that take no files; in the plugin's calls at once, in the
+  audit log as `plugin_call`, its result within `[mcp] max_plugin_result`.
+- **An account with older recovery codes is told to renew them**:
+  codes made before 2.178.12 keep their bcrypt hash, and the
+  time it costs, until the set is renewed, and nothing said so. While
+  unused ones remain, **Settings → Two-factor** asks for a new set,
+  `/api/v1/me` and the sign-in answer carry `"recovery_codes_older":
+  true`, and `gosidian user list` shows `yes, renew the recovery codes`.
+- **`git.push_timeout`** (`GOSIDIAN_GIT_PUSH_TIMEOUT`): the
+  longest a push may take, `5m` unset, from `10s` to `1h`. A remote that
+  stopped answering held the push for good, and with it every commit
+  after it. At the limit git and its helper for the remote are stopped,
+  git sync's status says so, and the commits go on; the next push takes
+  what this one left. Over HTTP a remote that sends nothing for half that
+  time ends the push first, with git's own message ("Operation too
+  slow").
+
+### Changed
+- **A save survives a power cut that comes right after it**
+  ([durability](docs/configuration.md#durability)): a synced write synced
+  its temporary file and renamed it over the note, but left the rename to
+  the filesystem's next commit: a power cut in the seconds after could
+  lose a new note, or bring back the one before, though the write had
+  returned. The folder is now synced after the rename, and the folder
+  above each folder the write made, so new folders stay with it; an
+  attachment's the same. It costs one more fsync per write: in the
+  release's benchmark, the median of an MCP create went from 4.0 to
+  6.5 ms, of an edit from 4.0 to 7.0, of an append from 4.0 to 7.0. With
+  `vault.durability: batch`, the default, a pipeline step's writes are
+  still synced together when it ends, and `syncfs` covers their folders;
+  with `always` each of them pays the fsync; `none` syncs nothing, as
+  before. A folder's sync that fails does not fail the write, which is
+  done by then: the log says it. A filesystem that cannot sync a folder
+  (EINVAL, ENOTSUP) has nothing to sync. A rename or a move of a note
+  does not sync its folder yet.
+- **A frontmatter key is not written where the line reader would read it
+  otherwise**
+  ([editing fields](docs/vault/databases.md#editing-fields-over-http)): a
+  frontmatter that is not valid YAML is read line by line, and a key
+  write there refused only a list item holding a comma, which that reader
+  splits. An item with a quote or a backslash was written escaped, and
+  the line reader, which does not unescape list items, read something
+  else: `[a\b]` came back as `a\\b`. Every value written is now read back
+  from the whole frontmatter with that reader, and one that reads
+  otherwise is refused, with an error that says why and asks to fix the
+  frontmatter's YAML first: 422 on `PATCH /api/v1/notes/<path>/frontmatter`
+  (a property, a tag or a board move in the web UI), an error for the
+  other writers in place (a pipeline's `note.write`, a page layout, a
+  team's task). A frontmatter that is valid YAML is written as before.
+- **A heading's id on the page is the one links and the outline give it**:
+  the page took goldmark's ids, links, sections and the outline gosidian's
+  own: `## Step 2 — setup` was `step-2--setup` on the page and
+  `step-2-setup` in a link's anchor, and a heading with a link or a tag
+  took for id the HTML the renderer had written in its line
+  (`see-a-classwikilink-unresolved-hrefnotesnew…`), so an anchor missed
+  its heading where the web UI did not find it by its text. The page now
+  takes the id of the heading's line as the note writes it, as links do:
+  an alias keeps its link's target (`[[Other|alias]]`), and `Vec<T>`,
+  `<small>v2</small>` or `&amp;` count as written. A repeated heading
+  takes a number, as before; one with no letter or digit is `heading`; a
+  setext heading or one in a quote, which the outline does not list, takes
+  the id of its text. Links, sections and the outline keep their ids. A
+  note of 40 sections renders with 2,675 allocations instead of 2,603, in
+  the same time.
+- **The index reads a note in a quarter of the time**: what the index
+  takes from a note's text, at every save and for each note the boot
+  scan finds changed, took 697 ms for the 5,087 notes of a benchmark
+  vault, now 169 (−75.8%), with 0.86 million allocations instead of
+  3.38. A note's frontmatter was parsed five times or more (title and
+  tags, links, fields, each list field, importance) and looked for with
+  its pattern three times: it is parsed once. Inline `#tags` are scanned
+  from `#` to `#`, where a pattern was tried at every byte. A note's
+  headings are found in one pass, with their offsets, so the MCP outline
+  no longer scans the note again (a note of 200 sections: 171 to 61 µs).
+  Looking for a ```` ```view ```` block in a note whose prose holds the
+  word ("review") takes 3.4 µs on 20 KB instead of 51.6. A boot scan that
+  indexes the whole vault takes 9.1% less, with 225 MB allocated instead
+  of 499. What the index stores is the same, byte for byte, for that
+  vault and for a real one of 30,710 notes.
+- **A note read costs less**: a note was stat'ed, then opened and
+  stat'ed again; it is now read through one open file, its stamp taken
+  from that file, so its ETag describes the bytes read even when a save
+  renames another file in meanwhile. The media and table check that runs
+  at every read, MCP and HTTP, parsed the frontmatter three times even
+  with both kinds off, the default: it now returns at once (5,087 notes,
+  245 ms to 18 µs), and with them on reads it once (−57%). On the
+  benchmark vault a cold read takes 14.5% less, with 10.26 MB allocated
+  instead of 11.96, and the boot scan of an unchanged vault 9.4% less;
+  `memory_get`'s median in the release's benchmark went from 0.37 ms to
+  0.29 (−20%), its 95th percentile down 27%. The watcher starts in 7.4 ms
+  instead of 24.7 (−70%): it read every file's metadata only to find the
+  folders, and a file gone between the listing and that read stopped it.
+  An image embed and the attachment list find the projects in the root
+  listing the vault keeps (an image found nowhere, 13.0 to 7.9 µs).
+- **The web UI asks the server less**: in a probe of eight steps, with
+  one tab and with two, 42 requests became 31: opening a note to edit
+  8 → 7, a save 4 → 3, a note written elsewhere 2 → 1 in each tab, a new
+  note elsewhere 3 → 1, a save with two tabs open 10 → 7.
+  - The sidebar read the access levels again at every tree event, that
+    is every note anyone wrote, in every tab; it does for an event about
+    the whole vault or a project it does not know.
+  - A note opened beside its editor was drawn twice, one `POST /preview`
+    more per note opened and per reload in each other tab at a save; back
+    in View with nothing changed or saved, no preview is asked again.
+  - The IN window asked a folder's whole list at every key of a search,
+    and up to three times when a folder opened; the search waits for a
+    pause of 300 ms, and a folder is asked once.
+  - A job event made the runs window read the pipelines of every project
+    and the plugins too, four requests where two tell it; a pipeline's
+    window read its run twice.
+  - The plugins' apps were asked once a minute, answered 404 with the
+    pipelines off, the default; they are asked once the server's version
+    says the pipelines are on, or did not answer, and a failure is not
+    kept for a minute.
+  - Every Ctrl+K downloaded the command palette's list again; the list is
+    kept until an event says a note, a project or the vault may have
+    changed, and shows at once while the new one comes.
+  - Inside `[[` every key asked for the note titles; the completion waits
+    150 ms, a key typed meanwhile aborts the query, and Ctrl+Space asks
+    at once.
+  - The board's, the calendar's and the audit's catalogues were merged
+    into the messages at every mount, ten times for a note with five
+    boards; once a language now.
+- **A lighter first load, and a lighter note window**: the first load is
+  148,812 bytes in gzip -9 instead of 152,965 (527,081 instead of 543,486
+  before compression): the build kept vue-i18n's message compiler, though
+  every catalogue is compiled at build time, and its devtools hooks. A
+  note window loads the graph, chat, calendar and pipeline blocks with
+  the first note that has one: what it loads past the first load is
+  95,006 bytes in gzip instead of 133,483 (−29%). The binary no longer
+  embeds Vite's manifest, 71 KB nothing read. Three packages nothing
+  imported leave the web UI (reka-ui, msw and @types/dompurify), 67
+  packages out of the lockfile; `@eslint/js`, which ESLint's config
+  imports, is declared.
+- **A request to `/mcp` has a size bound** (mcp-go 1.6.0): its body
+  may be as large as the largest a tool takes, a package in base64 up to
+  `mcp.package_max_bytes` (20 MiB by default), an attachment's base64,
+  or a note with JSON's escapes, and 1 MiB more: about 28 MiB by default,
+  moving with those settings. A larger one is refused 413; it was read
+  whole before. mcp-go's own default, 4 MiB, would have refused such a
+  package. A plugin's answer is bounded the same way, by its files in
+  base64 up to `max_plugin_files_bytes`, its text and its graph, where
+  mcp-go's default, 32 MiB, would have refused a conversion with large
+  files.
+- **A write made through gosidian reaches git a debounce sooner**:
+  the watcher saw the file a few milliseconds after the write
+  and started the commit's debounce again, a whole debounce more for
+  every write gosidian had already noted. A change a noted write accounts
+  for now leaves the timer alone; any other change pushes it back as
+  before.
+- **The MCP check of a member's token costs a fifth**: a token
+  with no project list read the vault root at every request, 20 µs with
+  20 projects and 110 with 200. The listing is now kept while the root's
+  mtime stays, which a project made, renamed or deleted, from outside
+  too, changes: 3.8 µs and about 10.
+
+### Fixed
+- **A note that starts with a UTF-8 byte order mark has its frontmatter
+  read**: some editors on Windows write the mark, and every reader then
+  lost the frontmatter: no title, tags or fields in the index, the
+  frontmatter in the full-text body, and on the page a heading made of
+  its lines. The parser, the rename of a project, the import of a
+  package, `memory_todos` and the web UI (a note's tag warnings, the
+  frontmatter the bridge `tools/1` hands an app, a page layout's fields)
+  now read it after the mark. A key write keeps the mark first and edits
+  the frontmatter after it, where it put a second frontmatter before the
+  mark; removing the only version key leaves the mark and the text. A
+  package's note keeps its own frontmatter, where the import put a new
+  one in front of it, and one without a frontmatter gets its title from
+  its first heading, not from the file name; `memory_todos` no longer
+  takes the frontmatter's lines for the body, or a YAML comment for a
+  heading. A note with the mark and no frontmatter has its first heading
+  read, on the page, in the outline and by `memory_get_section`, where
+  the mark made it a paragraph. The index's version is 14: the first
+  start re-indexes the vault once.
+- **A named pipe, a socket or a device with a note's name no longer stops
+  the server**: the boot scan opened every note listed, and the open of a
+  named pipe waits for a writer: a pipe `x.md` in the vault kept the
+  server from ever starting, and a request reading or writing it waited
+  forever. A socket `x.md` could not be opened (ENXIO) and stopped the
+  start. A note is now opened without waiting, and anything but a
+  regular file is no note: a read answers 404, where it answered 500 with
+  the vault's path, the scan passes it over, and a write puts a note in
+  its place. A folder with a note's name stays an error.
+- **A broken link in the vault no longer stops the server at start**: the
+  boot scan failed, and the server exited, at a note it listed and could
+  not read as a file: a symbolic link `x.md` to nothing (a git checkout
+  can leave one) or to a folder, a link to itself, a note removed while
+  the scan ran, or one whose folder had become a file. Each counts as a
+  note gone, dropped from the index if it was there.
+- **A folder renamed in its case alone keeps its notes in the index**:
+  renaming `p/docs` to `p/Docs` dropped the notes just indexed under the
+  new name, since the index's match ignores ASCII case, until a restart
+  or an edit of each.
+- **A rename leaves code alone**: renaming a note or a project read the
+  fences its own way, not as the index reads them: a ```` ```` ````
+  block showing a ```` ``` ```` sample had its link rewritten, and the
+  real link after the block was left pointing at the old name. A
+  ```` ``` ```` line in a frontmatter value (a block scalar) hid the
+  links after it from the rename, though the index counts them. A
+  project's rename also looked for links in IN folders, in a state folder
+  under a visible name and in hidden notes, which no listing shows: it
+  could not rewrite them, and counted them as not rewritten.
+- **Code in a note renders and indexes as CommonMark reads it**:
+  - a line with an odd number of backticks got one more: ``Use ` for
+    code`` rendered " for code" as code, and a code span over two lines
+    came out cut in two;
+  - a callout written inside a code block (`> [!note]`) rendered as the
+    callout's HTML, in the code;
+  - a run like ```` ```js``` ```` opened a block, where CommonMark, and
+    so the page, reads inline code (a backtick fence's info string holds
+    no backtick): the rest of the note was code for the index (no link,
+    tag or heading after it), the sections, the views and the embeds.
+  With the frontmatter's fix below, the index's version is 13: the first
+  start re-indexes the vault once (30,178 notes in 63 s on a test
+  vault).
+- **A frontmatter whose closing `---` ends the file is read**: the
+  pattern wanted a line end after it, while the vault and the frontmatter
+  writer accept such a note: a write succeeded on it while the index saw
+  no title, tags or fields, and the page showed the block as text. A
+  pipeline's `note.write` with `frontmatter_merge` on such a note dropped
+  its frontmatter; it keeps it, closed.
+- **A project's note count leaves out hidden notes**: the count in the
+  list of the projects, in the command palette and in
+  `memory_list_projects` took in hidden notes, which the listings, the
+  index and the reads never show. The vault's five walks (the notes, a
+  project's notes, the counts, the bases and canvases, a project's
+  attachments) share one, with one set of filters.
+- **A note moved to a trash on another disk is not lost**: the note is
+  copied there, then removed. The copy lost the error of its close,
+  which a full disk can wait for, so the note went after a cut copy; a
+  failed copy stayed in the trash as an entry listed and restorable; a
+  note that could not be removed after its copy was said discarded while
+  it stayed in the vault. A failed copy is now removed, and the discard
+  fails with the removal's error.
+- **An attachment from a file on the server is read up to the cap**:
+  `memory_upload_attachment` with `source_path` or `bridge_filename` read
+  the whole file, then refused it past `uploads.max_attachment_bytes`: a
+  file of gigabytes went into memory for a refusal. It reads one byte
+  past the cap at most; the answer is the same.
+- **A diagram's problems come in a stable order**: two problems of one
+  position (the `x` and `y` of a matrix item, the `x`, `y`, `w` and `h`
+  of a layout's position) came out in either order from one read to the
+  next, in lint and in the write notices. They follow the fields.
+- **A template's bot and pipelines are not the global project's**
+  ([templates](docs/vault/global-projects.md#templates-live-in-the-global-project-too)):
+  the notes under the public global project's `templates/` are what
+  `memory_project_scaffold` copies into a project. The bots' service took
+  the `rag` template's bot for one of global's, and logged at every
+  change that its pipeline `global/pipelines/bot.md` was missing; the
+  templates' pipelines were listed as global's, in `memory_pipelines` and
+  the Pipelines window, with their problems, and would have run with
+  `use_pipelines` on in global. They are neither now, as they were
+  already no skill or agent for the bootstrap; one asked for by name says
+  it runs once copied into a project. Without global projects the folder
+  is an ordinary one.
+- **The web UI shows the answer asked last**: an older answer landing
+  after a newer one replaced it. A note window showed a preview of text
+  already replaced, or an older reload's version, and the next save got
+  412; the runs window listed every project's runs under a filter chosen
+  meanwhile, and a run opened while another loaded got that one's steps;
+  the node catalog came back old after a plugin was accepted; the next
+  page of an IN folder went into the folder opened meanwhile; a piece's
+  preview, the accounts, the audit after Apply, Reset or a new order, a
+  note's history and a graph's sources came back over newer ones. Each
+  drops an older answer now.
+- **A change the server refused is not shown as saved**:
+  - a tag change queued behind one refused, because someone changed the
+    tags meanwhile, still sent its list: the refused tag was written
+    anyway and theirs lost. The changes queued behind a refused one are
+    dropped, and the field shows the tags of now and says so;
+  - a board move refused put the order of before over a view drawn
+    meanwhile; it goes back only on the view the move was made on;
+  - a settings save refused replaced the whole form with its error,
+    hiding what was typed; the error shows beside Save, and the form
+    stays;
+  - a role or a TOTP policy refused in the users' table stayed in its
+    select, as if saved; the select shows the saved one again.
+- **The windows that edit a block tell a change from a resync**: the
+  diagram, pipeline and calendar windows took a resync of the event
+  stream for a change of the note: one with unsaved edits got a false
+  changed-elsewhere banner, a clean one reloaded for nothing. And the
+  event of their own save, when it came before the reply, was taken for
+  someone else's. They compare the note's etag after a resync, and hold
+  what comes during a save until the reply, as the note window does; the
+  calendar window reads its times again after a resync, since its rows'
+  notes may have changed in the gap.
+- **Smaller things of the web UI**:
+  - a graph opened from a block in a note put its filters in the address
+    and title of the sidebar's graph, or nowhere; it uses its own window;
+  - a graph or a chat block kept what it read at the mount after its code
+    changed (a project or a filter in its YAML, in the split editor or by
+    an agent); it follows its code;
+  - typing the name of a new row put the focus back in its title after
+    the first key, and ticking an option of a multi-select put it on the
+    first box; the focus is given once;
+  - two images pasted at once, both `image.png`, could end up swapped;
+    each lands where it was pasted;
+  - Copy in View copied the unsaved draft while the window showed the
+    saved note; it copies what View shows, as Download does;
+  - an upload paused and resumed during the wait before a retry sent the
+    file twice, and a later pause could not stop it; an upload cancelled
+    while it opened stayed open on the server, its files attached to a
+    job already gone, and showed in IN as interrupted. It is cancelled
+    there as soon as its id comes;
+  - the recent notes were no longer kept once the sidebar had been
+    unmounted (a sign-out and back, the password or TOTP gate);
+  - the version button's warning read the versions of the panel's last
+    opening, even on another note: a pinned version deleted elsewhere was
+    never shown in warning;
+  - the sidebar kept the width of the move before the last when the
+    pointer was let go quickly;
+  - Edit of a diagram or a calendar in a note's preview, and Export, did
+    nothing and said nothing when the note did not load, the block was
+    gone or the drawing could not be exported; each says why, and an SVG
+    export with no drawing says that;
+  - the owner's insights badge had an English tooltip in every language.
+- **`note.write` keeps the frontmatter of a note it appends to or merges
+  into** ([what a run leaves](docs/pipelines.md#what-a-run-leaves)): it
+  read the note's frontmatter into a map and wrote it back, so a date
+  became a date and time (`created: 2026-12-04` →
+  `2026-12-04T00:00:00Z`), the keys took another order and form, and a
+  person's note a step appended to (an agent's diary) got `pipeline` and
+  `pipeline_run` as if the pipeline had made it. Now only the keys the
+  step sets change, line by line; the origin goes only on a note a
+  pipeline made. A map value still takes the frontmatter through YAML
+  whole.
+- **The CLI's times in the server's zone**: `plugin show` and `plugin
+  list` (an acceptance, a bound source, an exposure), `secret list`, the
+  pipeline tokens and `token list`/`token show` printed UTC with no zone
+  while the notes follow `TZ`; they now print the server's zone, the one
+  of the note times ([time zone](docs/configuration.md#time-zone)), with
+  its name (`2026-12-04 11:04 CET`), and the days in it. The state keeps
+  them in UTC as before.
+- **Moving the state dir out of the vault moves all of it**:
+  from `<vault>/.gosidian` to `GOSIDIAN_STATE_DIR`, the files of the
+  features that came after the first list stayed behind, and the server
+  started them empty: the secrets, the plugins' accepted manifests, the
+  calendars' links, the chat bots, the jobs, the marks, the IN folders'
+  state and the fonts. They move now; a database with its `-wal` and
+  `-shm`, all three or none, even when a copy fails or the process ends
+  halfway (the next start undoes the move and makes it again), and a
+  folder whole, its links as links. One already in the new
+  state dir stays in the vault, and the log says so.
+- **A write that comes while the server shuts down is in its last
+  commit**: once stopping, git sync noted the write but asked
+  for no commit, and the shutdown's commit found nothing to do; a
+  pipeline step put down by the shutdown, made to land before that
+  commit, waited for the next start.
+- **Spaces around a variable's value are not part of it**:
+  `GOSIDIAN_GIT_ENABLED="true "`, from an env file for instance, was off
+  in silence, and a number, a duration or a choice with a space was
+  refused. Every `GOSIDIAN_*` value is now read without them, but for
+  the two passwords, LDAP's bind and self-improve's SMTP, which may hold
+  them.
+- **`open_mode` in the file is checked**: only
+  `GOSIDIAN_OPEN_MODE` was, and `[webauth] open_mode` other than `off`
+  and `readonly` (`"ReadOnly"`, `"on"`) left the server closed in
+  silence. Now it does not start, and says why.
+- **A save of the second factor that fails changes nothing**:
+  an enrolment, a renewal of the recovery codes and a reset changed the
+  account in memory before the save, and kept it when the save failed:
+  after a failed renewal, the old codes no longer worked in that process,
+  and the new ones had never been shown.
+- **No more git processes left as zombies in the container**:
+  gosidian was the container's PID 1, and the helper git leaves behind
+  when a push fails was never reaped: one zombie at the start and one per
+  failed push, for instance while the remote was down, until the next
+  restart. The image now starts gosidian under `tini`, which reaps them
+  and passes the signals on; a compose file that sets its own
+  `entrypoint` keeps it.
+- **A `max_report` under 16384 without `max_prompt_report` no longer
+  stops the server**: `max_prompt_report` took its default,
+  16384, before the file and the environment were read, and the check
+  refused it against the lower `max_report`. Unset, it is now 16384, or
+  `max_report` when lower; a value set by hand over `max_report` is
+  refused as before.
+- **The automations of the databases past the first 500 run**:
+  the automations read one page of the index, the first 500
+  database notes by path, and the databases after them never fired.
+
+### Security
+- **A tab whose session was revoked goes to the sign-in, and a sign-out
+  leaves no folder names behind**: the server refuses the event stream of
+  a session revoked or ended, and the browser closed it for good; the tab
+  asked for it again, every 30 s at most, as long as it stayed open,
+  still showing the account's notes. Once the stream is refused, one
+  ordinary request now asks for the session, and its 401 ends it and goes
+  to the sign-in, as for any request. The keys of the folders open in the
+  tree and of the folded row views name what the account could read, and
+  stayed in the browser at the sign-out: the next account found them, and
+  a project of its own with the same name opened as the other had left
+  it. They go with the rest of the account's state; a folder closed takes
+  its key away.
+- **The agents preset on pi 0.4.7** ([deployment](docs/deployment.md#presets)):
+  pi 1.5.2 pins minimatch 11.0.3, whose GHSA-cf2h-pxjq-68xw (high, a long
+  wildcard pattern took quadratic time to compile) and two moderate
+  advisories 11.0.9 fixes; pi 0.4.7 takes it through an override, with
+  the MCP SDK's patch release 1.32.2. The plugin's code is the same, and
+  its manifest changes in version and SHA only: pull the image and accept
+  it (`gosidian plugin accept --pending`).
+- **The presets on plugins with busybox 1.37.0-r32 and OpenSSL 3.5.10-r0**
+  ([deployment](docs/deployment.md#presets)): chat 0.5.6, database 0.6.6,
+  images 0.2.6 and storage 0.2.8 in rag and storage, exec 0.1.7,
+  preview 0.1.7 and notify 0.2.6 in agents, built again for
+  CVE-2026-140044 and CVE-2026-107494, CVE-2026-121482 and CVE-2026-84786
+  (high). The plugins' code is the same, and their manifests change in
+  version and SHA only: the rag preset pins the new SHAs of images and
+  chat; elsewhere, pull the images and accept them
+  (`gosidian plugin accept --pending`).
+- **mcp-go 1.6.0** (GO-2026-6911): its default HTTP clients followed a
+  cross-origin redirect with their headers and tokens. gosidian's one
+  MCP client, to its plugins, already refused every redirect, so the
+  advisory stayed accepted until a fix; with 1.6.0 it is gone. With it
+  come modernc sqlite 1.62.0, goldmark 1.8.7, yaml 3.0.6 and x/term
+  0.48.0.
+- **minimatch 11.0.9 and ws 8.23.0 in the web UI's build tools**: a high
+  advisory of each (GHSA-cf2h-pxjq-68xw, a long wildcard pattern took
+  quadratic time to compile; GHSA-37g9-w4hg-h9qr) and two moderate ones
+  of minimatch. ESLint, glob and happy-dom bring them; neither is in the
+  image.
+- **With LDAP on, a sign-in's time no longer tells a local account from
+  a directory's name**: a local account paid a bcrypt and no
+  directory, a name for the directory the directory and no bcrypt, and a
+  name the directory does not have stopped after the search: against an
+  OpenLDAP on the same host, 47.0 ms for a local account, 1 to 2 for the
+  others. Every sign-in now pays one bcrypt comparison and one round in
+  the directory: a local account's is a decoy, the search for the name
+  and the service account's bind, which succeeds (never the entry, whose
+  lockout a wrong bind would feed, and no failure for the directory to
+  count). The four cases take 47.2 to 47.9 ms, 50 to 51 with StartTLS or
+  `ldaps://`. One deadline of 10 s holds for a whole round, set on the
+  socket: a directory that does not answer, or that accepts StartTLS and
+  then says nothing, held a sign-in a minute or with no end; now 10 s,
+  a local one and a directory's alike. A verified StartTLS works (it
+  needed `insecure_skip_verify`), and an `[ldap] url` other than
+  `ldap://`, `ldaps://` or `ldapi://` stops the start.
+- **A commit's or tag's message holds no control character**:
+  the messages of `vault.commit` and of a note's tag refused a NUL only,
+  so an escape sequence, a backspace or a C1 control went into git and
+  played in the terminal of whoever read the log. They are now refused,
+  but for the line end and the tab, and so are the bidi controls, which
+  reorder what the reader sees, and the Unicode line and paragraph
+  separators; a `\r\n` or a `\r` from a client becomes a line end.
+- **A committed `.gosidian` leaves git**: with the state dir at
+  its default, `.gosidian` inside the vault, git sync never took it out of
+  git's index when a commit made before gosidian hid it held it, so the
+  push token file and the accounts went on to the remote with every
+  change. It now leaves the index at the first commit, as a state dir
+  elsewhere in the vault did already; the files stay on disk, and the
+  remote's history keeps what was pushed before: rotate the push token if
+  your remote holds it.
+
 ## [2.178.15] — 2026-12-01 — "presets on OpenSSL 3.5.9-r2"
 
 The rag and storage presets on plugin images with Alpine's OpenSSL

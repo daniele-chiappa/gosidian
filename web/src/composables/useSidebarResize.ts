@@ -50,18 +50,28 @@ export function useSidebarResize() {
   }
 
   let raf = 0
+  // The width of the last move, until its frame draws it.
+  let pending: number | null = null
   let handle: HTMLElement | null = null
   function onMove(e: PointerEvent) {
     if (!dragging.value) return
-    const next = Math.max(MIN, Math.min(MAX, e.clientX))
+    pending = Math.max(MIN, Math.min(MAX, e.clientX))
     if (raf) cancelAnimationFrame(raf)
     raf = requestAnimationFrame(() => {
-      width.value = next
+      raf = 0
+      if (pending !== null) width.value = pending
+      pending = null
     })
   }
   function onUp() {
     if (!dragging.value) return
     dragging.value = false
+    // The last move, whose frame had not come: the width kept was the one
+    // before it.
+    if (raf) cancelAnimationFrame(raf)
+    raf = 0
+    if (pending !== null) width.value = pending
+    pending = null
     persist(width.value)
     unlisten()
     document.body.style.cursor = ''

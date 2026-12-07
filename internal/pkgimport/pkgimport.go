@@ -468,7 +468,7 @@ func rewriteHTML(text, src string, notes, attach map[string]string) (string, []s
 }
 
 var (
-	mdFrontmatterRe = regexp.MustCompile(`\A---\r?\n`)
+	mdFrontmatterRe = regexp.MustCompile(`\A(?:\x{FEFF})?---\r?\n`)
 	h1Re            = regexp.MustCompile(`(?m)^#[ \t]+(.+?)[ \t#]*$`)
 	htmlTitleRe     = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>|<h1[^>]*>(.*?)</h1>`)
 	tagRe           = regexp.MustCompile(`<[^>]+>`)
@@ -487,16 +487,22 @@ func stem(src string) string {
 }
 
 // withMarkdownFrontmatter gives a markdown note without frontmatter a title
-// (its first heading, or its file name) and the project's tag.
+// (its first heading, or its file name) and the project's tag. A byte order
+// mark, which an editor on Windows writes first, stays first, before the
+// frontmatter, where the vault reads one (IMP-258).
 func withMarkdownFrontmatter(text, src, project string) (string, bool) {
 	if mdFrontmatterRe.MatchString(text) {
 		return text, false
+	}
+	bom := ""
+	if rest, ok := strings.CutPrefix(text, "\ufeff"); ok {
+		bom, text = "\ufeff", rest
 	}
 	title := stem(src)
 	if m := h1Re.FindStringSubmatch(text); m != nil {
 		title = strings.TrimSpace(m[1])
 	}
-	return minimalFrontmatter(title, project) + "\n" + text, true
+	return bom + minimalFrontmatter(title, project) + "\n" + text, true
 }
 
 // withHTMLFrontmatter does the same for an HTML note, in the leading

@@ -65,6 +65,11 @@ func TestRecoveryCodes_OlderBcryptOnes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The account is told it still has older codes (IMP-250): nothing said
+	// so, not /me, not the web UI, not user list.
+	if u, _ := s.UserByID(id); !u.RecoveryCodesOlder() {
+		t.Error("RecoveryCodesOlder is false with a set of bcrypt codes")
+	}
 
 	// The older codes are what the counter of the test above sees: with the
 	// right password, a wrong code costs one bcrypt per unused code.
@@ -92,11 +97,18 @@ func TestRecoveryCodes_OlderBcryptOnes(t *testing.T) {
 		t.Errorf("an older code again: err = %v, want ErrInvalidSecondFactor", err)
 	}
 
+	if u, _ := s.UserByID(id); !u.RecoveryCodesOlder() {
+		t.Error("RecoveryCodesOlder is false with an older code still unused")
+	}
+
 	fresh, err := s.GenerateRecoveryCodes(id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	u, _ := s.UserByID(id)
+	if u.RecoveryCodesOlder() {
+		t.Error("RecoveryCodesOlder is true after the renewal")
+	}
 	for i, rc := range u.RecoveryCodes {
 		if !strings.HasPrefix(rc.Hash, recoveryMACPrefix) {
 			t.Errorf("renewed code %d: hash %.7q…, want an HMAC", i, rc.Hash)

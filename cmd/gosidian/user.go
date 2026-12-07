@@ -446,6 +446,9 @@ func userList(args []string) {
 		if u.TOTPSec != "" {
 			totp = "yes"
 		}
+		if u.RecoveryCodesOlder() {
+			totp = "yes, renew the recovery codes" // a set from before v2.178.12 (IMP-250)
+		}
 		var state []string
 		if !u.Enabled() {
 			state = append(state, "disabled")

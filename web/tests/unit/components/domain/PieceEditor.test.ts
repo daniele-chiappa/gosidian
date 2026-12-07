@@ -263,3 +263,22 @@ describe('PieceEditor, the words of a frame (IMP-230)', () => {
     w.unmount()
   })
 })
+
+describe('PieceEditor, its preview', () => {
+  it('draws the text written last when an older preview lands after it', async () => {
+    const { renderPreviewData } = await import('@/api/preview')
+    const { w } = mountEditor(text)
+    await flushPromises()
+    let releaseOld: (v: Awaited<ReturnType<typeof renderPreviewData>>) => void = () => {}
+    vi.mocked(renderPreviewData).mockReturnValueOnce(new Promise((r) => (releaseOld = r)))
+    await w.find('[data-editor]').setValue('one')
+    await flushPromises()
+    await w.find('[data-editor]').setValue('one two')
+    await flushPromises()
+    releaseOld({ html: '<p>one</p>', views: [], diagramLinks: {} })
+    await flushPromises()
+    expect(w.html()).toContain('<p>one two</p>')
+    expect(w.html()).not.toContain('<p>one</p>')
+    w.unmount()
+  })
+})

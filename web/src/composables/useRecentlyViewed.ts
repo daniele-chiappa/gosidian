@@ -1,13 +1,12 @@
 /**
  * Recently viewed notes — client-side stack persisted in
- * localStorage. The home page surfaces it as a "Pick up where you
- * left off" widget; the command palette (Phase 3.2) uses it to
- * prioritise recents in the fuzzy ranking.
+ * localStorage. The sidebar lists them, and the command palette puts
+ * them first in its ranking.
  *
  * Kept separate from the tree store because the entry never lives
  * server-side: it's purely a UX affordance keyed to the device.
  */
-import { ref, watch } from 'vue'
+import { ref } from 'vue'
 
 export interface RecentEntry {
   path: string
@@ -30,11 +29,14 @@ function load(): RecentEntry[] {
 }
 
 const entries = ref<RecentEntry[]>(load())
-let initialised = false
 
-function persist() {
+// Written at each change. A watcher made by the first caller lived in that
+// component: once the sidebar was unmounted (a sign-out, the password or
+// TOTP gate), the notes opened after it were never kept.
+function set(list: RecentEntry[]) {
+  entries.value = list
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(entries.value))
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(list))
   } catch {
     // Quota exceeded or storage disabled — silently drop. The
     // feature is best-effort UX, not load-bearing.
@@ -42,24 +44,18 @@ function persist() {
 }
 
 export function useRecentlyViewed() {
-  if (!initialised) {
-    initialised = true
-    watch(entries, persist, { deep: true })
-  }
-
   function record(path: string, title: string) {
-    const now = Date.now()
     const filtered = entries.value.filter((e) => e.path !== path)
-    filtered.unshift({ path, title, ts: now })
-    entries.value = filtered.slice(0, MAX_ENTRIES)
+    filtered.unshift({ path, title, ts: Date.now() })
+    set(filtered.slice(0, MAX_ENTRIES))
   }
 
   function remove(path: string) {
-    entries.value = entries.value.filter((e) => e.path !== path)
+    set(entries.value.filter((e) => e.path !== path))
   }
 
   function clear() {
-    entries.value = []
+    set([])
   }
 
   return {

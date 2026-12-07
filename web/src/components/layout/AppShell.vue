@@ -287,10 +287,10 @@ function openSettings(): void {
     </div>
     <div v-if="!gated" class="flex-1 flex overflow-hidden min-h-0">
       <!-- Left sidebar chrome via the library's <PlanciaSidebar> (inline shell).
-           gosidian has no collapse/rail/peek, so it stays permanently expanded
-           with the toggle suppressed; the host keeps driving the width through
-           useSidebarResize (bound to :size) for exact behaviour parity. On a
-           narrow screen it is the drawer, closed by its header's button. -->
+           It opens and closes from the bar's button and Ctrl+\, the choice
+           kept (IMP-229); the host drives the width through useSidebarResize
+           (bound to :size). On a narrow screen it is the drawer, closed by
+           its header's button. -->
       <PlanciaSidebar
         ref="sidebarEl"
         v-model:state="sidebarState"
@@ -362,8 +362,6 @@ function openSettings(): void {
           :keep-mounted="keepMounted"
           @focus-out="mainEl?.focus()"
         >
-          <!-- Domain action: open the ego-graph ("direct links") of a note
-               window. Gated on a note path; lucide icon stays in gosidian. -->
           <!-- The empty desk names itself (IMP-217, F-35): the plancia's own
                two lines, the first as the page's h1. -->
           <template #empty>
@@ -378,6 +376,8 @@ function openSettings(): void {
               </p>
             </div>
           </template>
+          <!-- Domain action: open the ego-graph ("direct links") of a note
+               window. Gated on a note path; lucide icon stays in gosidian. -->
           <template #window-actions="{ win }">
             <button
               v-if="notePath(win)"

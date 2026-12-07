@@ -42,7 +42,7 @@ import type { ViewColumn, ViewData, ViewLane, ViewRow } from '@/api/preview'
 import { cellValue } from './cellValue'
 import { announce } from '@/composables/useAnnounce'
 import { confirmAction } from '@/composables/useConfirm'
-import { useBoardCatalog } from '@/composables/useBoardCatalog'
+import { useExtraCatalog } from '@/composables/useExtraCatalog'
 import { saveBody, saveField } from './fieldSave'
 import BoardHead from './BoardHead.vue'
 import FieldValueView from './FieldValue.vue'
@@ -56,12 +56,17 @@ const { t } = useI18n()
 // Columns, fields and values in the reader's language (IMP-220, F-23).
 const { fieldName, valueName } = useFieldNames()
 // The words of the head, of the stale cards and of the columns out of view.
-const { ready } = useBoardCatalog()
+const { ready } = useExtraCatalog('board')
 
 const rows = ref<ViewRow[]>([])
+// Bumped by each view that comes: a move refused puts back the order of
+// before only on the view it was made on. The note refreshes its views at
+// any other note's change, and the order of before went over the fresh one.
+let viewGen = 0
 watch(
   () => props.view,
   (v) => {
+    viewGen++
     rows.value = (v.rows ?? []).map((r) => ({ ...r, fields: { ...r.fields } }))
   },
   { immediate: true },
@@ -205,7 +210,8 @@ async function focusCard(path: string) {
 
 // Where the card went, for who does not see it move (IMP-217, F-10).
 function sayMoved(row: ViewRow, to: string) {
-  const place = rows.value.filter((r) => groupOf(r) === to).indexOf(row) + 1
+  // By its path: a view drawn meanwhile has a copy of the row.
+  const place = rows.value.filter((r) => groupOf(r) === to).findIndex((r) => r.path === row.path) + 1
   announce(t('views.moved_to', { column: label(to), place }))
 }
 
@@ -235,6 +241,7 @@ async function moveCard(row: ViewRow, to: string, before?: string) {
   if (at >= 0) body.at = at
 
   const order = rows.value.slice()
+  const gen = viewGen
   rows.value = rows.value.filter((r) => r !== row)
   row.fields[field.value] = to
   // Before the card at its place in the column, or after the column's last.
@@ -254,11 +261,12 @@ async function moveCard(row: ViewRow, to: string, before?: string) {
     sayMoved(row, to)
     return
   }
+  message.value = res.message
+  if (gen !== viewGen) return
   rows.value = order
   const back = res.conflict ? res.current : seen
   if (back === undefined || back === null) delete row.fields[field.value]
   else row.fields[field.value] = back
-  message.value = res.message
 }
 
 /** nudge moves a card one place up (-1) or down (+1) its column. */
@@ -284,6 +292,7 @@ async function move(row: ViewRow, to: string) {
   if (to === '') delete row.fields[field.value]
   else row.fields[field.value] = to
   saving.value = row.path
+  const gen = viewGen
   const res = await saveField(row.path, group.value, seen, change, t)
   saving.value = null
   void focusCard(row.path)
@@ -292,10 +301,11 @@ async function move(row: ViewRow, to: string) {
     sayMoved(row, to)
     return
   }
+  message.value = res.message
+  if (gen !== viewGen) return
   const back = res.conflict ? res.current : before
   if (back === undefined) delete row.fields[field.value]
   else row.fields[field.value] = back
-  message.value = res.message
 }
 
 function onDragStart(e: DragEvent, row: ViewRow) {

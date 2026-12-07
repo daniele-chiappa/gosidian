@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
-	"time"
 
 	"github.com/gosidian/gosidian/internal/auth"
+	"github.com/gosidian/gosidian/internal/clock"
 	"github.com/gosidian/gosidian/internal/statedir"
 	"github.com/gosidian/gosidian/internal/webauth"
 )
@@ -143,7 +143,7 @@ func tokenCreate(args []string) {
 		fmt.Printf("  tool-profile: %s\n", tok.ToolProfile)
 	}
 	if !tok.ExpiresAt.IsZero() {
-		fmt.Printf("  expires: %s\n", tok.ExpiresAt.Format(time.RFC3339))
+		fmt.Printf("  expires: %s\n", clock.NoteTime(tok.ExpiresAt))
 	}
 	fmt.Printf("\n  Plaintext (shown only once — save it now):\n\n    %s\n\n", plaintext)
 	fmt.Printf("Configure Claude Code with:\n    claude mcp add gosidian http://127.0.0.1:8080/mcp --transport http --header \"Authorization: Bearer %s\"\n", plaintext)
@@ -170,11 +170,11 @@ func tokenList(args []string) {
 	for _, t := range tokens {
 		exp := "-"
 		if !t.ExpiresAt.IsZero() {
-			exp = t.ExpiresAt.Format("2006-01-02")
+			exp = cliDate(t.ExpiresAt)
 		}
 		used := "-"
 		if !t.LastUsedAt.IsZero() {
-			used = t.LastUsedAt.UTC().Format("2006-01-02 15:04")
+			used = cliTime(t.LastUsedAt)
 		}
 		si := "-"
 		if t.SelfImproveOptIn {
@@ -188,7 +188,7 @@ func tokenList(args []string) {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			t.ID, t.Name, ownerLabel(t, u, found), storedScopeLabel(t, u, found),
 			strings.Join(t.Scopes, ","),
-			t.CreatedAt.Format("2006-01-02"),
+			cliDate(t.CreatedAt),
 			exp, used, si, profile)
 	}
 	_ = w.Flush()

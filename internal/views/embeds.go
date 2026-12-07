@@ -47,11 +47,11 @@ func findEmbeds(lines []string, self string, c Context) []*embedLine {
 	out := make([]*embedLine, len(lines))
 	var fence string
 	for i, line := range lines {
-		if m := fenceRe.FindStringSubmatch(line); m != nil {
+		if run, info, ok := parser.FenceLine(line); ok {
 			switch {
 			case fence == "":
-				fence = m[1]
-			case m[2] == "" && strings.HasPrefix(m[1], fence[:1]) && len(m[1]) >= len(fence):
+				fence = run
+			case info == "" && strings.HasPrefix(run, fence[:1]) && len(run) >= len(fence):
 				fence = ""
 			}
 			continue
@@ -185,11 +185,11 @@ func EmbedOffsets(body []byte) []int {
 		start := off
 		off += len(line)
 		line = strings.TrimRight(line, "\r\n")
-		if m := fenceRe.FindStringSubmatch(line); m != nil {
+		if run, info, ok := parser.FenceLine(line); ok {
 			switch {
 			case fence == "":
-				fence = m[1]
-			case m[2] == "" && strings.HasPrefix(m[1], fence[:1]) && len(m[1]) >= len(fence):
+				fence = run
+			case info == "" && strings.HasPrefix(run, fence[:1]) && len(run) >= len(fence):
 				fence = ""
 			}
 			continue

@@ -158,9 +158,6 @@ export const useTreeStore = defineStore('tree', {
         else for (const name of projects) void this.loadProject(name)
       }, wait)
     },
-    invalidate(project = '') {
-      delete this.byProject[project]
-    },
     invalidateAll() {
       epoch++
       if (refreshTimer) {

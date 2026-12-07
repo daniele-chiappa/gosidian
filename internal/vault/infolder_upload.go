@@ -17,9 +17,9 @@ import (
 // zips, /vault-files/ and the watcher, as any hidden entry.
 const INUploads = ".uploads"
 
-// ValidUploadID reports whether id can name an upload's folder: 16 to 32
+// validUploadID reports whether id can name an upload's folder: 16 to 32
 // lower-case hex characters.
-func ValidUploadID(id string) bool {
+func validUploadID(id string) bool {
 	return len(id) >= 16 && len(id) <= 32 && strings.Trim(id, "0123456789abcdef") == ""
 }
 
@@ -46,7 +46,7 @@ func (v *Vault) inUploadsDir(project string) (string, error) {
 // INStaging returns the absolute path of an upload's folder in a project's
 // IN folder, <project>/IN/.uploads/<id>, made with create.
 func (v *Vault) INStaging(project, id string, create bool) (string, error) {
-	if !ValidUploadID(id) {
+	if !validUploadID(id) {
 		return "", fmt.Errorf("%w: %q is no upload", ErrNotIN, id)
 	}
 	if create && (v.hasIN == nil || !v.hasIN(project)) {
@@ -87,7 +87,7 @@ func (v *Vault) INStagingIDs(project string) ([]string, error) {
 	}
 	var out []string
 	for _, d := range des {
-		if d.IsDir() && ValidUploadID(d.Name()) {
+		if d.IsDir() && validUploadID(d.Name()) {
 			out = append(out, d.Name())
 		}
 	}

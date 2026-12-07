@@ -597,6 +597,8 @@
     "export_mermaid": "Mermaid (.mmd)",
     "export_canvas": "Canvas de Obsidian (.canvas)",
     "export_svg_file": "Imagen SVG",
+    "export_failed": "No se pudo exportar el diagrama: su código no se puede leer.",
+    "export_no_drawing": "No se pudo exportar el diagrama: todavía no hay un dibujo.",
     "twin": "Gemelo Mermaid para Obsidian",
     "twin_hint": "Debajo del diagrama, un bloque Mermaid que Obsidian dibuja. Se reescribe en cada guardado; gosidian no lo muestra.",
     "convert_mermaid": "Convertir en diagrama",
@@ -959,7 +961,7 @@
   },
   "settings_view": {
     "title": "Ajustes",
-    "read_only": "Los ajustes del servidor son de solo lectura para tu rol; tu contraseña, la verificación en dos pasos y los tokens MCP de abajo puedes cambiarlos tú.",
+    "read_only": "Los ajustes del servidor son de solo lectura para tu rol; tu contraseña, la verificación en dos pasos y los tokens MCP están en Cuenta.",
     "totp": "Verificación en dos pasos (TOTP)",
     "totp_policy": "Regla para todos",
     "totp_off": "Desactivada — sin verificación en dos pasos",
@@ -969,6 +971,7 @@
     "totp_on": "La verificación en dos pasos está activada en tu cuenta.",
     "recovery_left": "Códigos de recuperación restantes:",
     "recovery_low": "se están acabando, regenéralos pronto",
+    "recovery_older": "Estos códigos de recuperación tienen un formato antiguo, menos seguro: regenéralos.",
     "regen_open": "Regenerar los códigos de recuperación…",
     "regen_hint": "Introduce un código actual de tu app de autenticación. Todos los códigos de recuperación existentes dejarán de funcionar.",
     "regen": "Regenerar",
@@ -1002,7 +1005,26 @@
     "default_language": "Idioma predeterminado",
     "default_language_hint": "Es el idioma con el que arranca un navegador; debe ser uno de los idiomas ofrecidos.",
     "saved": "Guardado.",
-    "load_failed": "No se pudieron leer los ajustes"
+    "load_failed": "No se pudieron leer los ajustes",
+    "tab": {
+      "account": "Cuenta",
+      "appearance": "Apariencia",
+      "projects": "Proyectos",
+      "server": "Servidor"
+    },
+    "plugin": {
+      "state": "El plugin",
+      "exposed": "Expuesto en",
+      "exposed_none": "ningún proyecto por ahora",
+      "intro": "Estos ajustes se guardan en el plugin: un secreto le llega una vez y no vuelve a mostrarse.",
+      "secret_set": "Guardado; no vuelve a mostrarse.",
+      "secret_unset": "Aún sin establecer.",
+      "secret_keep": "Déjalo vacío para conservarlo",
+      "test": "Comprobar",
+      "test_ok": "El plugin acepta los ajustes guardados.",
+      "test_failed": "El plugin rechazó los ajustes guardados: {message}",
+      "load_failed": "No se pudieron leer los ajustes del plugin"
+    }
   },
   "my_tokens": {
     "intro": "Tokens para clientes MCP. Un token nunca va más allá de tu propio acceso: en cada solicitud se limita a los proyectos que puedes leer y escribir en ese momento. Heredar sigue tu acceso a medida que cambia; personalizado fija una parte de los proyectos que ves ahora. Los accesos OAuth (claude.ai, Claude Code) también aparecen aquí y se pueden revocar.",
@@ -1257,7 +1279,9 @@
     "member_restricted": "{role} — {r} proyecto(s) en lectura, {w} en escritura (restringida: solo permisos)",
     "guest": "Cuenta de solo lectura",
     "menu": "Menú de la cuenta: {name}, {role}",
-    "menu_anonymous": "Menú de la cuenta"
+    "menu_anonymous": "Menú de la cuenta",
+    "insights": "{n} observación nueva por revisar | {n} observaciones nuevas por revisar",
+    "insights_window": "Observaciones"
   },
   "select": {
     "clear": "Borrar",

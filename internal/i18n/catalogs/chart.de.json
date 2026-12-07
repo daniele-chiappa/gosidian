@@ -1,0 +1,28 @@
+{
+  "chart": {
+    "caption": "{what} nach {x}",
+    "aggregate": {
+      "sum": "Summe von {what}",
+      "min": "Minimum von {what}",
+      "max": "Maximum von {what}",
+      "count": "Anzahl von {what}"
+    },
+    "notes": "Notizen",
+    "other": "Andere",
+    "no_value": "(kein Wert)",
+    "no_values": "Keine Werte zum Zeichnen.",
+    "value": "Wert",
+    "series": "Reihe",
+    "note": "Notiz",
+    "table": "Tabelle",
+    "open_note": "Klick oder Enter: Notiz öffnen",
+    "from_notes": "aus {n} Notizen",
+    "drawn_from": "Gezeichnet aus {n} von {total} Notizen",
+    "skipped": "eine Notiz ohne {field} ausgelassen | {n} Notizen ohne {field} ausgelassen",
+    "kind": {
+      "line": "Liniendiagramm",
+      "bar": "Balkendiagramm",
+      "point": "Punktdiagramm"
+    }
+  }
+}

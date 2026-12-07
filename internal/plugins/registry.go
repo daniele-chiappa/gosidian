@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -200,6 +201,16 @@ func (r *Registry) SetLimits(l Limits) {
 
 // Limits are the caps in force.
 func (r *Registry) Limits() Limits { return r.limits }
+
+// messageCap bounds a message read from a plugin. mcp-go's client reads
+// 32 MiB at most since 1.5, under what a result may carry: its files,
+// base64, up to max_plugin_files_bytes (100 MiB by default), its text up to
+// max_output_bytes with JSON's escapes, six bytes at most for one, and its
+// graph up to max_plugin_graph_bytes. The bound is their sum and 1 MiB.
+func (r *Registry) messageCap() int64 {
+	l := r.limits
+	return int64(base64.StdEncoding.EncodedLen(int(l.FilesBytes))) + 6*int64(l.TextBytes) + int64(l.GraphBytes) + 1<<20
+}
 
 // New checks the registrations and opens the accepted manifests of
 // stateDir. version is the server's, told to the plugins.
@@ -645,7 +656,8 @@ func (r *Registry) connect(ctx context.Context, c Config) (*client.Client, error
 	}
 	// No redirects: the token goes to the registered address only.
 	hc := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	sess, err := client.NewStreamableHttpClient(c.URL, transport.WithHTTPHeaders(headers), transport.WithHTTPBasicClient(hc))
+	sess, err := client.NewStreamableHttpClient(c.URL, transport.WithHTTPHeaders(headers), transport.WithHTTPBasicClient(hc),
+		transport.WithHTTPMaxMessageBytes(r.messageCap()))
 	if err != nil {
 		return nil, fmt.Errorf("plugin %s: %w", c.Name, err)
 	}

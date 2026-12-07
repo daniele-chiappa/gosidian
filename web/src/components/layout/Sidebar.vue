@@ -105,10 +105,15 @@ onMounted(() => {
   sse.on('tree', (payload) => {
     // In place: the tree keeps its scroll and focus (BUG-117, S7-11);
     // the project the event names alone (IMP-225).
-    treeStore.refresh(eventProject(payload))
-    // A project may have appeared or gone: refresh the per-project levels
-    // that gate the + buttons and draw the visibility cues.
-    void access.load()
+    const project = eventProject(payload)
+    treeStore.refresh(project)
+    // The per-project levels that gate the + buttons and draw the
+    // visibility cues, read again when a project may have appeared or
+    // gone: an event about the whole vault (a project made, renamed or
+    // removed, a resync) or a project not known yet. A note written
+    // changes no level, and every write asked for them again, in every
+    // tab; grants and visibility come on the sidebar topic.
+    if (project === undefined || !access.projects[project]) void access.load()
   })
   // Grants and visibility changes publish on the sidebar topic.
   sse.on('sidebar', () => void access.load())

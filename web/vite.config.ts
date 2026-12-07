@@ -80,15 +80,15 @@ export default defineConfig({
     mermaidKinds(
       /^(mindmap-definition|ishikawaDiagram|vennDiagram|ganttDiagram|flowDiagram|quadrantDiagram)-/,
     ),
-    // Pre-compile i18n message catalogs into AOT functions at build
-    // time. Without this, vue-i18n's runtime compiler uses
-    // `new Function(...)` to compile messages on demand — blocked by
-    // our strict CSP `script-src 'self'` (no `unsafe-eval`), which
-    // would otherwise throw on every t() call.
+    // Pre-compile the catalogs at build time, every message of the web UI:
+    // the runtime then needs no message compiler, and the build leaves its
+    // tokenizer and parser out (dropMessageCompiler). The unit tests keep
+    // it: some make their i18n with plain strings.
     VueI18nPlugin({
       include: [fileURLToPath(new URL('../internal/i18n/catalogs/**', import.meta.url))],
       runtimeOnly: true,
       compositionOnly: true,
+      dropMessageCompiler: !process.env.VITEST,
       // Catalogs are shared with the Go side and contain inline <code>
       // / <kbd> tags for some help blurbs — strictMessage off keeps
       // them as literal strings (we control the rendering surface,
@@ -97,6 +97,9 @@ export default defineConfig({
       escapeHtml: false,
     }),
   ],
+  // vue-i18n 11 reads this flag; the i18n plugin defines it for webpack
+  // only, and the build kept the devtools hooks and their checks.
+  define: { __INTLIFY_PROD_DEVTOOLS__: false },
   base: '/static/dist/',
   resolve: {
     alias: [
@@ -156,8 +159,8 @@ export default defineConfig({
   build: {
     target: 'es2022',
     // No source maps: the server embeds the build, and they were 20.8 of
-    // the binary's 71.8 MB.
-    manifest: true,
+    // the binary's 71.8 MB. No manifest either: nothing reads it, and the
+    // binary embedded its 71 KB.
     rollupOptions: {
       output: {
         // Split heavy chunks (the editor) so the initial shell

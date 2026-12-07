@@ -121,6 +121,9 @@ type WebLimits struct {
 	LayoutMaxDocumentBytes int64
 	LayoutMaxEntries       int
 	LayoutMaxFontBytes     int
+	// PluginMaxResult caps a tool's result an app of the bridge tools/1
+	// asks for, as [mcp] max_plugin_result caps the agents' (IMP-256).
+	PluginMaxResult int
 }
 
 // withDefaults is l with a default for each cap left at zero.
@@ -144,6 +147,9 @@ func (l WebLimits) withDefaults() WebLimits {
 	}
 	if l.LayoutMaxFontBytes <= 0 {
 		l.LayoutMaxFontBytes = 32 << 20
+	}
+	if l.PluginMaxResult <= 0 {
+		l.PluginMaxResult = 1 << 20
 	}
 	// A default over the most a graph may ask would never be honoured.
 	l.GraphDefaultNodes = min(l.GraphDefaultNodes, l.GraphMaxNodes)
@@ -316,6 +322,7 @@ func (r *Router) registerAuthed() {
 	r.mux.Handle("/api/v1/pipelines", authed(r.handlePipelines))
 	r.mux.Handle("/api/v1/plugins", authed(r.handlePlugins))
 	r.mux.Handle("/api/v1/plugins/apps", authed(r.handlePluginApps))
+	r.mux.Handle("/api/v1/plugins/", authed(r.handlePluginToolCall))
 	r.mux.Handle("/api/v1/layouts/", authed(r.handleLayouts))
 	r.mux.Handle("/api/v1/fonts", authed(r.handleFonts))
 	r.mux.Handle("/api/v1/fonts/", authed(r.handleFontFile))

@@ -83,6 +83,13 @@ func (v *Vault) hides(rel string) bool {
 	return s != "" && (rel == s || strings.HasPrefix(rel, s+"/"))
 }
 
+// skipTop is skipDir for a folder of the vault root, by its name: no IN
+// folder sits at the root, so the name alone decides, without the path
+// skipDir builds and takes apart again (IMP-250).
+func (v *Vault) skipTop(name string) bool {
+	return strings.HasPrefix(name, ".") || name == "node_modules" || v.hides(name)
+}
+
 // skipDir reports whether a walk rooted at root leaves out the folder at
 // path: a hidden one, node_modules, the state dir, or a project's IN folder
 // (ADR-037).

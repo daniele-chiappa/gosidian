@@ -4,10 +4,8 @@
  * Each content component receives the window's `props` (v-bind) and may emit
  * `title` / `dirty` / `tags` / `close` to the frame, and inject `openWindow`
  * to spawn siblings. Components are lazy (`defineAsyncComponent`) so heavy
- * chunks (CodeMirror editor, Cytoscape graph) load only when a window of that
- * type is first opened.
- *
- * Entries are added phase by phase as each view is decoupled from the router.
+ * chunks (the CodeMirror editor, the force-graph canvases) load only when a
+ * window of that type is first opened.
  */
 import { defineAsyncComponent, markRaw, type Component } from 'vue'
 

@@ -1036,3 +1036,128 @@ describe('NoteView, the design of a pinned note (IMP-228)', () => {
     w.unmount()
   })
 })
+
+describe('NoteView, its answers in the order they were asked', () => {
+  const shownHTML = (w: VueWrapper) => w.findComponent({ name: 'MarkdownPreview' }).props('html') as string
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    localStorage.setItem('gosidian.editorMode', 'split')
+    vi.mocked(getNote).mockReset().mockImplementation(async (p: string) => note(p))
+    vi.mocked(listMarks).mockReset().mockResolvedValue([])
+    vi.mocked(renderPreviewData).mockReset().mockImplementation(async (md: string) => ({ html: `<p>${md}</p>`, views: [], diagramLinks: {} }))
+  })
+
+  it('asks no preview again back in View with nothing saved nor typed', async () => {
+    localStorage.setItem('gosidian.editorMode', 'editor')
+    const w = await mountNote()
+    expect(renderPreviewData).toHaveBeenCalledTimes(1)
+    await button(w, 'Edit').trigger('click')
+    await flushPromises()
+    await button(w, 'View').trigger('click')
+    await flushPromises()
+    expect(renderPreviewData).toHaveBeenCalledTimes(1)
+    // Typed and saved: drawn again.
+    vi.mocked(updateNote).mockImplementation(async (p: string, body: { content: string }) => note(p, body.content))
+    await button(w, 'Edit').trigger('click')
+    await flushPromises()
+    editor(w).vm.$emit('update:modelValue', '# A\n\nnew')
+    await flushPromises()
+    await button(w, 'Save').trigger('click')
+    await flushPromises()
+    await button(w, 'View').trigger('click')
+    await flushPromises()
+    expect(vi.mocked(renderPreviewData).mock.lastCall![0]).toBe('# A\n\nnew')
+  })
+
+  it('draws again in View a text the editor drew, once saved', async () => {
+    vi.mocked(updateNote).mockImplementation(async (p: string, body: { content: string }) => note(p, body.content))
+    const w = await mountNote('p/a.md', undefined, { mode: 'edit' })
+    editor(w).vm.$emit('update:modelValue', '# A\n\nsaved now')
+    await flushPromises()
+    const drawn = vi.mocked(renderPreviewData).mock.calls.length
+    await button(w, 'Save').trigger('click')
+    await flushPromises()
+    await button(w, 'View').trigger('click')
+    await flushPromises()
+    expect(vi.mocked(renderPreviewData).mock.calls.length).toBe(drawn + 1)
+  })
+
+  it('draws again in View a text whose drawing failed', async () => {
+    const w = await mountNote('p/a.md', undefined, { mode: 'edit' })
+    const calls = () => vi.mocked(renderPreviewData).mock.calls.length
+    // Another text typed and drawn, then the saved one again, whose drawing
+    // fails: the pane still shows the other.
+    editor(w).vm.$emit('update:modelValue', '# A\n\nother')
+    await vi.waitFor(() => expect(calls()).toBe(2))
+    await flushPromises()
+    vi.mocked(renderPreviewData).mockRejectedValueOnce(new Error('500'))
+    editor(w).vm.$emit('update:modelValue', '# A\n\ntext')
+    await vi.waitFor(() => expect(calls()).toBe(3))
+    await flushPromises()
+    await button(w, 'View').trigger('click')
+    await flushPromises()
+    expect(calls()).toBe(4)
+    expect(shownHTML(w)).toBe('<p># A\n\ntext</p>')
+  })
+
+  it('draws the note once when it opens beside its editor', async () => {
+    await mountNote('p/a.md', undefined, { mode: 'edit' })
+    expect(renderPreviewData).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the preview of the last text when an older one lands after it', async () => {
+    const w = await mountNote('p/a.md', undefined, { mode: 'edit' })
+    let releaseOld: (v: Awaited<ReturnType<typeof renderPreviewData>>) => void = () => {}
+    vi.mocked(renderPreviewData).mockReturnValueOnce(new Promise((r) => (releaseOld = r)))
+    editor(w).vm.$emit('update:modelValue', 'one')
+    await flushPromises()
+    editor(w).vm.$emit('update:modelValue', 'one two')
+    await flushPromises()
+    expect(shownHTML(w)).toBe('<p>one two</p>')
+    releaseOld({ html: '<p>one</p>', views: [], diagramLinks: {} })
+    await flushPromises()
+    expect(shownHTML(w)).toBe('<p>one two</p>')
+  })
+
+  it('shows the newer version when the older reload lands after it', async () => {
+    let releaseOld: (n: Note) => void = () => {}
+    vi.mocked(getNote)
+      .mockReset()
+      .mockResolvedValueOnce(note('p/a.md'))
+      .mockReturnValueOnce(new Promise((r) => (releaseOld = r)))
+      .mockResolvedValueOnce({ ...note('p/a.md', 'v2'), etag: 'e-v2' })
+    const w = await mountNote()
+    hooks.note({ path: 'p/a.md', etag: '"e-v1"' })
+    await flushPromises()
+    hooks.note({ path: 'p/a.md', etag: '"e-v2"' })
+    await flushPromises()
+    expect(w.find('properties-panel-stub').attributes('etag')).toBe('e-v2')
+    releaseOld({ ...note('p/a.md', 'v1'), etag: 'e-v1' })
+    await flushPromises()
+    expect(w.find('properties-panel-stub').attributes('etag')).toBe('e-v2')
+    expect(shownHTML(w)).toBe('<p>v2</p>')
+  })
+})
+
+describe('NoteView, Copy', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.mocked(getNote).mockReset().mockImplementation(async (p: string) => note(p, '# A\n\nsaved'))
+    vi.mocked(listMarks).mockReset().mockResolvedValue([])
+  })
+
+  it('copies the text the window shows: in View the saved one, not the edits left unsaved', async () => {
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const w = await mountNote()
+    await button(w, 'Edit').trigger('click')
+    await flushPromises()
+    editor(w).vm.$emit('update:modelValue', '# A\n\nunsaved')
+    await flushPromises()
+    await button(w, 'View').trigger('click')
+    await flushPromises()
+    await w.findAll('button').find((b) => b.attributes('aria-label') === 'Copy note source' || b.text().startsWith('Copy'))!.trigger('click')
+    await flushPromises()
+    expect(writeText).toHaveBeenLastCalledWith('# A\n\nsaved')
+  })
+})

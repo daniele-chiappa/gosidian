@@ -5,7 +5,7 @@
  * with the switch that leaves only its cards on the board, or the form of
  * a new one; the retrospectives to write; the three measures of its flow,
  * each explained in its title. The words are the board's own catalogue,
- * which ViewBoard loads (useBoardCatalog).
+ * which ViewBoard loads (useExtraCatalog).
  *
  * A new iteration is a note type: iteration in the project's iterations/
  * folder, with the board, a goal and its first and last day; it opens as a

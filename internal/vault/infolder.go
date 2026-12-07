@@ -252,19 +252,6 @@ func (v *Vault) INMove(from, to string) (INEntry, error) {
 	return v.statIN(tr, tabs)
 }
 
-// INMkdir makes a folder of an IN folder, with the folders above it.
-func (v *Vault) INMkdir(rel string) error {
-	r, abs, err := v.checkIN(rel)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(abs, 0o755); err != nil {
-		return err
-	}
-	_, err = v.statIN(r, abs)
-	return err
-}
-
 // INRemove removes a file or a folder of an IN folder, with all it holds,
 // for good: the trash, when it is on, is the caller's (trash.Bin). The IN
 // folder itself stays.

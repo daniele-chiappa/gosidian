@@ -3,6 +3,9 @@ package parser
 import (
 	"flag"
 	"os"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -266,6 +269,98 @@ func TestRenderer_WikiLinkHeading(t *testing.T) {
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %s in: %s", want, out)
+		}
+	}
+}
+
+// A line with an odd number of backticks keeps them all: each code part
+// was written back between two, which added one to the line (`Use ` for
+// code` rendered " for code" as code).
+func TestProcessOutsideCode_KeepsTheBackticks(t *testing.T) {
+	up := strings.ToUpper
+	for in, want := range map[string]string{
+		"a `b` c":        "A `b` C",
+		"Use ` for code": "USE ` for code",
+		"x ``a ` b`` y":  "X ``A ` b`` y", // each backtick toggles, as in StripCode
+		"```":            "```",
+	} {
+		if got := processOutsideCode(in, up); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A note showing the callout syntax in a code block shows it as written.
+func TestRenderer_CalloutInsideCodeStaysCode(t *testing.T) {
+	r := NewRenderer()
+	out, err := r.Render([]byte("```markdown\n> [!warning] Title\n> body\n```\n"), ResolverFunc(func(string) string { return "" }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "callout-warning") || !strings.Contains(out, "[!warning] Title") {
+		t.Errorf("the callout in code was rewritten: %s", out)
+	}
+}
+
+// The page gives a heading the id that links and the outline give it
+// (headingID of its line as written): "BUG-014 — titolo" was bug-014--titolo
+// in the page and bug-014-titolo in links, so a link's anchor missed its
+// heading (IMP-258). A heading with a link, an alias, a tag, raw HTML or
+// angle brackets takes the id of its line, not of what Render wrote there;
+// a repeated one takes a number, as goldmark gave it, and one with no
+// letter or digit "heading".
+func TestRender_HeadingIDsAreTheLinksOnes(t *testing.T) {
+	body := "## BUG-014 — titolo\n\n" +
+		"## Vedi [[Altra]] e #tag\n\n" +
+		"## Vedi [[Altra|alias]]\n\n" +
+		"### `code` **forte** A & B\n\n" +
+		"## Vec<T>\n\n" +
+		"## The `<details>` element\n\n" +
+		"## a < b and c > d\n\n" +
+		"## Title <small>v2</small>\n\n" +
+		"## [[Note]] &amp; more\n\n" +
+		"## Ripetuto\n\n## Ripetuto\n\n" +
+		"## 日本\n\n" +
+		"[[#BUG-014 — titolo]]\n"
+	html, err := NewRenderer().Render([]byte(body), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	seen := map[string]bool{}
+	for _, h := range ExtractHeadings([]byte(body)) {
+		id := h.ID
+		if id == "" {
+			id = "heading"
+		}
+		for n, base := 1, id; seen[id]; n++ {
+			id = base + "-" + strconv.Itoa(n)
+		}
+		seen[id] = true
+		want = append(want, id)
+	}
+	var got []string
+	for _, m := range regexp.MustCompile(`<h[1-6] id="([^"]*)"`).FindAllStringSubmatch(html, -1) {
+		got = append(got, m[1])
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("ids\n %q\nwant\n %q", got, want)
+	}
+	if !strings.Contains(html, `href="#bug-014-titolo"`) {
+		t.Errorf("the in-note link is not to bug-014-titolo: %s", html)
+	}
+}
+
+// A heading the outline does not list, a setext one or one in a quote,
+// still takes an id of its text, without the HTML Render wrote in it.
+func TestRender_HeadingIDOfAHeadingTheOutlineDoesNotList(t *testing.T) {
+	html, err := NewRenderer().Render([]byte("Vedi [[Altra]]\n===\n\n> ## In [[quote]]\n"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{`id="vedi-altra"`, `id="in-quote"`} {
+		if !strings.Contains(html, id) {
+			t.Errorf("no %s in %s", id, html)
 		}
 	}
 }

@@ -46,15 +46,20 @@ type Source struct {
 	Hosts []string
 	// Token, when set, is the bearer it wants on /mcp.
 	Token string
+	// Settings gives it settings of its own (gosidian's IMP-257), for the
+	// browser tests of the Settings' plugin tab: a secret key, a label,
+	// a number and a switch, kept in memory.
+	Settings bool
 
 	// Opens and Gets count the files opened and the GETs of /files/.
 	Opens, Gets atomic.Int64
 	// Fail, when set, makes every tool answer it as an error.
 	Fail atomic.Value
 
-	mu     sync.Mutex
-	tokens map[string]string             // file tokens → path
-	snaps  map[string]map[string]fileRow // cursors → what the folder held
+	mu       sync.Mutex
+	settings map[string]any                // the values saved (Settings)
+	tokens   map[string]string             // file tokens → path
+	snaps    map[string]map[string]fileRow // cursors → what the folder held
 }
 
 type fileRow struct {
@@ -74,6 +79,11 @@ func (s *Source) Handler() http.Handler {
 	ms.AddTool(mcp.NewTool("gosidian_source_changes", mcp.WithString("source"), mcp.WithString("cursor")), s.changes)
 	ms.AddTool(mcp.NewTool("gosidian_source_open", mcp.WithString("source"), mcp.WithString("path")), s.open)
 	ms.AddTool(mcp.NewTool("gosidian_source_move", mcp.WithString("source"), mcp.WithString("from"), mcp.WithString("to")), s.move)
+	if s.Settings {
+		ms.AddTool(mcp.NewTool("settings_get"), s.settingsGet)
+		ms.AddTool(mcp.NewTool("settings_set"), s.settingsSet)
+		ms.AddTool(mcp.NewTool("settings_test"), s.settingsTest)
+	}
 	mcpH := server.NewStreamableHTTPServer(ms)
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,12 +137,67 @@ func (s *Source) manifest(context.Context, mcp.CallToolRequest) (*mcp.CallToolRe
 		hosts = []string{}
 	}
 	_, move := s.conf()
-	return structured(map[string]any{
+	m := map[string]any{
 		"name": s.Plugin, "version": "1.0.0", "gosidian": 1, "nodes": []any{},
 		"sources": []any{map[string]any{"name": s.Name, "kind": "folder", "description": "A folder of the disk, for the tests",
 			"changes": s.Changes, "move": move}},
 		"permissions": map[string]any{"files": false, "network": []string{}, "source_hosts": hosts},
-	}), nil
+	}
+	if s.Settings {
+		obj := map[string]any{"type": "object"}
+		m["tools"] = []any{
+			map[string]any{"name": "settings_get", "access": "read", "internal": true, "input_schema": obj},
+			map[string]any{"name": "settings_set", "access": "write", "internal": true, "input_schema": obj},
+			map[string]any{"name": "settings_test", "access": "read", "internal": true, "input_schema": obj},
+		}
+		m["settings"] = map[string]any{"get": "settings_get", "set": "settings_set", "test": "settings_test",
+			"schema": map[string]any{"type": "object", "properties": map[string]any{
+				"api_key":   map[string]any{"type": "string", "writeOnly": true, "title": "API key", "titles": map[string]any{"it": "Chiave API"}},
+				"label":     map[string]any{"type": "string", "title": "Label", "description": "The source's name in the lists."},
+				"max_files": map[string]any{"type": "integer", "title": "Most files", "minimum": 1, "maximum": 1000},
+				"notify":    map[string]any{"type": "boolean", "title": "Tell me of new files"},
+			}}}
+	}
+	return structured(m), nil
+}
+
+// The settings (Settings): get gives the values but the key, which it
+// says only as set; set keeps the fields given; test accepts a key that
+// starts with "ok".
+func (s *Source) settingsGet(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	values := map[string]any{}
+	for k, v := range s.settings {
+		if k != "api_key" {
+			values[k] = v
+		}
+	}
+	_, set := s.settings["api_key"]
+	return structured(map[string]any{"values": values, "secrets": map[string]any{"api_key": map[string]any{"set": set}}}), nil
+}
+
+func (s *Source) settingsSet(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	values, _ := req.GetArguments()["values"].(map[string]any)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.settings == nil {
+		s.settings = map[string]any{}
+	}
+	for k, v := range values {
+		s.settings[k] = v
+	}
+	return structured(map[string]any{"ok": true}), nil
+}
+
+func (s *Source) settingsTest(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	s.mu.Lock()
+	key, _ := s.settings["api_key"].(string)
+	s.mu.Unlock()
+	if strings.HasPrefix(key, "ok") {
+		return structured(map[string]any{"ok": true, "message": "the key works"}), nil
+	}
+	return structured(map[string]any{"ok": false, "message": "the key is refused"}), nil
 }
 
 func (s *Source) check(req mcp.CallToolRequest) *mcp.CallToolResult {

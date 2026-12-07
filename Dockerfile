@@ -74,7 +74,7 @@ FROM alpine:3.24 AS runtime-root
 # The base's packages at their latest fixes: an image tag lags the Alpine
 # repository (on 2026-11-20 alpine:3.24 still had zlib 1.3.2-r1, the repository 1.4-r0).
 RUN apk upgrade --no-cache \
-    && apk add --no-cache git ca-certificates \
+    && apk add --no-cache git ca-certificates tini \
     && addgroup -g 65532 -S nonroot \
     && adduser -u 65532 -S nonroot -G nonroot \
     && mkdir -p /vault /data \
@@ -111,4 +111,7 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD ["/gosidian","healthcheck"]
 
-ENTRYPOINT ["/gosidian"]
+# tini is PID 1: it reaps the processes git leaves orphaned, a helper for
+# the remote after a failed push, which gosidian as PID 1 never did, and
+# passes the signals on to gosidian (BUG-165).
+ENTRYPOINT ["/sbin/tini", "--", "/gosidian"]

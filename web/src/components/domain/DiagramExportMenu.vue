@@ -26,9 +26,19 @@ const items = computed(() => {
   return out
 })
 
+// Why an export saved nothing: said, not a click that did nothing.
+const failed = ref('')
 async function run(as: DiagramExport) {
   open.value = false
-  await exportDiagram(props.source, as, props.svg)
+  failed.value = ''
+  let ok = false
+  try {
+    ok = await exportDiagram(props.source, as, props.svg)
+  } catch {
+    ok = false
+  }
+  // An SVG comes from the drawing: without one there is nothing to save.
+  if (!ok) failed.value = t(as === 'svg' ? 'diagram.export_no_drawing' : 'diagram.export_failed')
 }
 
 function onFocusOut(e: FocusEvent) {
@@ -60,6 +70,12 @@ function onFocusOut(e: FocusEvent) {
         {{ i.label }}
       </button>
     </span>
+    <span
+      v-if="failed"
+      class="gosidian-export__failed"
+      role="alert"
+      data-diagram-export-failed
+    >{{ failed }}</span>
   </span>
 </template>
 
@@ -67,6 +83,13 @@ function onFocusOut(e: FocusEvent) {
 .gosidian-export {
   position: relative;
   display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+}
+.gosidian-export__failed {
+  color: rgb(var(--color-danger));
+  font-size: 0.75rem;
 }
 .gosidian-diagram__button {
   height: 26px;

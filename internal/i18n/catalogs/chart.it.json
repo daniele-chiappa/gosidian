@@ -1,0 +1,28 @@
+{
+  "chart": {
+    "caption": "{what} per {x}",
+    "aggregate": {
+      "sum": "totale di {what}",
+      "min": "minimo di {what}",
+      "max": "massimo di {what}",
+      "count": "conteggio di {what}"
+    },
+    "notes": "note",
+    "other": "Altro",
+    "no_value": "(senza valore)",
+    "no_values": "Nessun valore da disegnare.",
+    "value": "Valore",
+    "series": "Serie",
+    "note": "Nota",
+    "table": "Tabella",
+    "open_note": "Clic o Invio: apri la nota",
+    "from_notes": "da {n} note",
+    "drawn_from": "Disegnato da {n} note su {total}",
+    "skipped": "una nota senza {field} lasciata fuori | {n} note senza {field} lasciate fuori",
+    "kind": {
+      "line": "Grafico a linee",
+      "bar": "Grafico a barre",
+      "point": "Grafico a punti"
+    }
+  }
+}

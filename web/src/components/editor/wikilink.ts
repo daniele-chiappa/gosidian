@@ -28,6 +28,9 @@ export function wikilinkClosing(after: string): { insert: string; skip: number }
  * the title, with the path beside. The `apply` field controls what the
  * editor inserts — we put the full path between [[]] for wiki-style links.
  */
+/** How long the typing pauses before the titles are asked. */
+export const TYPE_PAUSE_MS = 150
+
 export async function wikilinkSource(ctx: CompletionContext): Promise<CompletionResult | null> {
   // Read-only: Ctrl+Space and a click on a suggestion would still write it.
   if (ctx.state.readOnly) return null
@@ -47,6 +50,14 @@ export async function wikilinkSource(ctx: CompletionContext): Promise<Completion
   // we already have at least 1 character.
   if (!ctx.explicit && prefix.length === 0) return null
 
+  // A pause in the typing first: each key inside [[ asked for the titles.
+  // A key typed meanwhile aborts this query (onDocChange: CodeMirror does
+  // not by itself), and the next one asks.
+  if (!ctx.explicit) {
+    ctx.addEventListener('abort', () => {}, { onDocChange: true })
+    await new Promise((r) => setTimeout(r, TYPE_PAUSE_MS))
+    if (ctx.aborted) return null
+  }
   let hits: { title: string; path: string }[]
   try {
     hits = await suggestNoteTitles(prefix, 10)

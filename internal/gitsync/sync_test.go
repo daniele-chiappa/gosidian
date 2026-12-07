@@ -434,6 +434,57 @@ func TestSync_GitignoreNamesOneFolder(t *testing.T) {
 	}
 }
 
+// The default state dir, .gosidian, leaves the index too when a commit
+// made before the vault hid it holds it (IMP-251): SetStateDir turned it
+// into "" for its .gitignore line, and nothing untracked it, so the push
+// token and the accounts went on to the remote with every change. The
+// files stay on disk, and .gitignore names it once.
+func TestSync_UntracksTheDefaultStateDir(t *testing.T) {
+	requireGit(t)
+	dir := t.TempDir()
+	for _, rel := range []string{".gosidian/gitsync.json", "notes/a.md"} {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(rel), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "--initial-branch=main"},
+		{"add", "-A"},
+		{"-c", "user.name=Someone", "-c", "user.email=someone@example.com", "commit", "-q", "-m", "before gosidian"},
+	} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	s := New(dir, testCfg())
+	s.SetStateDir(".gosidian")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	s.TriggerCommit()
+	s.Flush()
+	out, err := exec.Command("git", "-C", dir, "ls-tree", "-r", "--name-only", "HEAD").Output()
+	if err != nil {
+		t.Fatalf("git ls-tree: %v", err)
+	}
+	if strings.Contains(string(out), ".gosidian/") {
+		t.Errorf("the state dir is still in HEAD:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".gosidian", "gitsync.json")); err != nil {
+		t.Errorf("untracking removed the file: %v", err)
+	}
+	body, _ := os.ReadFile(filepath.Join(dir, ".gitignore"))
+	if n := strings.Count(string(body), ".gosidian/"); n != 1 {
+		t.Errorf(".gitignore names .gosidian/ %d times:\n%s", n, body)
+	}
+}
+
 // The staging folders inside the vault, the bridge dir and the upload roots,
 // stay off git (BUG-138): one set before the first commit is never tracked,
 // one a commit already holds leaves the index, and the files stay on disk.

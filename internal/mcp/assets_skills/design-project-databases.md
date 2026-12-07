@@ -103,7 +103,7 @@ row_views:
 
 ### 6. Views instead of hand-kept lists
 
-- In `hot.md`, a view of what is open, and `as: count` for a number; in the README, the whole index. A section made of views needs no rewriting at the end of a task.
+- In `hot.md`, a view of what is open, and `as: count` for a number, `as: chart` for a trend; in the README, the whole index. A section made of views needs no rewriting at the end of a task.
 - A "to check again" view: `where: [checked < today-90d]`.
 - Deadlines: an `automations:` rule on `due` with `before:` sends a handoff before the date. Write one only when the user asks, and try it first with `memory_automations` and `as_of`.
 - Decisions that came up along the way, such as an image left on `latest` or a port open to every interface, become **backlog rows**, not just a line in your report.

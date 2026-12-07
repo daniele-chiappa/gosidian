@@ -72,6 +72,21 @@ describe('plancia codec round-trip', () => {
     expect(codec.encode(win('admin', { section: 'users' }))).toBe('admin:users')
   })
 
+  it('keeps one settings window and its tab in the address (IMP-257)', () => {
+    expect(codec.encode(win('settings', { section: 'server' }))).toBe('settings:server')
+    expect(codec.decode('settings:server')).toEqual({
+      type: 'settings',
+      key: 'settings',
+      title: 'Settings · Server',
+      props: { section: 'server' },
+    })
+    expect(codec.key({ type: 'settings', props: { section: 'appearance' } })).toBe('settings')
+    expect(codec.encode(win('settings'))).toBe('settings')
+    expect(codec.decode('settings')).toEqual({ type: 'settings', key: 'settings', title: 'Settings', props: {} })
+    // A plugin's own tab is named after the plugin.
+    expect(codec.decode('settings:plugin:zepp')?.title).toBe('Settings · zepp')
+  })
+
   it('graph focus uses the focus prop; bare graph is the global graph', () => {
     expect(codec.encode(win('graph'))).toBe('graph')
     const ego = codec.encode(win('graph', { focus: 'p/n.md', depth: 1 }))!

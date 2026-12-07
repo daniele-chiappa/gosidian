@@ -264,3 +264,64 @@ func TestSetKeys_CommaItemNeedsValidYAML(t *testing.T) {
 		t.Errorf("invalid YAML elsewhere: err = %v", err)
 	}
 }
+
+// In a frontmatter that is not valid YAML, read line by line, every value
+// written is read back with that reader, not only a list item's comma: a
+// list item with a quote or a backslash inside was written escaped, and the
+// line reader, which does not unescape list items, read it otherwise
+// (IMP-258). A value it reads back unchanged is still written.
+func TestSetKeys_InvalidYAMLReadsEveryValueBack(t *testing.T) {
+	const broken = "---\ntitle: Plan: one\n---\n"
+	for _, f := range []Field{
+		{"k", []string{`a\b`}},
+		{"k", []string{`say "x" now`}},
+		{"k", []any{`c:\temp`}},
+	} {
+		if _, err := SetKeys([]byte("---\ntitle: ok\n---\n"), []Field{f}, nil); err != nil {
+			t.Errorf("valid YAML, %v: %v", f.Value, err)
+		}
+		_, err := SetKeys([]byte(broken), []Field{f}, nil)
+		var ve *ValueError
+		if !errors.As(err, &ve) || ve.Key != "k" {
+			t.Errorf("invalid YAML, %v: err = %v, want a ValueError for k", f.Value, err)
+		}
+	}
+	for _, f := range []Field{
+		{"k", []string{"a", "b-c"}},
+		{"status", "done"},
+		{"note", `say "x" now`},
+		{"n", 3.5},
+		{"ok", true},
+		{"tags", []string{"x", "y/z"}},
+	} {
+		got, err := SetKeys([]byte(broken), []Field{f}, nil)
+		if err != nil {
+			t.Errorf("invalid YAML, %s = %v: %v", f.Key, f.Value, err)
+			continue
+		}
+		if !strings.Contains(string(got), f.Key+":") {
+			t.Errorf("invalid YAML, %s not written: %q", f.Key, got)
+		}
+	}
+}
+
+// A note that starts with a byte order mark keeps it first, and its
+// frontmatter, which the readers now read after it, is the one edited: a
+// second frontmatter went before the mark (IMP-258).
+func TestSetKeys_KeepsTheBOMAndEditsTheFrontmatterAfterIt(t *testing.T) {
+	in := "\uFEFF---\ntitle: T\nstatus: draft\n---\nbody\n"
+	got, err := SetKeys([]byte(in), []Field{{"status", "done"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "\uFEFF---\ntitle: T\nstatus: done\n---\nbody\n"; string(got) != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	got, err = SetKeys([]byte("\uFEFFjust text\n"), []Field{{"status", "done"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "\uFEFF---\nstatus: done\n---\njust text\n"; string(got) != want {
+		t.Errorf("no frontmatter: got %q, want %q", got, want)
+	}
+}

@@ -38,34 +38,28 @@ func automationToken(project string) *auth.Token {
 	return &auth.Token{Name: AutomationAgent, Projects: []string{project}, Scopes: []string{auth.ScopeRead, auth.ScopeWrite}}
 }
 
-// Databases lists the database notes that declare automations.
+// Databases lists the database notes that declare automations: all of
+// them, a page of the index at a time. One page, the first 500 by path,
+// left the databases after it without their automations (IMP-251).
 func (h automationHost) Databases(project string) ([]automation.Database, error) {
-	opts := index.QueryOptions{
-		Where: []index.FieldCond{{Field: "type", Op: index.OpEq, Values: []string{"database"}}},
-		Sort:  "path",
-		Limit: index.QueryMaxLimit,
-	}
-	if project != "" {
-		opts.Projects = []string{project}
-	}
-	hits, _, err := h.s.index.Query(opts)
+	paths, err := h.s.notesOfType(project, "database")
 	if err != nil {
 		return nil, err
 	}
 	var out []automation.Database
-	for _, hit := range hits {
-		note, err := h.s.vault.Load(hit.Path)
+	for _, path := range paths {
+		note, err := h.s.vault.Load(path)
 		if err != nil {
 			continue
 		}
-		fm := parser.FrontmatterRawForPath(hit.Path, note.Content)
-		rules, errs := automation.Parse(hit.Path, fm)
+		fm := parser.FrontmatterRawForPath(path, note.Content)
+		rules, errs := automation.Parse(path, fm)
 		if len(rules) == 0 && len(errs) == 1 && errors.Is(errs[0], automation.ErrNone) {
 			continue
 		}
-		proj, _, _ := strings.Cut(hit.Path, "/")
-		db := automation.Database{Path: hit.Path, Project: proj, Rules: rules, Errors: errs}
-		if _, err := dbschema.Parse(hit.Path, fm); err != nil {
+		proj, _, _ := strings.Cut(path, "/")
+		db := automation.Database{Path: path, Project: proj, Rules: rules, Errors: errs}
+		if _, err := dbschema.Parse(path, fm); err != nil {
 			db.Rules = nil
 			db.Errors = append(db.Errors, fmt.Errorf("the database's schema does not parse: %w", err))
 		}

@@ -87,6 +87,9 @@ export interface UploadJob {
 // What is not state: the files, the requests on their way, the timers.
 const files = new Map<string, File>()
 const controllers = new Map<string, AbortController>()
+// The send loop of each file now: a pause and a resume during the wait
+// before a try again started a second one, and the two sent the same bytes.
+const runs = new Map<string, number>()
 const timers = new Set<ReturnType<typeof setTimeout>>()
 let seq = 0
 let epoch = 0
@@ -178,6 +181,11 @@ export const useUploadsStore = defineStore('uploads', {
           path: p.path, size: p.file.size, unzip: p.unzip || undefined, modified: p.file.lastModified || undefined,
         })))
         if (mine !== epoch) return undefined
+        if (!this.jobs.includes(live)) {
+          // Cancelled while it opened: it had no id to cancel then.
+          void cancelUpload(project, u.id).catch(() => {})
+          return undefined
+        }
         const twin = this.jobs.find((j) => j.id === u.id)
         if (twin) {
           // The same files again, while this tab sends them: that upload.
@@ -325,6 +333,7 @@ export const useUploadsStore = defineStore('uploads', {
       for (const it of job.items) {
         files.delete(fileKey(job, it.n))
         controllers.delete(fileKey(job, it.n))
+        runs.delete(fileKey(job, it.n))
       }
       this.jobs = this.jobs.filter((j) => j.key !== job.key)
     },
@@ -354,6 +363,8 @@ export const useUploadsStore = defineStore('uploads', {
     async send(job: UploadJob, it: UploadItem) {
       const mine = epoch
       const key = fileKey(job, it.n)
+      const run = (runs.get(key) ?? 0) + 1
+      runs.set(key, run)
       const file = files.get(key)
       let tries = 0
       while (file && it.state === 'sending' && it.received < it.size) {
@@ -412,14 +423,17 @@ export const useUploadsStore = defineStore('uploads', {
             // a 409 says from where to go on.
             job.piece = Math.max(MIN_PIECE, job.piece / 2)
             await sleep(RETRY_DELAYS_MS[tries++]!)
-            if (mine !== epoch || it.state !== 'sending') break
+            // Another loop sends the file now: this one has nothing to do.
+            if (mine !== epoch || runs.get(key) !== run) return
+            if (it.state !== 'sending') break
             continue
           }
           it.state = 'error'
           it.error = e
           break
         } finally {
-          controllers.delete(key)
+          // Its own: a loop that took over has one of its own.
+          if (controllers.get(key) === ctl) controllers.delete(key)
         }
       }
       if (mine !== epoch) return
@@ -518,6 +532,7 @@ export const useUploadsStore = defineStore('uploads', {
       epoch++
       controllers.forEach((c) => c.abort())
       controllers.clear()
+      runs.clear()
       timers.forEach((t) => clearTimeout(t))
       timers.clear()
       files.clear()

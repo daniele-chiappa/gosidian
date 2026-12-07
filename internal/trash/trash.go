@@ -12,7 +12,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -25,13 +27,7 @@ import (
 // caller's index cleanup a no-op, while hardcoding ".md" left .html notes
 // stale in the index — BUG-023).
 func isNotePath(p string) bool {
-	ext := strings.ToLower(filepath.Ext(p))
-	for _, e := range vault.NoteExtensions() {
-		if ext == e {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(vault.NoteExtensions(), strings.ToLower(filepath.Ext(p)))
 }
 
 // Bin operates on a vault root + a hidden trash directory inside it.
@@ -65,11 +61,15 @@ func (b *Bin) DiscardNote(rel string) (string, error) {
 		return "", err
 	}
 	if err := os.Rename(src, dst); err != nil {
-		// fallback: copy + remove (cross-device)
+		// fallback: copy + remove (cross-device). A note that stays in
+		// the vault is not discarded, and leaves no copy in the trash.
 		if err := copyFile(src, dst); err != nil {
 			return "", err
 		}
-		_ = os.Remove(src)
+		if err := os.Remove(src); err != nil {
+			_ = os.Remove(dst)
+			return "", err
+		}
 	}
 	vault.PruneEmptyParents(b.vaultRoot, filepath.ToSlash(filepath.Clean(rel)))
 	return id, nil
@@ -227,16 +227,11 @@ func (b *Bin) List() ([]Entry, error) {
 	for _, e := range entries {
 		id := e.Name()
 		ts, origin := parseID(id)
-		info, _ := e.Info()
-		isDir := false
-		if info != nil {
-			isDir = info.IsDir()
-		}
 		out = append(out, Entry{
 			ID:          id,
 			OriginPath:  origin,
 			DiscardedAt: ts,
-			IsDir:       isDir,
+			IsDir:       e.IsDir(),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -247,10 +242,9 @@ func (b *Bin) List() ([]Entry, error) {
 
 // Restore moves an entry back to its original location. The caller is
 // expected to reindex what comes back. Returns the list of vault-relative
-// .md paths that were restored (single entry for notes, multi for folders
-// and projects)
-// and, for a project, the meta stored by DiscardProject (nil if none); the
-// meta file does not come back into the vault.
+// note paths that were restored (single entry for notes, multi for folders
+// and projects) and, for a project, the meta stored by DiscardProject (nil
+// if none); the meta file does not come back into the vault.
 func (b *Bin) Restore(id string) ([]string, []byte, error) {
 	if err := checkID(id); err != nil {
 		return nil, nil, err
@@ -293,23 +287,10 @@ func (b *Bin) Restore(id string) ([]string, []byte, error) {
 	}
 
 	// Collect restored note paths (file = single, dir = walk).
-	var restored []string
 	if st.IsDir() {
-		_ = filepath.WalkDir(dst, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return nil
-			}
-			if !isNotePath(p) {
-				return nil
-			}
-			rel, _ := filepath.Rel(b.vaultRoot, p)
-			restored = append(restored, filepath.ToSlash(rel))
-			return nil
-		})
-	} else {
-		restored = append(restored, origin)
+		return b.notesUnder(dst), meta, nil
 	}
-	return restored, meta, nil
+	return []string{origin}, meta, nil
 }
 
 // Purge deletes a single trashed entry permanently.
@@ -368,7 +349,7 @@ func newID(originalPath string) string {
 		":", "%3A",
 		" ", "%20",
 	).Replace(originalPath)
-	return formatNano(ts) + "__" + clean
+	return strconv.FormatInt(ts, 10) + "__" + clean
 }
 
 // ValidOrigin reports whether origin, decoded from a trash id, is a place
@@ -416,29 +397,6 @@ func parseID(id string) (time.Time, string) {
 	return time.Unix(0, ns).UTC(), origin
 }
 
-func formatNano(n int64) string {
-	if n == 0 {
-		return "0"
-	}
-	neg := false
-	if n < 0 {
-		n = -n
-		neg = true
-	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
-}
-
 func parseNano(s string) (int64, error) {
 	var n int64
 	for _, c := range s {
@@ -450,17 +408,25 @@ func parseNano(s string) (int64, error) {
 	return n, nil
 }
 
+// copyFile copies src to dst, a new file, which it removes when the copy
+// fails: its Close too, the error a full disk can wait for, which went
+// unseen and the source was removed after a cut copy.
 func copyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.Create(dst)
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
 	}
-	defer out.Close()
 	_, err = io.Copy(out, in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(dst)
+	}
 	return err
 }

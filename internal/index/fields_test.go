@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/gosidian/gosidian/internal/parser"
 )
 
 func TestExtractFields(t *testing.T) {
@@ -31,7 +33,7 @@ func TestExtractFields(t *testing.T) {
 	got := map[string][]string{}
 	sources := map[string]string{}
 	var nums, dates []string
-	for _, f := range extractFields(meta, tags) {
+	for _, f := range extractFields(parser.ReadFrontmatter(meta), tags) {
 		got[f.key] = append(got[f.key], f.value)
 		sources[f.key] = f.source
 		if f.num != nil {
@@ -70,7 +72,7 @@ func TestExtractFields(t *testing.T) {
 
 func TestExtractFields_FieldWinsOverTag(t *testing.T) {
 	got := map[string][]string{}
-	for _, f := range extractFields("status: done\ntags: [status:draft]", []string{"status:draft"}) {
+	for _, f := range extractFields(parser.ReadFrontmatter("status: done\ntags: [status:draft]"), []string{"status:draft"}) {
 		got[f.key] = append(got[f.key], f.value)
 	}
 	if !reflect.DeepEqual(got["status"], []string{"done"}) {

@@ -35,6 +35,19 @@ func (s *Server) templatesDir() string {
 	return scaffold.TemplatesDir(s.vault.Root)
 }
 
+// isTemplate reports a note under the templates/ of the public global
+// project: a source memory_project_scaffold copies into a project, not a bot
+// or a pipeline of the global project (BUG-166), as it is no skill or agent
+// for the bootstrap. Without globals the folder is an ordinary one.
+func (s *Server) isTemplate(rel string) bool {
+	return s.globalEnabled && s.globalPublic != "" && strings.HasPrefix(rel, s.globalPublic+"/templates/")
+}
+
+// errTemplate says why a template's bot or pipeline does not run.
+func errTemplate(rel string) error {
+	return fmt.Errorf("%s is a template: it runs once memory_project_scaffold copies it into a project", rel)
+}
+
 //go:embed all:assets_templates/*
 var embeddedTemplates embed.FS
 

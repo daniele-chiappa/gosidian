@@ -2,7 +2,11 @@ package parser
 
 import (
 	"reflect"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // A frontmatter that is valid YAML is read with yaml.Node, its values kept as
@@ -113,4 +117,53 @@ func TestFrontmatterLinks(t *testing.T) {
 	if ls := FrontmatterLinks("title: Plan: one\nrelated: \"[[p/a]]\"\n"); len(ls) != 1 || ls[0].Field != "related" || ls[0].Target != "p/a" {
 		t.Errorf("fallback = %+v", ls)
 	}
+}
+
+// lineListOracle is lineFrontmatterList as it read a key, with a pattern
+// compiled at each call: the scan by prefix must read the same.
+func lineListOracle(fm, key string) []string {
+	re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(key) + `:\s*(.*)$`)
+	lines := strings.Split(fm, "\n")
+	var out []string
+	for i := 0; i < len(lines); i++ {
+		m := re.FindStringSubmatch(lines[i])
+		if m == nil {
+			continue
+		}
+		if rest := strings.TrimSpace(m[1]); rest != "" {
+			rest = strings.TrimSuffix(strings.TrimPrefix(rest, "["), "]")
+			for _, tok := range strings.Split(rest, ",") {
+				if t := normalizeTag(tok); t != "" {
+					out = append(out, t)
+				}
+			}
+		} else {
+			for j := i + 1; j < len(lines); j++ {
+				next := strings.TrimSpace(lines[j])
+				if !strings.HasPrefix(next, "-") {
+					break
+				}
+				if t := normalizeTag(strings.TrimPrefix(next, "-")); t != "" {
+					out = append(out, t)
+				}
+			}
+		}
+		break
+	}
+	return out
+}
+
+func FuzzLineFrontmatterList(f *testing.F) {
+	for _, s := range []string{"tags: [a, b]", "tags:\n  - a\n  - '#b'", "x: 1\ntags:\t a,b\r\n", "tags:\r\n- a\r\n", " tags: a", "tagsx: a", "tags: \"a\", 'b'", "a.b: [x]"} {
+		f.Add(s, "tags")
+		f.Add(s, "a.b")
+	}
+	f.Fuzz(func(t *testing.T, fm, key string) {
+		if key == "" || strings.ContainsAny(key, "\n") || !utf8.ValidString(key) {
+			return // the oracle's pattern does not compile
+		}
+		if got, want := lineFrontmatterList(fm, key), lineListOracle(fm, key); !slices.Equal(got, want) {
+			t.Errorf("%q %q: got %q, want %q", fm, key, got, want)
+		}
+	})
 }

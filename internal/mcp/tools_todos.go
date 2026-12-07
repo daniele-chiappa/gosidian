@@ -168,9 +168,10 @@ func extractTodos(body []byte) []todoEntry {
 		inFrontmatter bool
 	)
 
-	// Detect initial frontmatter: a leading "---" on the first line opens a
-	// block that closes on the next "---" or "..." line.
-	if len(lines) > 0 && strings.TrimSpace(lines[0]) == "---" {
+	// Detect initial frontmatter: a leading "---" on the first line, after
+	// a byte order mark if there is one, opens a block that closes on the
+	// next "---" or "..." line.
+	if len(lines) > 0 && strings.TrimSpace(strings.TrimPrefix(lines[0], "\ufeff")) == "---" {
 		inFrontmatter = true
 	}
 

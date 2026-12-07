@@ -105,8 +105,11 @@ type Manifest struct {
 	Graphs []GraphSpec `json:"graphs,omitempty"`
 	// Apps are the pages it offers for a window of gosidian's own, framed
 	// from the plugin's address (IMP-226).
-	Apps        []AppSpec   `json:"apps,omitempty"`
-	Permissions Permissions `json:"permissions"`
+	Apps []AppSpec `json:"apps,omitempty"`
+	// Settings are the plugin's own settings, which the owner edits in a
+	// tab of gosidian's Settings (IMP-257).
+	Settings    *SettingsSpec `json:"settings,omitempty"`
+	Permissions Permissions   `json:"permissions"`
 	// MaxConcurrent is how many calls at once the plugin bears (a model on
 	// one GPU: 1), until the server's config says otherwise (IMP-196); 0:
 	// no limit.
@@ -318,6 +321,9 @@ func (m *Manifest) check(name string) error {
 		seen[src.Name] = true
 	}
 	if err := m.checkTools(); err != nil {
+		return err
+	}
+	if err := m.checkSettings(); err != nil {
 		return err
 	}
 	seen = map[string]bool{}

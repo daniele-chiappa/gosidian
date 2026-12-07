@@ -174,6 +174,46 @@ describe('uploads store (IMP-172 phase 5)', () => {
     expect(completeUpload).not.toHaveBeenCalled()
   })
 
+  it('sends a file once after a pause and a resume during a wait between two tries', async () => {
+    vi.useFakeTimers()
+    const store = useUploadsStore()
+    vi.mocked(openUpload).mockResolvedValue(info([{ path: 'a', size: 10 }]))
+    let calls = 0
+    let release: () => void = () => {}
+    vi.mocked(putPiece).mockImplementation(async (_p, _id, n, offset, piece) => {
+      if (++calls === 1) throw httpError(503)
+      // The resumed send is on its way when the old wait ends.
+      await new Promise<void>((r) => (release = r))
+      return { n, received: offset + piece.size, size: 0 }
+    })
+    vi.mocked(completeUpload).mockResolvedValue(info([], { state: 'completing' }))
+    vi.mocked(getUpload).mockResolvedValue(info([{ path: 'a', size: 10, received: 10 }], { state: 'done' }))
+    const job = (await store.add('p', '', [{ file: file('a', 10), path: 'a' }]))!
+    await vi.advanceTimersByTimeAsync(10)
+    expect(calls).toBe(1) // waiting before the next try
+    store.pause(job.key)
+    store.resume(job.key)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(calls).toBe(2)
+    release()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(job.items[0]!.state).toBe('sent')
+  })
+
+  it('cancels on the server an upload cancelled while it opened', async () => {
+    const store = useUploadsStore()
+    let opened: (u: UploadInfo) => void = () => {}
+    vi.mocked(openUpload).mockReturnValue(new Promise((r) => (opened = r)))
+    vi.mocked(cancelUpload).mockResolvedValue(undefined as never)
+    const adding = store.add('p', '', [{ file: file('a', 10), path: 'a' }])
+    await store.cancel(store.jobs[0]!.key)
+    opened(info([{ path: 'a', size: 10 }], { id: 'up7' }))
+    expect(await adding).toBeUndefined()
+    expect(cancelUpload).toHaveBeenCalledWith('p', 'up7')
+    expect(putPiece).not.toHaveBeenCalled()
+    expect(store.jobs).toHaveLength(0)
+  })
+
   it('drops everything at the sign-out', async () => {
     const store = useUploadsStore()
     vi.mocked(openUpload).mockResolvedValue(info([{ path: 'a', size: 4 }]))

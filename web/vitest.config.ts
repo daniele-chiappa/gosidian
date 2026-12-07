@@ -13,6 +13,9 @@ export default mergeConfig(
       globals: true,
       setupFiles: ['./tests/setup.ts'],
       include: ['tests/unit/**/*.{test,spec}.ts'],
+      // The tests that draw a diagram wait for its module up to 10 s, past
+      // the 5 s a test had: they failed with the machine under load.
+      testTimeout: 15_000,
       exclude: ['tests/e2e/**', 'node_modules/**'],
     },
   }),

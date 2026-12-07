@@ -49,12 +49,21 @@ watch(
 const status = ref('')
 const message = ref('')
 let queue: Promise<void> = Promise.resolve()
+// Bumped by a save refused: the changes queued behind it were made on tags
+// the note did not have, and are dropped. Sent, the next one wrote its list
+// over the tags of now, the change refused in it and theirs lost.
+let epoch = 0
 
 function change(next: string[], said: string) {
   shown.value = next
   message.value = ''
   pending++
+  const mine = epoch
   queue = queue.then(async () => {
+    if (mine !== epoch) {
+      pending--
+      return
+    }
     const seen = confirmed
     const res = await saveField(
       props.path,
@@ -70,6 +79,7 @@ function change(next: string[], said: string) {
       emit('saved', next)
       return
     }
+    epoch++
     if (res.conflict)
       confirmed = Array.isArray(res.current) ? res.current : res.current ? [res.current] : []
     shown.value = [...confirmed]

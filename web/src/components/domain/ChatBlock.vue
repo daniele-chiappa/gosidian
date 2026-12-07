@@ -6,7 +6,7 @@
  * in a site's page, and «Configure again». The plugin serves the chat;
  * gosidian hands it the bot when the note is saved.
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { chatToken, configureChat, fetchChatStatus, type ChatStatus } from '@/api/chat'
 import { errorText } from '@/api/errors'
@@ -24,16 +24,22 @@ const showSnippet = ref(false)
 const state = computed(() => status.value?.state)
 const problems = computed(() => status.value?.problems ?? [])
 
+let gen = 0
 async function load() {
   if (!props.notePath) return
+  const mine = ++gen
   error.value = null
   try {
-    status.value = await fetchChatStatus(props.notePath)
+    const s = await fetchChatStatus(props.notePath)
+    if (mine === gen) status.value = s
   } catch (e) {
-    error.value = errorText(e, t, t('chat.load_failed'))
+    if (mine === gen) error.value = errorText(e, t, t('chat.load_failed'))
   }
 }
-onMounted(() => void load())
+// Again when the block changes: the preview keeps a block's component when
+// its code changes (its key is its place), and the state read at the mount
+// stayed after the note was saved with another bot.
+watch(() => [props.notePath, props.source], () => void load(), { immediate: true })
 
 async function openChat() {
   if (!props.notePath) return

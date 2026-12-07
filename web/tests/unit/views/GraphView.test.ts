@@ -157,6 +157,27 @@ describe('GraphView, its filters in the address (BUG-158)', () => {
     expect(address()).toBe('graph:p=*')
   })
 
+  it("puts its filters in its own window's address, not in the graph of the sidebar", async () => {
+    vi.mocked(fetchGraph).mockReset().mockResolvedValue(graph(3))
+    vi.mocked(fetchGraphSources).mockResolvedValue([{ source: 'links' }])
+    // The sidebar's graph, and a graph opened from a block in a note of p.
+    const sidebar = { id: 'side', type: 'graph', key: 'graph', title: '', props: {} as Record<string, unknown> }
+    const block = { id: 'block', type: 'graph', key: 'graph:links:p:{}', title: '', props: { project: 'p', global: true } as Record<string, unknown> }
+    store.windows = [sidebar, block]
+    vi.mocked(store.identify).mockClear()
+    const w = mount(GraphView, {
+      props: { project: 'p', global: true },
+      global: { plugins: [i18n()], stubs: { GraphCanvas: true, Graph3DCanvas: true, SearchSelect: true } },
+    })
+    await flushPromises()
+    await w.findAll('input[type="number"]')[1]!.setValue(2)
+    await flushPromises()
+    expect(vi.mocked(store.identify).mock.calls.map((c) => c[0])).not.toContain('side')
+    expect(block.props.minDegree).toBe(2)
+    expect(sidebar.props).toEqual({})
+    w.unmount()
+  })
+
   it('opens on every project when the address says so, not on the most recent one', async () => {
     vi.mocked(fetchGraph).mockReset().mockResolvedValue(graph(3))
     vi.mocked(listProjects).mockResolvedValueOnce([{ name: 'recent', note_count: 1, mod_time: '2026-11-04T10:00:00Z' }] as never)

@@ -305,7 +305,17 @@ const types: Record<string, ArgTypeSpec> = {
   },
   // Singletons with a fixed display title.
   projects: { arg: () => null, title: () => tr('nav.projects') },
-  settings: { arg: () => null, title: () => tr('nav.settings') },
+  // The settings are one window with tabs (IMP-257), the tab in the address
+  // like the admin's section.
+  settings: {
+    arg: (p) => str(p.section),
+    props: (a) => (a ? { section: a } : {}),
+    title: (a) => {
+      if (!a) return tr('nav.settings')
+      // A plugin's own tab is named after the plugin.
+      return `${tr('nav.settings')} · ${a.startsWith('plugin:') ? a.slice('plugin:'.length) : trOr(`settings_view.tab.${a}`, a)}`
+    },
+  },
   trash: { arg: () => null, title: () => tr('nav.trash') },
   runs: { arg: () => null, title: () => tr('nav.runs') },
   uploads: { arg: () => null, title: () => tr('uploads.window_title') },
@@ -314,6 +324,10 @@ const types: Record<string, ArgTypeSpec> = {
 /** The window types the codec knows: any other comes back from the
  *  address as a bare singleton, without its props (BUG-154). */
 export const codecTypes: readonly string[] = Object.keys(types)
+
+// The types that stay one window whatever their address holds: a query, a
+// search, the admin's section, the settings' tab (IMP-257).
+const oneWindow = new Set(['query', 'admin', 'search', 'settings'])
 
 const baseCodec: PlanciaCodec = createArgCodec({
   bareToken: 'type',
@@ -337,7 +351,7 @@ export const codec: PlanciaCodec = {
     if (spec.type === 'graph' && spec.props?.global === true) {
       return graphKeyForProps(spec.props)
     }
-    if (spec.type === 'query' || spec.type === 'admin' || spec.type === 'search') return planciaKey(spec.type)
+    if (oneWindow.has(spec.type)) return planciaKey(spec.type)
     if (spec.type === 'create') return createKeyForProps(spec.props ?? {})
     if (spec.type === 'calendar') return calendarKeyForProps(spec.props ?? {})
     return baseCodec.key(spec)
@@ -357,7 +371,7 @@ export const codec: PlanciaCodec = {
     if (spec?.type === 'graph' && spec.props?.global === true) {
       return { ...spec, key: graphKeyForProps(spec.props) }
     }
-    if (spec?.type === 'query' || spec?.type === 'admin' || spec?.type === 'search') return { ...spec, key: planciaKey(spec.type) }
+    if (spec && oneWindow.has(spec.type)) return { ...spec, key: planciaKey(spec.type) }
     if (spec?.type === 'create') return { ...spec, key: createKeyForProps(spec.props ?? {}) }
     if (spec?.type === 'calendar') return { ...spec, key: calendarKeyForProps(spec.props ?? {}) }
     return spec

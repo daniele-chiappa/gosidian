@@ -40,10 +40,11 @@ import { renderPreviewData } from '@/api/preview'
 import { isConcurrencyConflict } from '@/api/client'
 import { errorText } from '@/api/errors'
 import { useAccessStore } from '@/stores/access'
+import { noteChanges } from '@/composables/noteChanges'
 import { useSSE } from '@/composables/useSSE'
 import { planciaKey, base } from '@/composables/planciaKey'
 import { useCalendarLabels } from '@/components/domain/calendarLabels'
-import { useCalendarCatalog } from '@/composables/useCalendarCatalog'
+import { useExtraCatalog } from '@/composables/useExtraCatalog'
 import {
   findFencedBlocks,
   hasComment,
@@ -66,7 +67,7 @@ const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store
 const { labels, where } = useCalendarLabels()
 // The calendar's words come with it, out of the first load: the window's
 // title is the web UI's own.
-const { ready } = useCalendarCatalog()
+const { ready } = useExtraCatalog('calendar')
 
 const CalendarView = defineAsyncComponent(() =>
   import('@/components/domain/calendarView').then((m) => m.CalendarView),
@@ -170,6 +171,7 @@ async function save() {
     else error.value = errorText(e, t, t('calendar.save_failed'))
   } finally {
     saving.value = false
+    changes.release()
   }
 }
 
@@ -185,6 +187,7 @@ async function overwrite() {
     else error.value = errorText(e, t, t('calendar.save_failed'))
   } finally {
     saving.value = false
+    changes.release()
   }
 }
 
@@ -306,17 +309,25 @@ function openTheNote() {
   openWindow({ type: 'note', key: planciaKey('note', props.path), title: base(props.path), props: { path: props.path } })
 }
 
-const bareEtag = (e?: string) => (e ?? '').replace(/"/g, '')
 const sse = useSSE(['note'])
+const changes = noteChanges({
+  path: () => props.path,
+  etag: () => note.value?.etag,
+  saving: () => saving.value,
+  changed: () => {
+    if (dirty.value) remoteChanged.value = true
+    else void load()
+  },
+})
 function onNoteEvent(p: { path?: string; etag?: string; action?: string }) {
   if (p.path && p.path !== props.path && rowPaths.has(p.path)) {
     calendarView.value?.reload()
     return
   }
-  if (!note.value || (p.path !== props.path && p.action !== 'resync')) return
-  if (p.etag && bareEtag(p.etag) === bareEtag(note.value.etag)) return // our own save
-  if (dirty.value) remoteChanged.value = true
-  else void load()
+  // The stream was down: a row's note may have changed, its event lost. The
+  // times are read again; the calendar's own note only if its etag moved.
+  if (p.action === 'resync') calendarView.value?.reload()
+  changes.onEvent(p)
 }
 
 function onKey(e: KeyboardEvent) {

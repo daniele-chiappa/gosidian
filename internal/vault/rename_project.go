@@ -13,14 +13,16 @@ import (
 	"strings"
 
 	"github.com/gosidian/gosidian/internal/index"
+	"github.com/gosidian/gosidian/internal/parser"
 )
 
 // vaultFileRegex finds the links to attachments as attach.MarkdownRef
 // writes them: /vault-files/ and the file's vault path.
 var vaultFileRegex = regexp.MustCompile(`/vault-files/([^\s()<>"'\]]+)`)
 
-// frontmatterBlockRegex is the frontmatter at the top of a markdown note.
-var frontmatterBlockRegex = regexp.MustCompile(`(?s)\A---\r?\n.*?\r?\n---(?:\r?\n|\z)`)
+// frontmatterBlockRegex is the frontmatter at the top of a markdown note,
+// after a byte order mark if there is one, as package parser reads it.
+var frontmatterBlockRegex = regexp.MustCompile(`(?s)\A(?:\x{FEFF})?---\r?\n.*?\r?\n---(?:\r?\n|\z)`)
 
 // pointerLineRegex is a frontmatter's pointer to a file, maybe quoted: the
 // media: of an image note, the fields of a note's design.
@@ -64,7 +66,7 @@ func projectRefs(body []byte, from string) []projectRef {
 			continue
 		}
 		inner := string(body[m[2]:m[3]])
-		target, _ := splitWikiLink(inner)
+		target, _ := parser.SplitWikiLink(inner)
 		if i := strings.IndexByte(target, '#'); i >= 0 {
 			target = target[:i]
 		}
@@ -133,9 +135,12 @@ func (r projectRef) names(project string, exists func(rel string) bool) bool {
 // kept, only the project's name changes.
 func rewriteProjectRefs(body []byte, from, to string, exists func(rel string) bool) []byte {
 	refs := projectRefs(body, from)
+	// In their place in the source: the wiki-links, the file links and the
+	// media pointer are found one kind after the other.
+	slices.SortFunc(refs, func(a, b projectRef) int { return cmp.Compare(a.start, b.start) })
 	var out bytes.Buffer
 	last := 0
-	for _, r := range sortedRefs(refs) {
+	for _, r := range refs {
 		if r.start < last || !r.names(to, exists) {
 			continue
 		}
@@ -148,14 +153,6 @@ func rewriteProjectRefs(body []byte, from, to string, exists func(rel string) bo
 	}
 	out.Write(body[last:])
 	return out.Bytes()
-}
-
-// sortedRefs orders refs by their place in the source: the wiki-links, the
-// file links and the media pointer are found one kind after the other.
-func sortedRefs(refs []projectRef) []projectRef {
-	out := slices.Clone(refs)
-	slices.SortFunc(out, func(a, b projectRef) int { return cmp.Compare(a.start, b.start) })
-	return out
 }
 
 // exists reports whether rel is a file of the vault.
@@ -171,7 +168,8 @@ func (v *Vault) exists(rel string) bool {
 // ProjectReferrers lists the notes that name a file of project from (its
 // own included), as projectRefs reads them, with a reference to a file that
 // is there: the notes a rename of the project rewrites. It reads every note
-// of the vault, as Unreferenced does, hidden folders and the trash left out.
+// of the vault, the folders and files List leaves out aside (hidden ones,
+// the trash, IN folders), and goes on past a folder it cannot read.
 func (v *Vault) ProjectReferrers(from string) ([]string, error) {
 	needle := []byte(strings.ToLower(from) + "/")
 	var out []string
@@ -180,12 +178,12 @@ func (v *Vault) ProjectReferrers(from string) ([]string, error) {
 			return nil
 		}
 		if d.IsDir() {
-			if p != v.Root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules") {
+			if v.skipDir(v.Root, p) {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() || !v.IsNoteFile(d.Name()) {
+		if isHidden(d.Name()) || !d.Type().IsRegular() || !v.IsNoteFile(d.Name()) {
 			return nil
 		}
 		b, err := os.ReadFile(p)
@@ -206,12 +204,15 @@ func (v *Vault) ProjectReferrers(from string) ([]string, error) {
 	return out, err
 }
 
-// RenameProjectRewriting renames project from to to as RenameProject does,
-// and rewrites the references to the project's files in the notes
-// referrers names, by their paths before the rename (ProjectReferrers): its
-// own notes under the new name, the others where they are (BUG-153). It
-// returns the notes rewritten, by their paths after the rename. Every note
-// is reindexed once it is rewritten, so their links resolve.
+// RenameProjectRewriting renames the top-level project from to to and
+// reindexes all its notes under the new prefix. Wiki-links by basename keep
+// resolving because the note filenames don't change; the references with
+// the project's path (wiki-links, links to its attachments, media
+// pointers) are rewritten in the notes referrers names, by their paths
+// before the rename (ProjectReferrers): its own notes under the new name,
+// the others where they are (BUG-153). It returns the notes rewritten, by
+// their paths after the rename. Every note is reindexed once it is
+// rewritten, so their links resolve.
 func (v *Vault) RenameProjectRewriting(idx *index.Index, from, to string, referrers []string) ([]string, error) {
 	fromClean, err := v.CheckExistingProject(from)
 	if err != nil {

@@ -380,3 +380,31 @@ func TestHold(t *testing.T) {
 		t.Errorf("after Release: unlocked %v, want each once", l.unlocked)
 	}
 }
+
+// A source file is read up to one byte past the cap: one at the cap is
+// stored whole, one past it refused as before, without reading it all.
+func TestStoreFromPath_ReadsUpToTheCap(t *testing.T) {
+	t.Cleanup(func() { SetMaxBytes(0) })
+	SetMaxBytes(1 << 10)
+	dir := t.TempDir()
+	png := func(n int) []byte { return append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, n-8)...) }
+	at, past := filepath.Join(dir, "at.png"), filepath.Join(dir, "past.png")
+	if err := os.WriteFile(at, png(1<<10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(past, png(64<<10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := &fakeSaver{saved: make(map[string][]byte)}
+	if _, err := StoreFromPath(s, at, "", "", []string{dir}); err != nil {
+		t.Fatalf("at the cap: %v", err)
+	}
+	for _, b := range s.saved {
+		if len(b) != 1<<10 {
+			t.Errorf("stored %d bytes, want %d", len(b), 1<<10)
+		}
+	}
+	if _, err := StoreFromPath(s, past, "", "", []string{dir}); err == nil || !strings.Contains(err.Error(), "max 1 KiB") {
+		t.Errorf("past the cap: %v", err)
+	}
+}

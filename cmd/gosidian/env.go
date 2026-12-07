@@ -2,7 +2,8 @@ package main
 
 import (
 	"log"
-	"os"
+
+	"github.com/gosidian/gosidian/internal/config"
 )
 
 // envOverride sets *target to the env var's value when the current value of
@@ -12,7 +13,7 @@ func envOverride(target *string, envName, defaultVal string) {
 	if target == nil || *target != defaultVal {
 		return
 	}
-	if v := os.Getenv(envName); v != "" {
+	if v := config.Env(envName); v != "" {
 		*target = v
 	}
 }

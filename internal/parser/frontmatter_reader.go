@@ -60,12 +60,38 @@ func CutByComment(raw string) []string {
 	return out
 }
 
-// FrontmatterLinks returns the [[wikilinks]] written in the frontmatter's
-// top-level values, a scalar or the items of a list, each with the key it
-// was written under (IMP-127 iteration 2): `related: "[[p/x]]"` is a link
-// from the field related, as a property link is in Obsidian. Inline code
-// is not a link, as in the body. Nested maps and tags are left out.
-func FrontmatterLinks(raw string) []WikiLinkRef {
+// Frontmatter is a frontmatter read once, for a caller that asks it several
+// things: the index asks every note its title, tags, links, fields and
+// importance, and parsing the YAML for each answer was close to half of
+// what it took from a note. Each method answers what the function of the
+// same name answers of the raw text.
+// The zero Frontmatter is an empty one, a note's without frontmatter.
+type Frontmatter struct {
+	raw     string
+	entries []FMEntry // FrontmatterEntries' of raw
+	// lines says raw is not valid YAML: the line reader reads it, as the
+	// functions do, and gave the entries.
+	lines bool
+}
+
+// ReadFrontmatter parses raw frontmatter (the text between the --- lines).
+func ReadFrontmatter(raw string) Frontmatter {
+	es, ok := yamlEntries(raw)
+	if !ok {
+		es = lineEntries(raw)
+	}
+	return Frontmatter{raw: raw, entries: es, lines: !ok}
+}
+
+// Raw is the text the frontmatter was read from.
+func (f Frontmatter) Raw() string { return f.raw }
+
+// Links returns the [[wikilinks]] written in the frontmatter's top-level
+// values, a scalar or the items of a list, each with the key it was
+// written under (IMP-127 iteration 2): `related: "[[p/x]]"` is a link from
+// the field related, as a property link is in Obsidian. Inline code is not
+// a link, as in the body. Nested maps and tags are left out.
+func (f Frontmatter) Links() []WikiLinkRef {
 	var out []WikiLinkRef
 	add := func(key, text string) {
 		for _, l := range WikiLinks(stripCode(text)) {
@@ -75,7 +101,7 @@ func FrontmatterLinks(raw string) []WikiLinkRef {
 			}
 		}
 	}
-	for _, e := range FrontmatterEntries(raw) {
+	for _, e := range f.Entries() {
 		switch {
 		case e.Key == "tags":
 		case e.Kind == FMScalar:
@@ -92,12 +118,10 @@ func FrontmatterLinks(raw string) []WikiLinkRef {
 // FrontmatterEntries reads raw frontmatter (the text between the --- lines):
 // with a YAML parser when it parses, line by line otherwise. A key written
 // twice counts once, the first time, as the index has always done.
-func FrontmatterEntries(raw string) []FMEntry {
-	if es, ok := yamlEntries(raw); ok {
-		return es
-	}
-	return lineEntries(raw)
-}
+func FrontmatterEntries(raw string) []FMEntry { return ReadFrontmatter(raw).Entries() }
+
+// Entries is FrontmatterEntries.
+func (f Frontmatter) Entries() []FMEntry { return f.entries }
 
 // yamlEntries reads raw with yaml.Node; ok is false when it is not valid
 // YAML, or not a mapping, and the caller falls back to the line reader.
@@ -233,7 +257,7 @@ func lineEntries(raw string) []FMEntry {
 		e := FMEntry{Key: key}
 		switch {
 		case key == "tags":
-			if items := lineFrontmatterTags(raw); len(items) > 0 {
+			if items := lineFrontmatterList(raw, "tags"); len(items) > 0 {
 				e.Kind, e.Items = FMList, items
 			}
 		case rest == "" || strings.HasPrefix(rest, "["):
@@ -285,13 +309,15 @@ func listOf(e FMEntry) []string {
 // scalar as its text, `tags` as a list, and any other list as a []string.
 // Keys without a value, and nested maps, are left out. Returns an empty map
 // for empty input.
-func ParseFrontmatterFields(raw string) map[string]any {
-	es, ok := yamlEntries(raw)
-	if !ok {
-		return lineParseFrontmatterFields(raw)
+func ParseFrontmatterFields(raw string) map[string]any { return ReadFrontmatter(raw).Fields() }
+
+// Fields is ParseFrontmatterFields.
+func (f Frontmatter) Fields() map[string]any {
+	if f.lines {
+		return lineParseFrontmatterFields(f.raw)
 	}
 	out := map[string]any{}
-	for _, e := range es {
+	for _, e := range f.entries {
 		switch {
 		case e.Key == "tags":
 			if tags := listOf(e); len(tags) > 0 {
@@ -309,29 +335,21 @@ func ParseFrontmatterFields(raw string) map[string]any {
 // FrontmatterList returns the values of a list-valued key: its items, or a
 // scalar split on commas, each trimmed of quotes and a leading '#'; nil when
 // the key is absent or has none. Used for tags, implements_imp and the like.
-func FrontmatterList(fm, key string) []string {
-	es, ok := yamlEntries(fm)
-	if !ok {
-		return lineFrontmatterList(fm, key)
+func FrontmatterList(fm, key string) []string { return ReadFrontmatter(fm).List(key) }
+
+// List is FrontmatterList.
+func (f Frontmatter) List(key string) []string {
+	if f.lines {
+		return lineFrontmatterList(f.raw, key)
 	}
-	if e, ok := entry(es, key); ok {
+	if e, ok := entry(f.entries, key); ok {
 		return listOf(e)
 	}
 	return nil
 }
 
-// extractFrontmatterTags returns the frontmatter's tags (FrontmatterList of
-// tags).
-func extractFrontmatterTags(fm string) []string {
-	es, ok := yamlEntries(fm)
-	if !ok {
-		return lineFrontmatterTags(fm)
-	}
-	if e, ok := entry(es, "tags"); ok {
-		return listOf(e)
-	}
-	return nil
-}
+// Tags is the frontmatter's tags (FrontmatterList of tags).
+func (f Frontmatter) Tags() []string { return f.List("tags") }
 
 // ExtractFrontmatterBlock returns the sub-keys of a nested map under key: a
 // scalar as a string, a list as a []string. Nil when the key is absent or not
@@ -373,14 +391,12 @@ func HasFrontmatterKey(raw, key string) bool {
 	return found
 }
 
-// frontmatterTitle returns the title of raw frontmatter, or "" when there is
-// none.
-func frontmatterTitle(raw string) string {
-	es, ok := yamlEntries(raw)
-	if !ok {
-		return lineFrontmatterTitle(raw)
+// Title is the frontmatter's title, or "" when it has none.
+func (f Frontmatter) Title() string {
+	if f.lines {
+		return lineFrontmatterTitle(f.raw)
 	}
-	if e, ok := entry(es, "title"); ok && e.Kind == FMScalar {
+	if e, ok := entry(f.entries, "title"); ok && e.Kind == FMScalar {
 		return e.Text
 	}
 	return ""

@@ -137,6 +137,12 @@ func TestSync_CommitNowRefusals(t *testing.T) {
 	for _, c := range []struct{ msg, tag string }{
 		{"m", "v2.71.3"}, {"m", "doc/a b"}, {"m", "-doc/a"}, {"m", "doc/a..b"}, {"m", "doc/a.lock"},
 		{"", "doc/a/V1"}, {" \n ", ""}, {strings.Repeat("x", MaxCommitMessage+1), ""}, {"a\x00b", ""},
+		// An escape sequence would play in the terminal of whoever reads
+		// the log; DEL and the C1 controls too (IMP-253).
+		{"a\x1b[2Jb", ""}, {"a\x08b", ""}, {"a\x7fb", ""}, {"a\u009bb", ""},
+		// A bidi override or isolate reorders what the reader sees; a
+		// line or paragraph separator ends a line git does not see.
+		{"a\u202eb", ""}, {"a\u2066b", ""}, {"a\u200fb", ""}, {"a\u2028b", ""}, {"a\u2029b", ""},
 	} {
 		if _, err := s.CommitNow(ctx, c.msg, c.tag); err == nil {
 			t.Errorf("CommitNow(%.20q, %q) accepted", c.msg, c.tag)
@@ -325,4 +331,19 @@ func TestCheckTagIsNoLooserThanGit(t *testing.T) {
 		t.Errorf("only %d names taken: the test asks git too little", taken)
 	}
 	t.Logf("%d of %d names taken, and by git too", taken, len(names))
+}
+
+// A message is text: a line end from a client, \r\n or \r, becomes \n;
+// the tab stays (IMP-253).
+func TestSync_CommitNowLineEnds(t *testing.T) {
+	requireGit(t)
+	dir := t.TempDir()
+	s := startSync(t, dir, nil)
+	writeFile(t, dir, "a.md", "a")
+	if _, err := s.CommitNow(context.Background(), "subject\r\n\r\nbody\twith a tab\rand more", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitOut(t, dir, "log", "-1", "--format=%B"); got != "subject\n\nbody\twith a tab\nand more" {
+		t.Errorf("message %q", got)
+	}
 }

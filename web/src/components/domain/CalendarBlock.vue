@@ -30,7 +30,7 @@ import { defineAsyncComponent, h, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { calendarTimes, forCalendar } from '@/api/calendar'
 import { useCalendarLabels } from './calendarLabels'
-import { useCalendarCatalog } from '@/composables/useCalendarCatalog'
+import { useExtraCatalog } from '@/composables/useExtraCatalog'
 import type { CalendarLoad, CalendarRange, CalendarTime } from 'plancia-calendar'
 
 // editable: the reader may change the note the block is written in;
@@ -41,7 +41,7 @@ const emit = defineEmits<{ link: [target: string]; edit: []; row: [path: string]
 const { t } = useI18n()
 const { labels, where } = useCalendarLabels()
 // The calendar's words come with it, out of the first load.
-const { ready } = useCalendarCatalog()
+const { ready } = useExtraCatalog('calendar')
 
 const showCode = ref(false)
 const failed = ref(false)

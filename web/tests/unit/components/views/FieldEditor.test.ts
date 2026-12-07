@@ -86,3 +86,15 @@ describe('FieldEditor in the reader\'s language (IMP-220, F-23)', () => {
     expect(m.findAll('label').map((l) => l.text())).toEqual(['poca', 'alta'])
   })
 })
+
+describe('FieldEditor, the focus', () => {
+  it('takes the focus once, not back at each option ticked', async () => {
+    const w = mountEditor(col('multi-select', { options: ['a', 'b', 'c'] }), [])
+    const boxes = w.findAll('input[type="checkbox"]')
+    expect(document.activeElement).toBe(boxes[0]!.element)
+    ;(boxes[2]!.element as HTMLInputElement).focus()
+    await boxes[2]!.setValue(true)
+    expect(document.activeElement).toBe(boxes[2]!.element)
+    w.unmount()
+  })
+})

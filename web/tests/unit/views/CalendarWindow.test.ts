@@ -110,7 +110,16 @@ vi.mock('@/api/calendarLinks', async (orig) => ({
   },
 }))
 vi.mock('@/stores/access', () => ({ useAccessStore: () => ({ canWrite: () => true }) }))
-vi.mock('@/composables/useSSE', () => ({ useSSE: () => ({ on: () => () => {} }) }))
+// The window's note events, for a test to fire.
+const sse = vi.hoisted(() => ({ note: (_p: { path?: string; action?: string }) => {} }))
+vi.mock('@/composables/useSSE', () => ({
+  useSSE: () => ({
+    on: (_topic: string, fn: typeof sse.note) => {
+      sse.note = fn
+      return () => {}
+    },
+  }),
+}))
 const windows = vi.hoisted(() => ({
   list: [] as { id: string; type: string; key: string }[],
   identify: vi.fn(),
@@ -267,6 +276,14 @@ describe('CalendarWindow (IMP-240, F2)', () => {
     ])
     expect(asked.reloads).toBe(reloads + 1)
     expect(updates).toHaveLength(0)
+  })
+
+  it('reads the times again after the event stream came back', async () => {
+    await mountAt(1)
+    const reloads = asked.reloads
+    sse.note({ action: 'resync' })
+    await settle()
+    expect(asked.reloads).toBe(reloads + 1)
   })
 
   it('adds the events of an .ics to the draft, and says what stayed out (F3)', async () => {

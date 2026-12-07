@@ -20,6 +20,8 @@ export interface User {
   totp_enrolled?: boolean
   /** Unused recovery codes; absent when two-factor is not enrolled. */
   recovery_codes_remaining?: number
+  /** Unused codes of a set from before v2.178.12 remain (IMP-250). */
+  recovery_codes_older?: boolean
   /** "ldap" when the directory owns the password: no change here. */
   auth_source?: string
 }
@@ -160,7 +162,10 @@ export const useAuthStore = defineStore('auth', {
 
     /** Track the recovery-code counter after an enrolment or a regeneration. */
     setRecoveryCodesRemaining(n: number) {
-      if (this.user) this.user.recovery_codes_remaining = n
+      if (!this.user) return
+      this.user.recovery_codes_remaining = n
+      // A set just made is never an older one.
+      this.user.recovery_codes_older = false
     },
 
     /** Raise the enrolment interstitial. Called by the API client when any
@@ -173,7 +178,10 @@ export const useAuthStore = defineStore('auth', {
     setEnrolled(v: boolean) {
       if (!this.user) return
       this.user.totp_enrolled = v
-      if (!v) this.user.recovery_codes_remaining = undefined
+      if (!v) {
+        this.user.recovery_codes_remaining = undefined
+        this.user.recovery_codes_older = undefined
+      }
     },
 
     async refresh() {

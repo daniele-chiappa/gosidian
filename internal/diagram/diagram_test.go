@@ -193,3 +193,27 @@ func TestTwins(t *testing.T) {
 		t.Errorf("far twin: %+v", tw)
 	}
 }
+
+// The problems of a position come in the order of its fields: they came in
+// a map's order, x before y or after it from one read to the next.
+func TestParse_PositionProblemsInOrder(t *testing.T) {
+	src := "kind: matrix\nx: effort\ny: value\nitems:\n  - label: a\n" +
+		"layout:\n  a: {x: no, y: no, w: no, h: no}\n"
+	var first string
+	for range 50 {
+		_, problems := Parse(src)
+		var got []string
+		for _, p := range problems {
+			got = append(got, p.Msg)
+		}
+		s := strings.Join(got, "; ")
+		if first == "" {
+			first = s
+			if !strings.Contains(s, "has x, from 0 to 1; an item has y") {
+				t.Fatalf("problems: %s", s)
+			}
+		} else if s != first {
+			t.Fatalf("problems changed order:\n%s\n%s", first, s)
+		}
+	}
+}

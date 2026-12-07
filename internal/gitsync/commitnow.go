@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -20,6 +21,23 @@ var ErrDisabled = errors.New("git sync is off")
 
 // MaxCommitMessage caps the message of CommitNow, in bytes.
 const MaxCommitMessage = 8 << 10
+
+// messageText makes the message of a commit or a tag (CommitNow, TagNote):
+// a line end from a client, \r\n or \r, becomes \n, and the ends are
+// trimmed. ok is false when it is not text: invalid UTF-8, a control
+// character other than the line end and the tab, NUL included, a bidi
+// control or a Unicode line or paragraph separator. An escape sequence
+// would play in the terminal of whoever reads the log; a bidi override
+// reorders what the reader sees, and a separator ends a line that git does
+// not see (IMP-253).
+func messageText(message string) (text string, ok bool) {
+	text = strings.TrimSpace(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(message))
+	ok = utf8.ValidString(text) && !strings.ContainsFunc(text, func(r rune) bool {
+		return unicode.IsControl(r) && r != '\n' && r != '\t' ||
+			unicode.Is(unicode.Bidi_Control, r) || r == '\u2028' || r == '\u2029'
+	})
+	return text, ok
+}
 
 // CommitResult is what CommitNow did.
 type CommitResult struct {
@@ -48,14 +66,14 @@ func (s *Sync) CommitNow(ctx context.Context, message, tag string) (CommitResult
 	if !s.cfg.Enabled {
 		return CommitResult{}, ErrDisabled
 	}
-	message = strings.TrimSpace(message)
+	message, text := messageText(message)
 	switch {
 	case message == "":
 		return CommitResult{}, errors.New("the commit message is empty")
 	case len(message) > MaxCommitMessage:
 		return CommitResult{}, fmt.Errorf("the commit message is %d bytes, at most %d", len(message), MaxCommitMessage)
-	case strings.ContainsRune(message, 0) || !utf8.ValidString(message):
-		return CommitResult{}, errors.New("the commit message is not text")
+	case !text:
+		return CommitResult{}, errors.New("the commit message is not text: a control character other than the line end and the tab, or invalid UTF-8")
 	}
 	if tag != "" {
 		if err := CheckTag(tag); err != nil {
