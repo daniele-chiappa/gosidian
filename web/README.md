@@ -72,8 +72,9 @@ worked out by the server alone.
 
 ## Auth model
 
-The SPA holds a Bearer token in `localStorage` (`gosidian.auth`). Axios
-attaches it to every `/api/v1/*` request. CSP is strict (no
+The SPA holds a Bearer token in `localStorage` (`gosidian.auth`). The API
+client (`src/api/client.ts`, on fetch) attaches it to every `/api/v1/*`
+request. CSP is strict (no
 `unsafe-inline`/`unsafe-eval` in `script-src`), markdown rendering
 passes through DOMPurify, and `npm audit` runs in CI.
 

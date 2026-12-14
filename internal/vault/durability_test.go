@@ -1,9 +1,12 @@
 package vault
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -170,5 +173,25 @@ func TestDurability_AFolderSyncThatFailsLeavesTheWriteDone(t *testing.T) {
 	}
 	if _, err := os.Stat(abs); !os.IsNotExist(err) {
 		t.Errorf("the note was written again after its folder sync: %v", err)
+	}
+}
+
+// The log line of a folder sync that fails quotes the note's path: a name
+// with a line end does not write a second line into the server's log.
+func TestDurability_AFolderSyncThatFailsLogsOneLine(t *testing.T) {
+	orig, out := syncDir, log.Writer()
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { syncDir = orig; log.SetOutput(out) })
+	v := newTestVault(t)
+	syncDir = func(string) error { return syscall.EIO }
+	if err := v.Save("p/a\nvault: forged.md", []byte("# a")); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got := buf.String()
+	for _, line := range strings.Split(strings.TrimSuffix(got, "\n"), "\n") {
+		if !strings.Contains(line, `a\nvault: forged.md" is written, but its folder is not synced`) {
+			t.Errorf("log line %q, want the path quoted, in one line", line)
+		}
 	}
 }

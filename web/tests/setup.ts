@@ -7,11 +7,11 @@
 import { afterAll, afterEach, beforeEach } from 'vitest'
 
 // A unit test never talks to a server (IMP-235). A request that reaches
-// happy-dom's XMLHttpRequest (axios) or fetch over http is a mock gone
+// happy-dom's fetch or XMLHttpRequest (the uploads with progress) over http is a mock gone
 // missing: it is refused at once, and the test fails naming it, where it
 // used to go out to localhost:3000 and print an ECONNREFUSED after the
-// test had passed. A test that stubs fetch, or gives axios its own
-// adapter, never gets here.
+// test had passed. A test that stubs fetch or XMLHttpRequest never gets
+// here.
 const reached: string[] = []
 const overHttp = (url: string) => new URL(url, window.location.href).protocol.startsWith('http')
 

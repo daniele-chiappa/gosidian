@@ -386,7 +386,7 @@ func writeInDir(abs string, content []byte, durable bool) error {
 	if durable {
 		for _, d := range dirs {
 			if err := syncDir(d); err != nil {
-				log.Printf("vault: %s is written, but its folder is not synced: %v", abs, err)
+				log.Printf("vault: %q is written, but its folder is not synced: %v", abs, err)
 			}
 		}
 	}

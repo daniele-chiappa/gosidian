@@ -13,7 +13,7 @@
  */
 import { computed, inject, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import axios from 'axios'
+import { isHttpError } from '@/api/httpError'
 import { useWindowsStore, type OpenSpec } from 'plancia'
 import { createNote } from '@/api/notes'
 import type { ViewBoardState } from '@/api/preview'
@@ -99,7 +99,7 @@ async function create() {
     adding.value = false
   } catch (e) {
     const reason =
-      axios.isAxiosError(e) && e.response
+      isHttpError(e) && e.response
         ? String((e.response.data as { error?: { message?: string } })?.error?.message ?? e.response.status)
         : String(e)
     message.value = t('board.head.create_failed', { reason })

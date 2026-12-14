@@ -10,6 +10,110 @@ This file is the single source for per-release notes — each GitHub Release
 pulls its body from the matching section below. There are no separate
 `RELEASE_NOTES_*` files.
 
+## [2.186.2] — 2026-12-14 — "a lighter web UI, one stream for its tabs"
+
+The releases from 2.185.1 to 2.186.2 in one: a web UI whose first load is
+about 21 KB lighter, 14%, with its API client on fetch and most of its
+messages sent as plain text; the tabs of a session sharing one event
+stream, so that a sixth tab opens over HTTP/1.1; the open mode's guest let
+in; a language never chosen that follows the operator's default; the
+presets on the plugins of 2026-12-07, with notify rewritten in Go. Pull
+the image and restart; nothing to migrate. In the agents preset, notify
+0.3.0 asks for an accept (`gosidian plugin accept --pending`); the rag
+preset pins the new SHAs of docling, images and chat.
+
+### Security
+- **A note's name cannot forge a line of the server's log**: the log line
+  of a folder sync that fails, added with the folder's fsync in 2.185.0,
+  printed the note's path as it is, and a note's name may hold a line
+  end: `a\nvault: …` wrote a second line of the server's own making. The
+  path is now quoted, as slog quotes an attribute.
+- **The presets on the plugins of 2026-12-07**
+  ([deployment](docs/deployment.md#presets)): chat 0.5.7, database 0.6.7,
+  images 0.2.7 and storage 0.2.9 take mcp-go 1.6.0 (GO-2026-6911), and
+  database bounds a request to its `/mcp` by its own limits, where mcp-go
+  would have refused an upsert past 4 MiB; exec 0.1.8 and preview 0.1.8
+  take the MCP SDK 1.32.2; docling 0.5.9 takes docling 2.150.1, whose
+  text read from a PDF comes closer to its reference on our conversion
+  bench. The manifests change in version and SHA only: the rag preset
+  pins the new SHAs of docling, images and chat.
+
+### Changed
+- **notify 0.3.0 in the agents preset, rewritten in Go**: the same
+  manifest but for the version, the same nodes, settings, messages and
+  state on its volume, from an image of about 40 MB instead of 296 MB,
+  with mcp-go and no Node. Pull it and accept it
+  (`gosidian plugin accept --pending`).
+- **The web UI's first load is 17.5 KB gzip lighter, 12%**: its API client
+  is on fetch, without axios, which went in the first load whole. The
+  calls, the 401 to the sign-in, the password and enrolment gates and the
+  etag conflict are the same; the pieces of an upload in the IN folder go
+  by XMLHttpRequest, which tells their progress. A failed download now
+  says the server's reason, where it gave only the status. Four pieces of
+  the first load (the catalogs' loader, Vue Router, the web UI's routes,
+  Vue's DOM runtime) come in the main one: fewer requests at the first
+  visit.
+- **The web UI's catalogues are 3.7 KB gzip lighter in the first load**: a
+  message with no parameter, link or plural, 1,421 of the 1,658 in
+  English, went in the build as the tree vue-i18n compiles, around the one
+  text it holds; it goes as the text, which the web UI's runtime, without
+  the message compiler, shows as it is. Less to download and to parse at
+  the start; the texts are the same.
+
+### Fixed
+- **The open mode's guest gets in**: with `GOSIDIAN_OPEN_MODE=readonly`
+  the web UI sent the guest to the sign-in at every load, even for a note
+  of a public project, since open mode came: the first navigation ran
+  before the web UI had asked the server whether it runs open mode. It now
+  waits for the answer, at most 3 s, when there is no session. A page that
+  needs an account, such as a client's consent, still sends the guest to
+  sign in, and the way back leads to the notes it read; with open mode
+  turned off meanwhile, the guest is one no more.
+- **The sixth tab opens**: each tab held its own event stream, and a
+  browser opens six connections to an address over HTTP/1.1, so with five
+  tabs open the sixth stayed blank, and in Chromium the other tabs'
+  requests waited too. The tabs of a session now share one stream: the
+  tabs agree on which one holds it, and it passes its events on; when that
+  tab closes, or stops answering, another takes it over and every tab
+  reloads what it shows. A server behind a TLS proxy that speaks HTTP/2
+  ([deployment](docs/deployment.md#reverse-proxy--tls)) did not have the
+  limit. Browsers without BroadcastChannel keep a stream a tab.
+- **A language never chosen follows the operator's default**: the first
+  visit stored the default as the browser's language, as if chosen, and a
+  later change of `i18n.default_lang` never reached that browser. A
+  language picked in the Settings stays; one stored before this release
+  and other than today's default counts as picked, so nobody's language
+  changes with the update.
+- **The Query window's suggestions hold beside a note**: a note's headings
+  have ids, and a heading such as `## Query fields` took the id of the
+  Query window's fields' suggestions. In the strip, with such a note open
+  left of the window, the fields gave no suggestions and their labels
+  named nothing. The window's ids are now its own.
+- **A plugin's app keeps what it has not saved when the language
+  changes**: the frame's address named the web UI's language, so changing
+  it reloaded the app (the page layout editor, the office, the watch) and
+  lost its unsaved work. The address keeps the language the app opened
+  in, until it is reloaded; the office's and the watch's apps take the new
+  one through their bridge, as they did, and the layout editor at its next
+  opening.
+- **The IN window's list stays where it was when the folder changes**:
+  every change of the IN folder (a file uploaded, a run's status) and
+  every action on its files loaded the list from its first page again,
+  500 files: a folder scrolled past More lost its place and the files
+  shown below it. The list now loads as many files as it showed, page
+  after page past 5,000, and the page a More is asking too. More waits for
+  a load on its way: clicked during one, it could add the page after the
+  old list's end, leaving out the files uploaded meanwhile.
+- **A file of a source read during the source's first listing is found**:
+  the first listing of a source just bound wrote its files into the IN
+  folder's state, then the source's row, by which a read finds a folder a
+  source's: a read, a download or a pipeline step that opened one of those
+  files in between looked for it on the disk, and did not find it. The
+  folder is the source's from before its first listing, and shows as
+  checking until the listing ends; a first listing that fails leaves
+  neither the folder nor a file of it, and its error is the binding's, as
+  before.
+
 ## [2.185.0] — 2026-12-07 — "charts in the views, settings in tabs"
 
 The releases from 2.178.16 to 2.185.0 in one: charts drawn from the notes

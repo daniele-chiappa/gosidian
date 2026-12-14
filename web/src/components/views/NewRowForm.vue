@@ -13,7 +13,7 @@
  */
 import { computed, inject, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import axios from 'axios'
+import { isHttpError } from '@/api/httpError'
 import { useWindowsStore, type OpenSpec } from 'plancia'
 import { createRow, getNewRow, type FieldValue, type NewRow } from '@/api/notes'
 import type { ViewColumn } from '@/api/preview'
@@ -100,7 +100,7 @@ function toggle(field: string, opt: string, on: boolean) {
 }
 
 function failure(e: unknown): string {
-  if (axios.isAxiosError(e) && e.response) {
+  if (isHttpError(e) && e.response) {
     const err = (
       e.response.data as { error?: { message?: string; details?: Record<string, unknown> } }
     )?.error

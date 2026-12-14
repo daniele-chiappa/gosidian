@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
-import { AxiosError, AxiosHeaders } from 'axios'
+import { HttpError } from '@/api/httpError'
 import enUI from '@catalogs/ui.en.json'
 import itUI from '@catalogs/ui.it.json'
 import { i18n as appI18n } from '@/locales'
@@ -49,13 +49,11 @@ function mountTable(v = view()) {
 }
 
 function httpError(status: number, error: unknown) {
-  return new AxiosError('failed', String(status), undefined, undefined, {
+  return new HttpError('failed', {
     status,
-    statusText: '',
     headers: {},
-    config: { headers: new AxiosHeaders() },
     data: { error },
-  })
+  }, String(status))
 }
 
 // The status cell's text as seen: without what only a screen reader gets.

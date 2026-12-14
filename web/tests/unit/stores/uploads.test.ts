@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios'
+import { HttpError } from '@/api/httpError'
 import type { UploadFileInfo, UploadInfo } from '@/api/inUpload'
 
 vi.mock('@/api/inUpload', () => ({
@@ -28,9 +28,9 @@ function info(files: Partial<UploadFileInfo>[], extra: Partial<UploadInfo> = {})
   }
 }
 
-function httpError(status: number, data: unknown = {}): AxiosError {
-  const res = { status, data, statusText: '', headers: {}, config: { headers: new AxiosHeaders() } } as AxiosResponse
-  return new AxiosError('failed', 'ERR_BAD_RESPONSE', res.config, null, res)
+function httpError(status: number, data: unknown = {}): HttpError {
+  const res = { status, data, headers: {} }
+  return new HttpError('failed', res, 'ERR_BAD_RESPONSE')
 }
 
 /** putPiece answering as a server would, from what it was sent. */
@@ -83,7 +83,7 @@ describe('uploads store (IMP-172 phase 5)', () => {
     const store = useUploadsStore()
     vi.mocked(openUpload).mockResolvedValue(info([{ path: 'a', size: 10 }]))
     vi.mocked(putPiece)
-      .mockRejectedValueOnce(new AxiosError('Network Error', 'ERR_NETWORK'))
+      .mockRejectedValueOnce(new HttpError('Network Error', undefined, 'ERR_NETWORK'))
       // The server kept 3 bytes of the piece the network lost.
       .mockRejectedValueOnce(httpError(409, { error: { details: { received: 3 } } }))
       .mockImplementation(async (_p, _id, n, offset, piece) => {
@@ -149,7 +149,7 @@ describe('uploads store (IMP-172 phase 5)', () => {
     const store = useUploadsStore()
     vi.mocked(openUpload).mockResolvedValue(info([{ path: 'a', size: 4 }]))
     vi.mocked(putPiece).mockImplementationOnce((_p, _id, _n, _o, _b, opts) => new Promise((_, reject) => {
-      opts?.signal?.addEventListener('abort', () => reject(new AxiosError('canceled', AxiosError.ERR_CANCELED)))
+      opts?.signal?.addEventListener('abort', () => reject(new HttpError('canceled', undefined, 'ERR_CANCELED')))
     }))
     const job = (await store.add('p', '', [{ file: file('a', 4), path: 'a' }]))!
     store.pause(job.key)

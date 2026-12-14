@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
-import { AxiosError, AxiosHeaders } from 'axios'
+import { HttpError } from '@/api/httpError'
 import { defineComponent, h } from 'vue'
 import enUI from '@catalogs/ui.en.json'
 // Loaded before the tests: the mocks below import it again, then at once.
@@ -48,13 +48,11 @@ vi.mock('@/api/notes', () => ({
   updateNote: async (path: string, body: { content: string; ifMatch?: string }) => {
     if (refuse) {
       refuse = false
-      throw new AxiosError('412', '412', undefined, undefined, {
+      throw new HttpError('412', {
         status: 412,
-        statusText: 'Precondition Failed',
         data: { error: { code: 'concurrency.etag_mismatch' } },
         headers: {},
-        config: { headers: new AxiosHeaders() },
-      })
+      }, '412')
     }
     updates.push(body)
     remote = { content: body.content, etag: `e${updates.length + 1}` }

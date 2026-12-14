@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
-import { useAuthStore } from '@/stores/auth'
+import { openModeKnown, useAuthStore } from '@/stores/auth'
 
 /** Build a `/?w=&f=` redirect that opens a single window for a cold deep-link.
  *  In-app navigation never goes through here — it calls the windows store
@@ -84,10 +84,14 @@ export const router = createRouter({
   routes,
 })
 
-router.beforeEach((to, from) => {
+router.beforeEach(async (to, from) => {
   const auth = useAuthStore()
   const requires = to.matched.some((r) => r.meta.requiresAuth !== false)
 
+  // The first navigation starts before the boot has asked whether the
+  // server runs open mode: without a session it waits for the answer, or
+  // the guest went to the login page at every load (BUG-018).
+  if (requires && !auth.isAuthenticated && !auth.isAnonymous) await openModeKnown
   if (requires && !auth.isAuthenticated && !auth.isAnonymous) {
     return {
       name: 'login',

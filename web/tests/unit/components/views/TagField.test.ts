@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
-import { AxiosError, AxiosHeaders } from 'axios'
+import { HttpError } from '@/api/httpError'
 import enUI from '@catalogs/ui.en.json'
 import itUI from '@catalogs/ui.it.json'
 
@@ -138,13 +138,11 @@ describe('TagField (IMP-223)', () => {
 
   it('puts back the tags of now and says so when someone changed them meanwhile', async () => {
     patch.mockRejectedValue(
-      new AxiosError('conflict', '409', undefined, undefined, {
+      new HttpError('conflict', {
         status: 409,
         data: { error: { details: { fields: { tags: ['p', 'other'] } } } },
-        statusText: '',
         headers: {},
-        config: { headers: new AxiosHeaders() },
-      }),
+      }, '409'),
     )
     const w = mountField()
     await input(w).setValue('new')
@@ -155,13 +153,11 @@ describe('TagField (IMP-223)', () => {
   })
 
   it('drops the changes queued behind one refused, and writes none of them', async () => {
-    const conflict = new AxiosError('conflict', '409', undefined, undefined, {
+    const conflict = new HttpError('conflict', {
       status: 409,
       data: { error: { details: { fields: { tags: ['p', 'type:note', 'theirs'] } } } },
-      statusText: '',
       headers: {},
-      config: { headers: new AxiosHeaders() },
-    })
+    }, '409')
     let refuse: (e: unknown) => void = () => {}
     patch.mockReturnValueOnce(new Promise((_, r) => (refuse = r)))
     const w = mountField()

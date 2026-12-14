@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import enUI from '@catalogs/ui.en.json'
+import itUI from '@catalogs/ui.it.json'
 
 vi.mock('@/api/notes', () => ({ getNote: vi.fn() }))
 vi.mock('@/composables/useSSE', () => ({ useSSE: () => ({ on: vi.fn(() => () => {}), off: vi.fn() }) }))
@@ -167,6 +168,52 @@ describe('PluginAppWindow', () => {
       expect(w.find('[data-app-problem]').text()).toContain(says)
       w.unmount()
     }
+  })
+
+  // The web UI's language changed while an app is open: the frame's address
+  // changed with it, the frame reloaded and lost what the app had not saved.
+  // The address keeps the language the app opened in; the office's and the
+  // tools' apps hear the new one through their bridge.
+  it.each([
+    ['layout', '---\ntype: layout\n---\n'],
+    ['office', '---\ntype: team\n---\n'],
+    ['tools', '---\ntype: zepp\n---\n'],
+  ])('keeps the %s app open, as it is, when the language changes', async (_, content) => {
+    vi.mocked(listPluginApps).mockResolvedValue([layoutApp, officeApp, watchApp])
+    vi.mocked(getNote).mockResolvedValue(note(content))
+    const langs = createI18n({ legacy: false, locale: 'en', messages: { en: enUI, it: itUI } })
+    const w = mount(PluginAppWindow, {
+      props: { path: 'rivista/n1.md' },
+      global: { plugins: [langs] },
+      attachTo: document.body,
+    })
+    await flushPromises()
+    const frame = () => w.find('iframe[data-app-frame]')
+    const before = frame().attributes('src')
+    expect(new URL(before!).searchParams.get('lang')).toBe('en')
+    langs.global.locale.value = 'it'
+    await flushPromises()
+    expect(frame().attributes('src')).toBe(before)
+    w.unmount()
+  })
+
+  // A design opened by its address: the window is set up before the web UI
+  // takes the operator's language, and the app opens in that one.
+  it('opens the app in the language of when it is found, not of the window set up', async () => {
+    let release: (a: PluginApp[]) => void = () => {}
+    vi.mocked(listPluginApps).mockReturnValueOnce(new Promise((r) => (release = r)))
+    const langs = createI18n({ legacy: false, locale: 'en', messages: { en: enUI, it: itUI } })
+    const w = mount(PluginAppWindow, {
+      props: { path: 'rivista/n1.md' },
+      global: { plugins: [langs] },
+      attachTo: document.body,
+    })
+    langs.global.locale.value = 'it'
+    release([layoutApp])
+    await flushPromises()
+    const src = new URL(w.find('iframe[data-app-frame]').attributes('src')!)
+    expect(src.searchParams.get('lang')).toBe('it')
+    w.unmount()
   })
 
   // IMP-256: an app that reads its plugin's tools, through the window.

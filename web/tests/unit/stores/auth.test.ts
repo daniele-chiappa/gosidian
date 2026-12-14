@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 
 // The store talks to /api/v1 via window.fetch (it can't import the
-// axios client without creating a cycle). We swap fetch for a mock
+// API client without creating a cycle). We swap fetch for a mock
 // per spec.
 function mockFetchOnce(response: { ok: boolean; status?: number; body: unknown }) {
   const fn = vi.fn().mockResolvedValue({

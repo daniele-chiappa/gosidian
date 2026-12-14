@@ -104,12 +104,16 @@ const readersSee = computed(() =>
 )
 const refuse = () => Promise.reject(new Error(t('plugin_app.read_only_refused')))
 
+// The language the app opened in, in its address: a change of the web UI's
+// language reloaded the frame and lost what the app had not saved. A reload
+// takes the language of then.
+const appLang = ref(String(locale.value))
 const src = computed(() => {
   if (!app.value) return ''
   const q = new URLSearchParams({
     host: 'gosidian',
     origin: window.location.origin,
-    lang: String(locale.value),
+    lang: appLang.value,
   })
   return `${app.value.url}?${q}`
 })
@@ -381,6 +385,7 @@ function overwrite() {
 
 async function reload() {
   bridge.forget()
+  appLang.value = String(locale.value)
   frameKey.value++
   await nextTick()
   frame.value?.focus()
@@ -408,7 +413,12 @@ onMounted(async () => {
       problem.value = t('plugin_app.unknown_bridge', { bridge: found.bridge })
     else if (found.status !== 'ok')
       problem.value = t('plugin_app.not_ok', { plugin: found.plugin, status: found.status })
-    else app.value = found
+    else {
+      // The language of now: the window may have been set up before the
+      // web UI took the operator's default (a design opened by its address).
+      appLang.value = String(locale.value)
+      app.value = found
+    }
   } catch (e) {
     problem.value = errorText(e, t)
   }

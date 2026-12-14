@@ -418,7 +418,15 @@ func (s *Service) checkSource(ctx context.Context, src Sources, b Binding) {
 		known = false
 	}
 	if !known {
+		// The folder is the source's before its first file is listed: a
+		// read, an upload or a local scan finds it a source's folder by this
+		// row, and the files came before it (BUG-167). Not checked yet, it
+		// shows as checking.
 		row = SourceRow{Project: b.Project, Folder: b.Folder, Source: b.ID()}
+		if err := s.store.setSourceRow(row); err != nil {
+			fail(err)
+			return
+		}
 	}
 	var changed bool
 	if info.Changes && row.Cursor != "" && now.Sub(row.Listed) < fullListEvery {
@@ -431,6 +439,13 @@ func (s *Service) checkSource(ctx context.Context, src Sources, b Binding) {
 		changed, err = s.listSource(cctx, sess, b, &row, info.Changes)
 	}
 	if err != nil {
+		if !known {
+			// A first listing that fails takes the folder back, with what
+			// it listed: the error is the binding's, as before the row.
+			if derr := s.store.dropSource(b.Project, b.Folder); derr != nil {
+				s.opts.Log.Warn("IN: a source's first listing, undone", "project", b.Project, "folder", b.Folder, "err", derr)
+			}
+		}
 		fail(err)
 		return
 	}

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
-import { AxiosError, AxiosHeaders } from 'axios'
+import { HttpError } from '@/api/httpError'
 import enUI from '@catalogs/ui.en.json'
 import type { Piece } from '@/api/layouts'
 
@@ -72,13 +72,11 @@ function mountEditor(piece: Piece, more: Record<string, unknown> = {}) {
   return { w, props }
 }
 const conflict = () =>
-  new AxiosError('x', '409', undefined, undefined, {
+  new HttpError('x', {
     status: 409,
     data: {},
-    statusText: '',
     headers: {},
-    config: { headers: new AxiosHeaders() },
-  })
+  }, '409')
 
 describe('PieceEditor (IMP-228)', () => {
   beforeEach(() => {

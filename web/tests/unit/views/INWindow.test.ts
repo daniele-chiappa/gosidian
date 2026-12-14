@@ -215,6 +215,83 @@ describe('INWindow (IMP-172)', () => {
     }
   })
 
+  // The list went back to its first page at every event (an upload, a run)
+  // and after an action: a folder scrolled past More lost its place.
+  it('keeps the pages More added when it reloads, after an event or an action', async () => {
+    const many = (n: number, from = 0) =>
+      Array.from({ length: n }, (_, i) => file(`p/IN/f${String(from + i).padStart(4, '0')}.pdf`))
+    vi.mocked(listIN).mockReset().mockResolvedValueOnce(listing({ files: many(500), next: 'c500' }))
+    const w = await mountWindow()
+    vi.mocked(listIN).mockResolvedValueOnce(listing({ files: many(3, 500), next: '' }))
+    await w.find('[data-in-more]').trigger('click')
+    await flushPromises()
+    expect(w.findAll('[data-in-file]')).toHaveLength(503)
+
+    vi.useFakeTimers()
+    try {
+      const calls = vi.mocked(listIN).mock.calls.length
+      vi.mocked(listIN).mockResolvedValueOnce(listing({ files: many(503), next: '' }))
+      sseListeners.get('tree')!({ action: 'in', project: 'p' })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(vi.mocked(listIN).mock.calls.slice(calls)).toEqual([['p', expect.objectContaining({ cursor: '', limit: 503 })]])
+      expect(w.findAll('[data-in-file]')).toHaveLength(503)
+      expect(w.find('[data-in-more]').exists()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+
+    // A page shorter than asked (the server's largest is 5,000): the rest
+    // from its cursor, until the list has what it showed.
+    const calls = vi.mocked(listIN).mock.calls.length
+    vi.mocked(listIN)
+      .mockResolvedValueOnce(listing({ files: many(500), next: 'c500' }))
+      .mockResolvedValueOnce(listing({ files: many(3, 500), next: '' }))
+    await w.find('[data-in-file="p/IN/f0000.pdf"] [data-in-select]').setValue(true)
+    await w.find('[data-in-action="delete"]').trigger('click')
+    await flushPromises()
+    expect(vi.mocked(listIN).mock.calls.slice(calls)).toEqual([
+      ['p', expect.objectContaining({ cursor: '', limit: 503 })],
+      ['p', expect.objectContaining({ cursor: 'c500', limit: undefined })],
+    ])
+    expect(w.findAll('[data-in-file]')).toHaveLength(503)
+  })
+
+  // More and a reload at once: the reload dropped More's page and the click,
+  // and a More during a reload added the page after the old cursor.
+  it('asks the page of a More on its way in the reload, and no More during a load', async () => {
+    const many = (n: number, from = 0) =>
+      Array.from({ length: n }, (_, i) => file(`p/IN/g${String(from + i).padStart(4, '0')}.pdf`))
+    vi.mocked(listIN).mockReset().mockResolvedValueOnce(listing({ files: many(500), next: 'c500' }))
+    const w = await mountWindow()
+    vi.useFakeTimers()
+    try {
+      // A More on its way when the folder changes.
+      let releaseMore: (l: INListing) => void = () => {}
+      vi.mocked(listIN).mockReturnValueOnce(new Promise((r) => (releaseMore = r)))
+      await w.find('[data-in-more]').trigger('click')
+      const calls = vi.mocked(listIN).mock.calls.length
+      let releaseLoad: (l: INListing) => void = () => {}
+      vi.mocked(listIN).mockReturnValueOnce(new Promise((r) => (releaseLoad = r)))
+      sseListeners.get('tree')!({ action: 'in', project: 'p' })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(vi.mocked(listIN).mock.calls.slice(calls)).toEqual([['p', expect.objectContaining({ cursor: '', limit: 1000 })]])
+      releaseMore(listing({ files: many(500, 500), next: 'c1000' }))
+      await flushPromises()
+
+      // During the load, More waits for it.
+      expect(w.find('[data-in-more]').attributes('disabled')).toBeDefined()
+      await w.find('[data-in-more]').trigger('click')
+      expect(vi.mocked(listIN).mock.calls.length).toBe(calls + 1)
+
+      releaseLoad(listing({ files: many(1000), next: 'c1000' }))
+      await flushPromises()
+      expect(w.findAll('[data-in-file]')).toHaveLength(1000)
+      expect(w.find('[data-in-more]').attributes('disabled')).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('reloads while its IN folder changes without a pause (BUG-146)', async () => {
     vi.useFakeTimers()
     try {

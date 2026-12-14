@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
-import { AxiosError, AxiosHeaders } from 'axios'
+import { HttpError } from '@/api/httpError'
 import enUI from '@catalogs/ui.en.json'
 import itUI from '@catalogs/ui.it.json'
 import type { ViewData } from '@/api/preview'
@@ -142,13 +142,11 @@ describe('ViewBoard', () => {
   })
 
   it('puts a card back where it now is when it was moved meanwhile', async () => {
-    const conflict = new AxiosError('failed', '409', undefined, undefined, {
+    const conflict = new HttpError('failed', {
       status: 409,
-      statusText: '',
       headers: {},
-      config: { headers: new AxiosHeaders() },
       data: { error: { details: { fields: { status: 'done' } } } },
-    })
+    }, '409')
     patch.mockImplementation(async () => {
       throw conflict
     })
@@ -354,24 +352,22 @@ describe('ViewBoard of a board block', () => {
     expect(announce).toHaveBeenLastCalledWith('Moved to Analisi, place 2')
 
     vi.mocked(announce).mockClear()
-    patch.mockRejectedValue(new AxiosError('failed', '500'))
+    patch.mockRejectedValue(new HttpError('failed', undefined, '500'))
     await moveWithMenu(w, 'p/tasks/b.md', 'Analisi')
     expect(announce).not.toHaveBeenCalled()
   })
 
   it('puts the card back in its place when the move is refused', async () => {
-    const refused = new AxiosError('failed', '422', undefined, undefined, {
+    const refused = new HttpError('failed', {
       status: 422,
-      statusText: '',
       headers: {},
-      config: { headers: new AxiosHeaders() },
       data: {
         error: {
           message:
             'the column Analisi of p/board.md holds 1 cards, its wip: finish or move one of them first',
         },
       },
-    })
+    }, '422')
     patch.mockImplementation(async () => {
       throw refused
     })
@@ -385,13 +381,11 @@ describe('ViewBoard of a board block', () => {
   })
 
   it('keeps the view drawn meanwhile when a move is refused', async () => {
-    const refused = new AxiosError('failed', '422', undefined, undefined, {
+    const refused = new HttpError('failed', {
       status: 422,
-      statusText: '',
       headers: {},
-      config: { headers: new AxiosHeaders() },
       data: { error: { message: 'refused' } },
-    })
+    }, '422')
     let refuse: (e: unknown) => void = () => {}
     patch.mockReturnValueOnce(new Promise((_, r) => (refuse = r)))
     const w = mountBoard(cards())
@@ -448,7 +442,7 @@ describe('ViewBoard, the focus on the card moved (IMP-217, F-04)', () => {
   })
 
   it('puts it on the card put back when the move is refused', async () => {
-    patch.mockRejectedValue(new AxiosError('failed', '500'))
+    patch.mockRejectedValue(new HttpError('failed', undefined, '500'))
     const w = mountBoard(cards(), document.body)
     await moveWithMenu(w, 'p/tasks/a.md', 'Analisi')
     expect(titles(w, 'Pronto')).toEqual(['A', 'B'])

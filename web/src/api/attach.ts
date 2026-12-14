@@ -17,9 +17,6 @@ export async function attachFile(file: File, project?: string): Promise<AttachRe
   form.append('file', file)
   const params: Record<string, string> = {}
   if (project) params.project = project
-  const { data } = await client.post<AttachResponse>('/attach', form, {
-    params,
-    headers: { 'Content-Type': 'multipart/form-data' },
-  })
+  const { data } = await client.post<AttachResponse>('/attach', form, { params })
   return data
 }

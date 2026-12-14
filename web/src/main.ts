@@ -4,7 +4,7 @@ import piniaPersist from 'pinia-plugin-persistedstate'
 import App from './App.vue'
 import { router } from './router'
 import { i18n, loadLocale } from './locales'
-import { useAuthStore } from './stores/auth'
+import { settleOpenMode, useAuthStore } from './stores/auth'
 import { getVersion } from './api/version'
 import './styles/tokens.css'
 import './styles/tailwind.css'
@@ -44,6 +44,8 @@ async function boot() {
     if (v?.open_mode) auth.setAnonymous()
     else if (auth.user?.id === 'anonymous') auth.clear()
   }
+  // The router's first navigation waits for this (see openModeKnown).
+  settleOpenMode()
   // The stored language's catalogue before the first paint (IMP-220,
   // F-20): German, Spanish and French are chunks of their own.
   await loadLocale(storedLocale()).catch(() => {})

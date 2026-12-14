@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { createPinia, setActivePinia } from 'pinia'
-import { AxiosError, AxiosHeaders } from 'axios'
+import { HttpError } from '@/api/httpError'
 import enUI from '@catalogs/ui.en.json'
 import type { Note } from '@/api/notes'
 
@@ -180,13 +180,11 @@ describe('NoteCreateView, a name already taken (IMP-220, F-24)', () => {
 
   it('says which file exists, under the name, and not the server\'s English', async () => {
     vi.mocked(createNote).mockRejectedValue(
-      new AxiosError('conflict', '409', undefined, undefined, {
+      new HttpError('conflict', {
         status: 409,
-        statusText: 'Conflict',
         headers: {},
-        config: { headers: new AxiosHeaders() },
         data: { error: { code: 'resource.conflict', message: 'note already exists' } },
-      }),
+      }, '409'),
     )
     const { w } = mountForm()
     const nameField = w.find('input[type="text"]')

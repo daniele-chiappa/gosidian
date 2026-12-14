@@ -1,4 +1,4 @@
-import axios from 'axios'
+import { isHttpError } from '@/api/httpError'
 import { patchFrontmatter, type FieldValue, type PatchFrontmatterBody } from '@/api/notes'
 import type { ViewColumn } from '@/api/preview'
 import { shownValue, toChange, type Change } from './cellValue'
@@ -95,7 +95,7 @@ export async function commitField(
 }
 
 function failure(e: unknown, col: ViewColumn, t: T): SaveResult {
-  if (axios.isAxiosError(e) && e.response) {
+  if (isHttpError(e) && e.response) {
     const err = (
       e.response.data as { error?: { message?: string; details?: Record<string, unknown> } }
     )?.error

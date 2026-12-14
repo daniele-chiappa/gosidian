@@ -16,7 +16,7 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useDebounceFn } from '@vueuse/core'
-import axios from 'axios'
+import { isHttpError } from '@/api/httpError'
 import { ImagePlus } from 'lucide-vue-next'
 import { vaultFileHref, type Piece } from '@/api/layouts'
 import { renderPreviewData } from '@/api/preview'
@@ -124,7 +124,7 @@ async function save() {
     await props.write(current.value, written.value)
     emit('close')
   } catch (e) {
-    changed.value = axios.isAxiosError(e) && e.response?.status === 409
+    changed.value = isHttpError(e) && e.response?.status === 409
     error.value = changed.value ? t('plugin_app.piece_changed') : errorText(e, t, t('plugin_app.piece_failed'))
   } finally {
     saving.value = false

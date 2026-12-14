@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
-import { AxiosError, AxiosHeaders } from 'axios'
+import { HttpError } from '@/api/httpError'
 import enUI from '@catalogs/ui.en.json'
 import type { NoteTag, ValidVersion, Versions } from '@/api/history'
 
@@ -217,13 +217,11 @@ describe('NoteVersionButton (IMP-228)', () => {
 
   it('tells why a change failed, with the panel open', async () => {
     vi.mocked(tagVersion).mockRejectedValue(
-      new AxiosError('x', '409', undefined, undefined, {
+      new HttpError('x', {
         status: 409,
         data: { error: { message: 'label taken' } },
-        statusText: '',
         headers: {},
-        config: { headers: new AxiosHeaders() },
-      }),
+      }, '409'),
     )
     const w = await openPanel()
     await w.find('[data-version-form]').trigger('submit')

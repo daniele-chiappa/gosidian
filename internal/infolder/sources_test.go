@@ -28,7 +28,10 @@ type memSource struct {
 	lists   int
 	gets    int
 	fail    error
-	srv     *httptest.Server
+	// listFail fails a list; onList runs at each list, the lock not held.
+	listFail error
+	onList   func()
+	srv      *httptest.Server
 }
 
 type memFile struct {
@@ -117,6 +120,15 @@ func (s memSession) Close() error { return nil }
 
 func (s memSession) List(_ context.Context, cursor string, limit int) (RemotePage, error) {
 	m := s.m
+	m.mu.Lock()
+	hook, fail := m.onList, m.listFail
+	m.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	if fail != nil {
+		return RemotePage{}, fail
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.lists++
@@ -568,6 +580,63 @@ func TestSource_FailedCheckAndPipelinesOff(t *testing.T) {
 	st, _ = f.s.SourceStates("p")
 	if len(st) != 1 || st[0].Status != "off" || len(f.files(t)) != 1 {
 		t.Errorf("off: %+v %v", st, keys(f.files(t)))
+	}
+}
+
+// From its first listing on, the folder is the source's: the files came
+// into in.db before the source's row, and a read in between looked for its
+// file on the disk (BUG-167). While the source lists, a path of the folder
+// is a source's and the state says checking; after it, the file reads.
+func TestSource_TheFolderIsTheSourcesFromItsFirstListing(t *testing.T) {
+	f := newFixture(t)
+	m := newMemSource(t)
+	m.put("a.txt", "alpha")
+	f.bind(t, m, Binding{Project: "p", Folder: "nc", Plugin: "mem", Source: "docs"})
+	var during []string
+	m.mu.Lock()
+	m.onList = func() {
+		if _, _, ok := f.s.remoteOf("p", "p/IN/nc/a.txt"); !ok {
+			during = append(during, "the folder is not a source's")
+		}
+		if st, err := f.s.SourceStates("p"); err != nil || len(st) != 1 || st[0].Status != "checking" {
+			during = append(during, fmt.Sprintf("states %+v %v", st, err))
+		}
+	}
+	m.mu.Unlock()
+	f.check(t)
+	if len(during) > 0 {
+		t.Errorf("during the first listing: %v", during)
+	}
+	m.mu.Lock()
+	m.onList = nil
+	m.mu.Unlock()
+	if data, err := f.s.Read(context.Background(), "p/IN/nc/a.txt", 100); err != nil || string(data) != "alpha" {
+		t.Errorf("read %q %v", data, err)
+	}
+}
+
+// A first listing that fails leaves neither the source's row nor a file
+// of it: the error is the binding's, and the next check starts again.
+func TestSource_AFirstListingThatFailsLeavesNothing(t *testing.T) {
+	f := newFixture(t)
+	m := newMemSource(t)
+	m.put("a.txt", "alpha")
+	m.listFail = errors.New("the archive stopped listing")
+	f.bind(t, m, Binding{Project: "p", Folder: "nc", Plugin: "mem", Source: "docs"})
+	f.check(t)
+	if rows, err := f.s.remoteFolders("p"); err != nil || len(rows) != 0 {
+		t.Errorf("source rows %v %v", rows, err)
+	}
+	st, _ := f.s.SourceStates("p")
+	if len(st) != 1 || st[0].Status != "error" || st[0].Error != "the archive stopped listing" || len(f.files(t)) != 0 {
+		t.Fatalf("states %+v rows %v", st, keys(f.files(t)))
+	}
+	m.mu.Lock()
+	m.listFail = nil
+	m.mu.Unlock()
+	f.check(t)
+	if st, _ := f.s.SourceStates("p"); st[0].Status != "ok" || len(f.files(t)) != 1 {
+		t.Errorf("after: states %+v rows %v", st, keys(f.files(t)))
 	}
 }
 

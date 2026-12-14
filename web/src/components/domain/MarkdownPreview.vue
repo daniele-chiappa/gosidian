@@ -47,7 +47,7 @@
  * holds the calendars' too), and «Edit» opens the calendar window.
  */
 import { computed, defineAsyncComponent, ref } from 'vue'
-import { isAxiosError } from 'axios'
+import { isHttpError } from '@/api/httpError'
 import { sanitizePreviewHtml } from './sanitizePreview'
 import { planciaKey, base } from '@/composables/planciaKey'
 import type { ViewData } from '@/api/preview'
@@ -265,7 +265,7 @@ async function convertMermaid(s: MermaidSegment) {
       props: { path, index, notes: r.warnings },
     })
   } catch (e) {
-    const why = isAxiosError(e)
+    const why = isHttpError(e)
       ? errorText(e, t, t('diagram.convert_failed'))
       : `${t('diagram.convert_failed')}: ${e instanceof Error ? e.message : String(e)}`
     convertError.value = { ...convertError.value, [s.index]: why }

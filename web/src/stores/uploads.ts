@@ -14,7 +14,7 @@
  * reset, at sign-out, stops everything.
  */
 import { defineStore } from 'pinia'
-import axios from 'axios'
+import { isCanceled, isHttpError } from '@/api/httpError'
 import {
   cancelUpload,
   completeUpload,
@@ -108,17 +108,16 @@ function sleep(ms: number): Promise<void> {
 
 /** The bytes the server has, when a piece's answer says them. */
 function receivedOf(e: unknown): number | undefined {
-  if (!axios.isAxiosError(e) || e.response?.status !== 409) return undefined
+  if (!isHttpError(e) || e.response?.status !== 409) return undefined
   const r = (e.response.data as { error?: { details?: { received?: unknown } } })?.error?.details?.received
   return typeof r === 'number' ? r : undefined
 }
 
 function statusOf(e: unknown): number {
-  return axios.isAxiosError(e) ? (e.response?.status ?? 0) : -1
+  return isHttpError(e) ? (e.response?.status ?? 0) : -1
 }
 
-const aborted = (e: unknown) =>
-  axios.isCancel(e) || (axios.isAxiosError(e) && e.code === 'ERR_CANCELED') || (e instanceof DOMException && e.name === 'AbortError')
+const aborted = isCanceled
 
 /**
  * pathProblem says why IN would refuse a path, '' when it takes it: the
@@ -458,7 +457,7 @@ export const useUploadsStore = defineStore('uploads', {
         await completeUpload(job.project, job.id, job.policy, drop)
       } catch (e) {
         if (mine !== epoch) return
-        const missing = axios.isAxiosError(e) && e.response?.status === 409
+        const missing = isHttpError(e) && e.response?.status === 409
           ? (e.response.data as { error?: { details?: { files?: unknown } } })?.error?.details?.files
           : undefined
         if (Array.isArray(missing) && missing.length) {
@@ -479,7 +478,7 @@ export const useUploadsStore = defineStore('uploads', {
           this.pump()
           return
         }
-        if (axios.isAxiosError(e) && e.response?.status === 409) {
+        if (isHttpError(e) && e.response?.status === 409) {
           // Completing or done already: follow it.
           void this.follow(job)
           return

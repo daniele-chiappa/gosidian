@@ -242,7 +242,7 @@
     {
       "name": "Web UI, first load (bytes sent)",
       "metric": "spa.bytes",
-      "ref": 150355,
+      "ref": 128634,
       "target": 200000
     },
     {
@@ -980,6 +980,36 @@
         "latency.memory_create.p50_ms",
         "latency.memory_edit.p50_ms",
         "latency.memory_append.p50_ms",
+        "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-12-09",
+      "why": "v2.186.0, the web UI round of IMP-213, its first choice: the API client on fetch, without axios, which went in the first load whole; the catalogs' loader, Vue Router, the routes and Vue's DOM runtime now come in the main piece. The first load from 150,355 bytes sent to 132,793 (-17,562), better past the noise; gzip -9 of what index.html loads at once, 149,727 B on main at 8ca226c5 and 132,173 B at c601a152. The guard of the CI's image at c601a152 on 2026-12-09, three runs, while the e2e of another branch ran: its WORSE of the large vault's warm start (345 and 385 ms) was the load, at 1.85 the same image gave 275 and every other number within its limit, and v2.185.1, the same Go, 253. The user moved it on 2026-12-09",
+      "from": [
+        "base-2026-12-09-c601a152.json"
+      ],
+      "metrics": [
+        "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-12-09",
+      "why": "v2.186.1, the web UI round of IMP-213, its other three choices: the catalogs' messages with no parameter, link or plural go in the build as their text instead of vue-i18n's compiled tree, 1,421 of the English catalogue's 1,658; a plugin's app and the IN list change only how they behave. The first load from 132,793 bytes sent to 129,217 (-3,576), better past the noise. The guard of the CI's image at 53bd7a62 on 2026-12-09, three runs, every other number within its limit; the lab's image of the same commit gave the same 129,217. The user moved it on 2026-12-09",
+      "from": [
+        "base-2026-12-09-53bd7a62.json"
+      ],
+      "metrics": [
+        "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-12-09",
+      "why": "v2.186.2, the web UI round of IMP-213, the fixes of its point 5: the event stream asks for the account with the API client it imports, no longer with a dynamic import, so the client goes in the entry chunk instead of a chunk of its own and the first load takes 9 files instead of 10. The first load from 129,217 bytes sent to 128,634 (-583), better past the noise; the tabs' election over BroadcastChannel, the open mode's wait and the language's flag go in the same 9 files. The guard of the CI's image at 75d140cf on 2026-12-09, three runs, every other number within its limit; the branch's image of 75d140cf gave the same 128,634. The user moved it on 2026-12-09",
+      "from": [
+        "base-2026-12-09-75d140cf.json"
+      ],
+      "metrics": [
         "spa.bytes"
       ]
     }

@@ -4,7 +4,7 @@
  *  the window's props, so the codec keeps it in the URL (queryArg.ts); notes
  *  open as sibling windows. */
 import { useI18n } from 'vue-i18n'
-import { computed, inject, onMounted, ref } from 'vue'
+import { computed, inject, onMounted, ref, useId } from 'vue'
 import { X } from 'lucide-vue-next'
 import { runQuery, type QueryCondition, type QueryNote, type QueryOp } from '@/api/query'
 import { listProjects } from '@/api/projects'
@@ -16,6 +16,18 @@ import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 import DateTime from '@/components/primitives/DateTime.vue'
 
 const { t } = useI18n()
+// The ids of the form's fields and lists, unique in the page: a note's
+// heading beside the window has an id of its own ("## Query fields" gives
+// query-fields), and the suggestions and the labels went to the heading.
+const uid = `q-${useId()}`
+const ids = {
+  fields: `${uid}-fields`,
+  sort: `${uid}-sort`,
+  projects: `${uid}-projects`,
+  project: `${uid}-project`,
+  sortField: `${uid}-sort-field`,
+  fieldsInput: `${uid}-fields-input`,
+}
 
 const props = defineProps<{
   project?: string
@@ -201,21 +213,21 @@ onMounted(async () => {
       class="space-y-3"
       @submit.prevent="run"
     >
-      <datalist id="query-fields">
+      <datalist :id="ids.fields">
         <option
           v-for="f in COMMON_FIELDS"
           :key="f"
           :value="f"
         />
       </datalist>
-      <datalist id="query-sort">
+      <datalist :id="ids.sort">
         <option
           v-for="f in SORT_FIELDS"
           :key="f"
           :value="f"
         />
       </datalist>
-      <datalist id="query-projects">
+      <datalist :id="ids.projects">
         <option
           v-for="p in projects"
           :key="p"
@@ -226,14 +238,15 @@ onMounted(async () => {
       <div class="flex flex-wrap gap-2 items-center">
         <label
           class="text-sm text-text-muted"
-          for="query-project"
+          :for="ids.project"
         >{{ t('query.project') }}</label>
         <input
-          id="query-project"
+          :id="ids.project"
           v-model="project"
-          list="query-projects"
+          :list="ids.projects"
           :placeholder="t('query.project_placeholder')"
           class="h-control py-0 w-56 rounded bg-bg-elevated border border-border-input px-2 text-sm focus:outline-none focus:ring-2 focus:ring-focus"
+          data-test="query-project"
         >
       </div>
 
@@ -245,7 +258,7 @@ onMounted(async () => {
       >
         <input
           v-model="r.field"
-          list="query-fields"
+          :list="ids.fields"
           :placeholder="t('query.field')"
           :aria-label="t('query.field')"
           class="h-control py-0 w-44 rounded bg-bg-elevated border border-border-input px-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-focus"
@@ -304,15 +317,16 @@ onMounted(async () => {
         <span class="inline-flex gap-2 items-center ml-4">
           <label
             class="text-sm text-text-muted"
-            for="query-sort-field"
+            :for="ids.sortField"
           >{{ t('query.sort') }}</label>
           <input
-            id="query-sort-field"
+            :id="ids.sortField"
             v-model="sort"
-            list="query-sort"
+            :list="ids.sort"
             :placeholder="t('query.sort_placeholder')"
             :title="t('query.sort_hint')"
             class="h-control py-0 w-56 rounded bg-bg-elevated border border-border-input px-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-focus"
+            data-test="query-sort-field"
           >
           <select
             v-model="order"
@@ -333,13 +347,14 @@ onMounted(async () => {
         <span class="inline-flex gap-2 items-center ml-4">
           <label
             class="text-sm text-text-muted"
-            for="query-fields-input"
+            :for="ids.fieldsInput"
           >{{ t('query.fields') }}</label>
           <input
-            id="query-fields-input"
+            :id="ids.fieldsInput"
             v-model="fieldsText"
             :placeholder="t('query.fields_placeholder')"
             class="h-control py-0 w-56 rounded bg-bg-elevated border border-border-input px-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-focus"
+            data-test="query-fields"
           >
         </span>
         <button

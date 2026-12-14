@@ -116,8 +116,6 @@ export async function putPiece(
     headers: { 'Content-Type': 'application/octet-stream' },
     signal: opts.signal,
     onUploadProgress: (e) => opts.onProgress?.(e.loaded),
-    // A piece is bytes: no JSON of it.
-    transformRequest: [(d: unknown) => d],
   })
   return data
 }

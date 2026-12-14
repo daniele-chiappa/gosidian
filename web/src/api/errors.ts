@@ -1,4 +1,4 @@
-import axios from 'axios'
+import { isHttpError } from './httpError'
 
 /**
  * What a failed request says to the user (IMP-155, M3): a sentence for the
@@ -70,7 +70,7 @@ function keyFor(status: number, code: string): string {
 
 /** The sentence for the failure and the server's detail, "" when there is none. */
 export function describeError(e: unknown, t: T): { summary: string; detail: string } {
-  if (axios.isAxiosError(e)) {
+  if (isHttpError(e)) {
     if (!e.response) return { summary: t('request_error.network'), detail: '' }
     const key = keyFor(e.response.status, serverCode(e.response.data))
     return { summary: t(`request_error.${key}`), detail: serverMessage(e.response.data) }

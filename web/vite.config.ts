@@ -46,6 +46,29 @@ function mermaidKinds(keep: RegExp): Plugin {
   }
 }
 
+// The catalogs' messages without a parameter, a link or a plural are text:
+// vue-i18n's compile makes each a tree around it,
+// {"t":0,"b":{"t":2,"i":[{"t":3}],"s":"…"}}, and a runtime without the
+// message compiler returns a string message as it is. The string instead of
+// the tree: 1,421 of the English catalogue's 1,658 messages, less to download
+// and to parse. Only where the compiler is dropped: with it (the unit tests)
+// a string message is compiled again. The plugin's output, a JSON line a
+// message, is what the pattern reads. <i18n-t> throws on a string message:
+// its keys keep a parameter in every language (tests/unit/locales/i18nT).
+const STATIC_MESSAGE =
+  /^(\s*"(?:[^"\\]|\\.)*": )\{"t":0,"b":\{"t":2,"i":\[\{"t":3\}\],"s":("(?:[^"\\]|\\.)*")\}\}(,?)$/gm
+function staticMessages(catalogs: string): Plugin {
+  return {
+    name: 'gosidian:static-messages',
+    enforce: 'post',
+    transform(code, id) {
+      const file = id.split('?')[0]!
+      if (!file.startsWith(catalogs) || !file.endsWith('.json')) return
+      return { code: code.replace(STATIC_MESSAGE, '$1$2$3'), map: null }
+    },
+  }
+}
+
 // Developing plancia alongside gosidian: with PLANCIA_SRC set to the src/
 // folder of a plancia checkout, `plancia` resolves to those sources instead
 // of the release pinned in package.json, so a change there shows at once in
@@ -73,6 +96,8 @@ const calendarSrc = process.env.PLANCIA_CALENDAR_SRC
 // HTML shell stays at /, served by handlers_spa.go.
 // The Go server `npm run dev` proxies to: the development lab by default.
 const devApi = process.env.GOSIDIAN_API ?? 'http://127.0.0.1:8084'
+// The build's runtime has no message compiler; the unit tests keep it.
+const noCompiler = !process.env.VITEST
 
 export default defineConfig({
   plugins: [
@@ -88,7 +113,7 @@ export default defineConfig({
       include: [fileURLToPath(new URL('../internal/i18n/catalogs/**', import.meta.url))],
       runtimeOnly: true,
       compositionOnly: true,
-      dropMessageCompiler: !process.env.VITEST,
+      dropMessageCompiler: noCompiler,
       // Catalogs are shared with the Go side and contain inline <code>
       // / <kbd> tags for some help blurbs — strictMessage off keeps
       // them as literal strings (we control the rendering surface,
@@ -96,6 +121,7 @@ export default defineConfig({
       strictMessage: false,
       escapeHtml: false,
     }),
+    ...(noCompiler ? [staticMessages(fileURLToPath(new URL('../internal/i18n/catalogs/', import.meta.url)))] : []),
   ],
   // vue-i18n 11 reads this flag; the i18n plugin defines it for webpack
   // only, and the build kept the devtools hooks and their checks.

@@ -123,7 +123,7 @@ const crumbs = computed(() => {
 
 const allSelected = computed(() => files.value.length > 0 && files.value.every((f) => selected.value.has(f.path)))
 
-function query(cursor = '') {
+function query(cursor = '', limit?: number) {
   const text = search.value.trim()
   return {
     dir: dir.value,
@@ -131,8 +131,15 @@ function query(cursor = '') {
     match: text ? `*${text.replace(/[*?[\]]/g, '')}*` : '',
     status: status.value,
     cursor,
+    limit,
   }
 }
+
+// The server's page and its largest (infolder.DefaultLimit, MaxLimit).
+const PAGE = 500
+const MAX_PAGE = 5000
+/** The limit that asks n files at once: none (the server's page) up to it. */
+const limitFor = (n: number) => (n > PAGE ? Math.min(n, MAX_PAGE) : undefined)
 
 let loadSeq = 0
 // What the list was last asked for: a filter set back to what it was asks
@@ -143,20 +150,34 @@ const queryKey = () => JSON.stringify([dir.value, search.value, status.value])
 function loadIfChanged() {
   if (queryKey() !== askedKey) void load()
 }
-async function load() {
+/** Loads the list from its start: its first page, or as many files as
+ *  `want`, page after page, so a reload keeps the pages More had added. */
+async function load(want = 0) {
   askedKey = queryKey()
   const mine = ++loadSeq
+  // This load's query, the same for each of its pages: a search typed
+  // meanwhile is the next load's, not a page of this one.
+  const q = query('', limitFor(want))
+  moreAsked = 0
   loading.value = true
   error.value = null
   try {
-    const res = await listIN(props.project, query())
+    const res = await listIN(props.project, q)
     if (mine !== loadSeq) return
+    let got = res.files
+    let after = res.next
+    while (got.length < want && after) {
+      const page = await listIN(props.project, { ...q, cursor: after, limit: limitFor(want - got.length) })
+      if (mine !== loadSeq) return
+      got = [...got, ...page.files]
+      after = page.next
+    }
     counts.value = res.counts
     sources.value = res.sources ?? []
-    folders.value = filtering.value ? [] : res.folders
-    files.value = res.files
-    next.value = res.next
-    const shown = new Set(res.files.map((f) => f.path))
+    folders.value = q.recursive ? [] : res.folders
+    files.value = got
+    next.value = after
+    const shown = new Set(got.map((f) => f.path))
     selected.value = new Set([...selected.value].filter((p) => shown.has(p)))
   } catch (e) {
     if (mine === loadSeq) error.value = errorText(e, t, t('in.load_failed'))
@@ -165,8 +186,16 @@ async function load() {
   }
 }
 
+// The files a More on its way asks: a reload meanwhile takes its place and
+// asks them too, where its answer dropped More's page and the click.
+let moreAsked = 0
+/** As many files as the list shows, and those a More on its way adds. */
+const shownAndAsked = () => files.value.length + moreAsked
+
 async function more() {
-  if (!next.value) return
+  // A load on its way: the list's next page is not known yet, and a page
+  // after the old cursor would leave out the files added before it.
+  if (!next.value || loading.value) return
   // A search typed and not asked yet: the list shown is the one of before,
   // and its next page with the new words is neither. The new list now.
   if (queryKey() !== askedKey) {
@@ -176,6 +205,7 @@ async function more() {
   // The list it continues: another folder, a search or a reload since, and
   // its page belongs to none of them.
   const mine = loadSeq
+  moreAsked = PAGE
   try {
     const res = await listIN(props.project, query(next.value))
     if (mine !== loadSeq) return
@@ -183,6 +213,8 @@ async function more() {
     next.value = res.next
   } catch (e) {
     if (mine === loadSeq) error.value = errorText(e, t, t('in.load_failed'))
+  } finally {
+    if (mine === loadSeq) moreAsked = 0
   }
 }
 
@@ -213,7 +245,8 @@ async function act(fn: () => Promise<string | void>) {
   try {
     const msg = await fn()
     if (msg) message.value = msg
-    await load()
+    // In place, as after an event: the files acted on may be pages down.
+    await load(shownAndAsked())
     treeStore.refresh(props.project)
   } catch (e) {
     error.value = errorText(e, t, t('in.action_failed'))
@@ -417,8 +450,10 @@ async function loadPipelines() {
 }
 
 // After a pause in the events, and every 2 s while they keep coming: events
-// closer than the pause, as a long upload sends, held it back (BUG-146).
-const reload = useDebounceFn(load, 200, { maxWait: 2000 })
+// closer than the pause, as a long upload sends, held it back (BUG-146). With
+// as many files as the list shows: it went back to its first page at every
+// upload or run, and a folder scrolled past More lost its place.
+const reload = useDebounceFn(() => load(shownAndAsked()), 200, { maxWait: 2000 })
 sse.on('tree', (p) => {
   if (p.action !== 'in' || p.project !== props.project) return
   void reload()
@@ -803,7 +838,8 @@ onMounted(() => {
     <button
       v-if="next"
       type="button"
-      class="mt-3 h-control-sm text-xs px-3 rounded border border-border hover:bg-surface-hover"
+      class="mt-3 h-control-sm text-xs px-3 rounded border border-border hover:bg-surface-hover disabled:opacity-50"
+      :disabled="loading"
       data-in-more
       @click="more"
     >{{ t('in.more') }}</button>

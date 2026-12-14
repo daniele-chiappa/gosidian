@@ -55,7 +55,7 @@ import {
   type CutCollection,
   type CutRequest,
 } from '@/api/preview'
-import axios from 'axios'
+import { isHttpError } from '@/api/httpError'
 import { isConcurrencyConflict, onApiEvent, onSessionExpired, type ConcurrencyConflictDetail } from '@/api/client'
 import { errorText } from '@/api/errors'
 import { formatSize } from '@/api/format'
@@ -615,7 +615,7 @@ async function load() {
     dirty.value = false
   } catch (e) {
     if (gen !== loadGen) return
-    notFound.value = axios.isAxiosError(e) && e.response?.status === 404
+    notFound.value = isHttpError(e) && e.response?.status === 404
     error.value = errorText(e, t, t('note.load_failed'))
     note.value = null
   } finally {

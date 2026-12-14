@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
-import { AxiosError, AxiosHeaders } from 'axios'
+import { HttpError } from '@/api/httpError'
 import enUI from '@catalogs/ui.en.json'
 import itUI from '@catalogs/ui.it.json'
 
@@ -25,11 +25,9 @@ function httpError(status: number, details: Record<string, unknown>) {
   const res = {
     status,
     data: { error: { message: 'refused', details } },
-    statusText: '',
     headers: {},
-    config: { headers: new AxiosHeaders() },
   }
-  return new AxiosError('refused', String(status), undefined, undefined, res)
+  return new HttpError('refused', res, String(status))
 }
 
 function mountForm(values: Record<string, unknown> = { status: 'doing' }) {

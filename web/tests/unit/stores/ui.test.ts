@@ -204,6 +204,54 @@ describe('ui store', () => {
       expect(ui.locale).toBe('de')
     })
 
+    // The first boot's default was stored as if chosen: a later change of the
+    // operator's default never reached that browser.
+    it('a language never chosen follows the default when the operator changes it', async () => {
+      mockedGetVersion.mockResolvedValue({ version: 'test', api: 'v1', default_lang: 'it', enabled_langs: ['it', 'en'] })
+      const ui = useUIStore()
+      await ui.hydrate()
+      expect(ui.locale).toBe('it')
+      mockedGetVersion.mockResolvedValue({ version: 'test', api: 'v1', default_lang: 'en', enabled_langs: ['it', 'en'] })
+      await ui.refreshLocales()
+      expect(ui.locale).toBe('en')
+      expect(document.documentElement.lang).toBe('en')
+    })
+
+    it('a language picked in the Settings stays when the default changes, the default itself too', async () => {
+      mockedGetVersion.mockResolvedValue({ version: 'test', api: 'v1', default_lang: 'it', enabled_langs: ['it', 'en'] })
+      const ui = useUIStore()
+      await ui.hydrate()
+      ui.setLocale('it')
+      mockedGetVersion.mockResolvedValue({ version: 'test', api: 'v1', default_lang: 'en', enabled_langs: ['it', 'en'] })
+      await ui.refreshLocales()
+      expect(ui.locale).toBe('it')
+    })
+
+    it('a language stored before the mark stays when it is not the default, follows it when it is', async () => {
+      mockedGetVersion.mockResolvedValue({ version: 'test', api: 'v1', default_lang: 'it', enabled_langs: ['it', 'en'] })
+      const other = useUIStore()
+      other.locale = 'en'
+      await other.hydrate()
+      expect([other.locale, other.localeChosen]).toEqual(['en', true])
+
+      setActivePinia(createPinia())
+      const same = useUIStore()
+      same.locale = 'it'
+      await same.hydrate()
+      expect(same.localeChosen).toBe(false)
+      mockedGetVersion.mockResolvedValue({ version: 'test', api: 'v1', default_lang: 'en', enabled_langs: ['it', 'en'] })
+      await same.refreshLocales()
+      expect(same.locale).toBe('en')
+    })
+
+    it('no answer tells nothing apart: the mark waits for one', async () => {
+      mockedGetVersion.mockRejectedValue(new Error('offline'))
+      const ui = useUIStore()
+      ui.locale = 'it'
+      await ui.hydrate()
+      expect([ui.locale, ui.localeChosen]).toEqual(['it', null])
+    })
+
     it('the enabled list is not persisted', async () => {
       // Plugins apply once pinia is installed in an app.
       const pinia = createPinia()
@@ -218,6 +266,10 @@ describe('ui store', () => {
       const stored = JSON.parse(window.localStorage.getItem('gosidian.ui') ?? '{}')
       expect(stored.preset).toBe('tokyo-night')
       expect(stored.enabledLocales).toBeUndefined()
+      expect(stored.localeChosen).toBe(false)
+      ui.setLocale('en')
+      await nextTick()
+      expect(JSON.parse(window.localStorage.getItem('gosidian.ui') ?? '{}').localeChosen).toBe(true)
     })
   })
 })

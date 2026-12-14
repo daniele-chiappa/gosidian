@@ -18,7 +18,7 @@
  */
 import { ref, computed, inject, nextTick, onMounted, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import axios from 'axios'
+import { isHttpError } from '@/api/httpError'
 import { createNote } from '@/api/notes'
 import { runQuery } from '@/api/query'
 import { attachFile } from '@/api/attach'
@@ -160,7 +160,7 @@ async function submit() {
       created = await createNote(notePath.value, content)
     } catch (e) {
       // The name is taken (IMP-220, F-24): which file, not the server's English.
-      if (axios.isAxiosError(e) && e.response?.status === 409) {
+      if (isHttpError(e) && e.response?.status === 409) {
         fail(t('note_create.err_exists', { path: notePath.value }), 'name')
         return
       }

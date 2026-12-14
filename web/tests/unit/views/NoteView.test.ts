@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { AxiosError, AxiosHeaders } from 'axios'
+import { HttpError } from '@/api/httpError'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { createPinia, setActivePinia } from 'pinia'
@@ -318,13 +318,11 @@ const changedElsewhere = (w: VueWrapper) => {
   return banner.exists() && banner.text().includes('Changed elsewhere while you were editing.')
 }
 const etagMismatch = () =>
-  new AxiosError('412', '412', undefined, undefined, {
+  new HttpError('412', {
     status: 412,
-    statusText: 'Precondition Failed',
     data: { error: { code: 'concurrency.etag_mismatch' } },
     headers: {},
-    config: { headers: new AxiosHeaders() },
-  })
+  }, '412')
 
 describe('NoteView, the note events of its own save (BUG-144)', () => {
   beforeEach(() => {

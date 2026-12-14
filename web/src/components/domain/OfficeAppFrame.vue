@@ -39,8 +39,12 @@ const root = ref<HTMLElement | null>(null)
 const frame = ref<HTMLIFrameElement | null>(null)
 const frameKey = ref(0)
 const project = computed(() => props.path.split('/')[0] ?? '')
+// The language the app opened in, in its address: a change of the web UI's
+// language reloaded the frame and lost what the app had not saved. The bridge
+// tells it a new language; a reload takes the language of then.
+const appLang = ref(String(locale.value))
 const src = computed(() => {
-  const q = new URLSearchParams({ host: 'gosidian', origin: window.location.origin, lang: String(locale.value) })
+  const q = new URLSearchParams({ host: 'gosidian', origin: window.location.origin, lang: appLang.value })
   return `${props.app.url}?${q}`
 })
 
@@ -113,6 +117,7 @@ watch([() => ui.preset, locale], () => void bridge.refresh())
 
 async function reload() {
   bridge.forget()
+  appLang.value = String(locale.value)
   frameKey.value++
   await nextTick()
   frame.value?.focus()

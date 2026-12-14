@@ -3,11 +3,10 @@
  * view returned by /api/v1/login. Persisted via
  * pinia-plugin-persistedstate so a refresh keeps the user logged in.
  *
- * The actions deliberately do NOT use the `client` axios instance —
- * client.ts imports this store for the request interceptor, and a
- * back-import would create a cycle. Login/refresh use a tiny fetch
- * helper inline; the rest of the codebase uses the configured axios
- * client.
+ * The actions deliberately do NOT use the API `client` — client.ts
+ * imports this store for the Bearer token, and a back-import would
+ * create a cycle. Login/refresh use a tiny fetch helper inline; the
+ * rest of the codebase uses the client.
  */
 import { defineStore } from 'pinia'
 
@@ -96,6 +95,15 @@ async function postJson<T>(path: string, body: object, token?: string): Promise<
     })
   }
   return (await res.json()) as T
+}
+
+/** Settles once the boot knows whether the server runs open mode (main.ts).
+ *  app.use(router) starts the first navigation before that answer, and its
+ *  guard sent the open mode's guest to the login page: it waits for this. */
+let openModeSettled: () => void = () => {}
+export const openModeKnown = new Promise<void>((resolve) => (openModeSettled = resolve))
+export function settleOpenMode() {
+  openModeSettled()
 }
 
 export const useAuthStore = defineStore('auth', {

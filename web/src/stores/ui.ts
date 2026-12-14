@@ -13,7 +13,10 @@
  *      takes the default.
  *   3. The user's later choice via SettingsView wins after that, as long
  *      as the operator keeps that language enabled: a stored locale that
- *      is no longer in `enabled_langs` falls back to the default.
+ *      is no longer in `enabled_langs` falls back to the default. Without
+ *      a choice (`localeChosen`) the language follows the default, also
+ *      when the operator changes it: the first boot's default was stored
+ *      as if chosen, and stayed.
  *
  * The `''` empty sentinel is the only way to tell "first run" apart
  * from "user picked English" — pinia-plugin-persistedstate restores
@@ -44,6 +47,9 @@ export type GraphRenderMode = '2d' | '3d'
 interface UIState {
   preset: ThemePreset
   locale: LocaleCode | ''
+  /** The user picked the language in the Settings. Null: a language stored
+   *  before this mark, which refreshLocales tells apart once. */
+  localeChosen: boolean | null
   planciaViewMode: PlanciaViewMode
   /** The user picked the view with the bar's buttons. The default was the
    *  strip before the tabs, and a stored strip without this mark is that
@@ -90,6 +96,7 @@ export const useUIStore = defineStore('ui', {
   state: (): UIState => ({
     preset: 'catppuccin-mocha',
     locale: '',
+    localeChosen: null,
     planciaViewMode: 'tabs',
     planciaViewChosen: false,
     sidebarClosed: false,
@@ -121,6 +128,7 @@ export const useUIStore = defineStore('ui', {
     setLocale(locale: LocaleCode) {
       if (!VALID_LOCALES.includes(locale) || !this.enabledLocales.includes(locale)) return
       this.locale = locale
+      this.localeChosen = true
       void this.applyLocale()
     },
     applyPreset() {
@@ -169,13 +177,22 @@ export const useUIStore = defineStore('ui', {
       if (v?.graph_max_nodes && v.graph_max_nodes > 0) this.graphMaxNodes = v.graph_max_nodes
       const enabled = (v?.enabled_langs ?? []).filter(isLocale)
       this.enabledLocales = enabled.length ? enabled : [...VALID_LOCALES]
-      if (!this.locale || !this.enabledLocales.includes(this.locale)) {
-        const d = v?.default_lang
-        if (d && isLocale(d) && this.enabledLocales.includes(d)) this.locale = d
-        else this.locale = this.enabledLocales.includes('en') ? 'en' : (this.enabledLocales[0] ?? 'en')
+      const d = v?.default_lang
+      const fallback: LocaleCode = this.enabledLocales.includes('en') ? 'en' : (this.enabledLocales[0] ?? 'en')
+      const def: LocaleCode = d && isLocale(d) && this.enabledLocales.includes(d) ? d : fallback
+      // The first boot has chosen nothing. A language stored before the
+      // mark, other than today's default, was a choice: the update changes
+      // nobody's language. A choice the operator no longer enables is gone.
+      if (!this.locale) this.localeChosen = false
+      else if (this.localeChosen === null && v) this.localeChosen = this.locale !== def
+      if (this.locale && !this.enabledLocales.includes(this.locale)) this.localeChosen = false
+      // Without a choice the language is the default the server gives now;
+      // without an answer the stored one stays.
+      if (!this.locale || !this.enabledLocales.includes(this.locale) || (v && !this.localeChosen)) {
+        this.locale = def
       }
       await this.applyLocale()
     },
   },
-  persist: { key: 'gosidian.ui', paths: ['preset', 'locale', 'planciaViewMode', 'planciaViewChosen', 'sidebarClosed', 'graphMode'] },
+  persist: { key: 'gosidian.ui', paths: ['preset', 'locale', 'localeChosen', 'planciaViewMode', 'planciaViewChosen', 'sidebarClosed', 'graphMode'] },
 })
