@@ -8,6 +8,7 @@ import client, {
   onSessionExpired,
 } from '@/api/client'
 import { describeError } from '@/api/errors'
+import { forgetEventsSeq, oldestEventsSeq } from '@/api/eventsSeq'
 import { useAuthStore } from '@/stores/auth'
 
 // The 401 handler imports the router lazily; a stub records where it goes.
@@ -194,6 +195,24 @@ describe('api/client', () => {
     expect(req(0).headers['If-None-Match']).toBe('"t1"')
     const err = await client.get('/tree').catch((e: unknown) => e)
     expect(isHttpError(err) && err.response?.status).toBe(304)
+  })
+
+  // The event stream's first open asks for the events after the oldest
+  // answer the page read (BUG-168).
+  it('keeps the oldest X-Events-Seq of the answers, failed ones too', async () => {
+    forgetEventsSeq()
+    const seqs = ['8', '5', '', '3']
+    answer(() => {
+      const seq = seqs.shift()!
+      return json(seq === '3' ? 404 : 200, {}, seq ? { 'X-Events-Seq': seq } : {})
+    })
+    await client.get('/me')
+    await client.get('/tree')
+    expect(oldestEventsSeq()).toBe(5)
+    await client.get('/me/access')
+    await client.get('/notes/p%2Fgone.md').catch(() => undefined)
+    expect(oldestEventsSeq()).toBe(3)
+    forgetEventsSeq()
   })
 
   it('rejects a failed status with its answer, a network failure and a cancel without one', async () => {

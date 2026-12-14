@@ -11,10 +11,11 @@
 //	```
 //
 // and renders them as a markdown table, a list, a board (as: board, with
-// group_by: a select or checkbox field whose values make the columns), or a
-// count (as: count, optionally per value of group_by). A view is computed when the
-// note is read; the file keeps only the spec, so a note whose data changes
-// never needs rewriting. The caller runs the query with its own scope, so a
+// group_by: a select or checkbox field whose values make the columns), a
+// count (as: count, optionally per value of group_by) or a chart (as:
+// chart). A ```board block shows the cards of a board note (IMP-216) the
+// same way. A view is computed when the note is read; the file keeps only
+// the spec, so a note whose data changes never needs rewriting. The caller runs the query with its own scope, so a
 // reader only ever sees rows it may read.
 package views
 
@@ -59,7 +60,8 @@ type Spec struct {
 	// Order like SortOrder.
 	ThenBy []index.SortKey
 	// Read lists fields the query reads without showing them: the fields of
-	// the row its rollups use (this.<field>); compute sets it.
+	// the row its rollups use (this.<field>), which RunWithRollups sets, and
+	// the fields of a board's cards, which a ```board block sets.
 	Read []string
 	// Lanes are the columns of a ```board block (IMP-216), in its order: a
 	// board of cards groups by them, whatever the type of GroupBy, and
@@ -73,9 +75,11 @@ type Context struct {
 	This  map[string][]string
 	Today time.Time
 	// Schema returns the schema of the database whose rows are the notes of
-	// folder, or nil. It types the columns of a view that lists one folder
-	// and orders the columns of a board. The caller resolves it within the
-	// reader's scope. Nil means no schema.
+	// folder, or nil. For a view or a count of one folder (a calendar: its
+	// first) it keeps the database's rows only (rows:), types the columns,
+	// sorts a select by its options, orders the columns of a board and
+	// computes the rollups. The caller resolves it within the reader's scope. Nil means
+	// no schema.
 	Schema func(folder string) *dbschema.Schema
 	// CanWrite reports whether the reader may edit the note at path; it
 	// marks the rows of Data. Nil means no row is writable.
@@ -194,9 +198,6 @@ func parseRaw(r rawSpec, c Context) (*Spec, error) {
 	}
 	s.setSortKeys(keys)
 	s.Limit = index.ClampQueryLimit(r.Limit)
-	if r.Limit <= 0 {
-		s.Limit = index.QueryDefaultLimit
-	}
 	switch s.As {
 	case "":
 		s.As = "table"
@@ -461,12 +462,18 @@ func computeBlock(spec string, board bool, c Context, q QueryFunc) (*Result, err
 	return compute(spec, c, q)
 }
 
+// fromSchema is the schema of the database whose rows a view of one folder
+// lists, or nil.
+func (c Context) fromSchema(from []string) *dbschema.Schema {
+	if c.Schema == nil || len(from) != 1 {
+		return nil
+	}
+	return c.Schema(schemaFolder(from[0]))
+}
+
 // computeSpec computes a parsed view in context c.
 func computeSpec(s *Spec, c Context, q QueryFunc) (*Result, error) {
-	var schema *dbschema.Schema
-	if c.Schema != nil && len(s.From) == 1 {
-		schema = c.Schema(schemaFolder(s.From[0]))
-	}
+	schema := c.fromSchema(s.From)
 	if schema != nil {
 		s.SortOrder = schema.OptionOrder(s.Sort)
 		for i := range s.ThenBy {
@@ -475,9 +482,7 @@ func computeSpec(s *Spec, c Context, q QueryFunc) (*Result, error) {
 		// The rows of the database only (rows: {type: plan}): a view of the
 		// folder leaves out its index and other notes, and a new row made
 		// from it starts with those values.
-		for _, kv := range schema.RowConds() {
-			s.Where = append(s.Where, index.FieldCond{Field: kv[0], Op: index.OpEq, Values: []string{kv[1]}})
-		}
+		s.Where = append(s.Where, schema.RowWhere()...)
 	}
 	r, err := RunWithRollups(s, schema, c, q)
 	if err != nil {
@@ -824,15 +829,11 @@ func linkTo(p string) string {
 // extension, as in linkTo: without it the link led to a .md namesake
 // (IMP-162, S4-11).
 func link(h index.QueryHit) string {
-	target := strings.TrimSuffix(h.Path, ".md")
 	title := h.Title
 	if title == "" {
 		title = strings.TrimSuffix(path.Base(h.Path), path.Ext(h.Path))
 	}
-	// A backtick in the alias opens an inline code span that swallows the
-	// wikilink, which then shows as raw text: titles keep their words only.
-	title = strings.ReplaceAll(title, "`", "")
-	return "[[" + target + `\|` + tableSafe(title) + "]]"
+	return noteLink(h.Path, title)
 }
 
 func cell(h index.QueryHit, c string) string {

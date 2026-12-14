@@ -17,7 +17,7 @@ import (
 	"github.com/gosidian/gosidian/internal/automation"
 	"github.com/gosidian/gosidian/internal/fleet"
 	"github.com/gosidian/gosidian/internal/jobs"
-	"github.com/gosidian/gosidian/internal/views"
+	"github.com/gosidian/gosidian/internal/parser"
 )
 
 // NoteType is the frontmatter type of a pipeline note.
@@ -234,7 +234,7 @@ func (s *Spec) Node(id string) (*Node, bool) {
 // FindBlock returns the ```pipeline block of a note's body: "" when there
 // is none, an error when there are more.
 func FindBlock(body []byte) (string, error) {
-	blocks := views.FindFenced(body, "pipeline")
+	blocks := parser.FindFenced(body, "pipeline")
 	switch len(blocks) {
 	case 0:
 		return "", nil

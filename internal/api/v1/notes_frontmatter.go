@@ -461,7 +461,7 @@ func (r *Router) readRowViews(w http.ResponseWriter, req *http.Request, rel stri
 		return
 	}
 	c := views.Context{
-		This:     views.ThisFields(rel, parser.ParseFrontmatterFields(parser.FrontmatterRawForPath(rel, note.Content))),
+		This:     views.ThisOf(rel, note.Content),
 		Today:    time.Now(),
 		Schema:   r.viewSchema(p),
 		CanWrite: r.viewCanWrite(p),

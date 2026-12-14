@@ -16,10 +16,6 @@ func TestGeneration_EveryWriterChangesIt(t *testing.T) {
 	if err := idx.Upsert(doc("p/a.md", "# A\n\n[[p/b]]\n")); err != nil {
 		t.Fatal(err)
 	}
-	a, err := idx.Note("p/a.md")
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, w := range []struct {
 		name string
 		fn   func() error
@@ -28,7 +24,6 @@ func TestGeneration_EveryWriterChangesIt(t *testing.T) {
 		{"UpsertUnresolved", func() error { return idx.UpsertUnresolved(doc("p/b.md", "# B\n")) }},
 		{"UpsertMany", func() error { return idx.UpsertMany([]Extracted{Extract(doc("p/c.md", "# C\n"))}) }},
 		{"Touch", func() error { return idx.Touch("p/a.md", 2, 20) }},
-		{"ResolveLinksFor", func() error { return idx.ResolveLinksFor(a.ID) }},
 		{"ResolveAll", idx.ResolveAll},
 		{"RecordAuthor", func() error {
 			return idx.RecordAuthor(AuthorEvent{TS: time.Unix(10, 0), Action: "create", Path: "p/c.md", By: "someone"})

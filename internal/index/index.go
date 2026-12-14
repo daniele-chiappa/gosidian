@@ -42,10 +42,11 @@ type Index struct {
 	// searchText gives the text a note is searched by, when it is not the
 	// note's own (SetSearchText).
 	searchText func(path, body string) string
-	// gen counts the writes, memo keeps what Remember computed (memo.go).
-	gen    atomic.Uint64
-	memoMu sync.Mutex
-	memo   map[string]memoEntry
+	// gen counts the writes, memo keeps what Remember computed, plans the
+	// choices of commonValue (memo.go).
+	gen   atomic.Uint64
+	memo  memoCache
+	plans memoCache
 }
 
 type NoteDoc struct {
@@ -90,7 +91,7 @@ func Open(path string) (*Index, error) {
 		db.Close()
 		return nil, fmt.Errorf("stemmer: %w", err)
 	}
-	return &Index{db: db, stems: stems, stmts: newStmtCache(db)}, nil
+	return &Index{db: db, stems: stems, stmts: newStmtCache(db), memo: memoCache{max: maxMemo}, plans: memoCache{max: maxPlans}}, nil
 }
 
 // schemaVersion is stored in PRAGMA user_version. v1 (IMP-095) splits the
@@ -164,9 +165,13 @@ func migrate(db *sql.DB) (bool, error) {
 }
 
 // keyIndexesSQL indexes the v6 keys. Not in schema.sql, which runs before
-// addMissingColumns adds the columns to an older index.
+// addMissingColumns adds the columns to an older index. links_target, on
+// links(target), served no query since target_key: it goes, at every open
+// of an index that has it, without a new version and so without a
+// re-index; every link written paid for it.
 const keyIndexesSQL = `CREATE INDEX IF NOT EXISTS notes_name ON notes(name);
-CREATE INDEX IF NOT EXISTS links_target_key ON links(target_key);`
+CREATE INDEX IF NOT EXISTS links_target_key ON links(target_key);
+DROP INDEX IF EXISTS links_target;`
 
 // fillKeys computes the v6 keys of the rows that have none: every row of an
 // index just migrated, and those a release from before v6 wrote after a
@@ -354,8 +359,7 @@ func extractForPath(path, body string) (links []parser.WikiLinkRef, tags []strin
 // links unresolved, which lint reported as broken right after a write
 // (BUG-079).
 func (i *Index) Upsert(n NoteDoc) error {
-	_, err := i.upsertLocked(i.Extract(n), true)
-	return err
+	return i.upsertLocked(i.Extract(n), true)
 }
 
 // UpsertUnresolved stores the note like Upsert but leaves link resolution to
@@ -363,8 +367,7 @@ func (i *Index) Upsert(n NoteDoc) error {
 // at the end reaches the same result as resolving note by note, the links of
 // each note and then the links elsewhere it answers, with fewer queries.
 func (i *Index) UpsertUnresolved(n NoteDoc) error {
-	_, err := i.upsertLocked(i.Extract(n), false)
-	return err
+	return i.upsertLocked(i.Extract(n), false)
 }
 
 // SetSearchText gives what the full-text body of a note reads, when it is
@@ -402,9 +405,9 @@ func (i *Index) UpsertMany(notes []Extracted) error {
 		return err
 	}
 	defer sqlTx.Rollback()
-	tx := prepTx{sqlTx, i.stmts}
+	tx := newPrepTx(sqlTx, i.stmts)
 	for _, e := range notes {
-		if _, err := upsertTx(tx, e, false); err != nil {
+		if err := upsertTx(tx, e, false); err != nil {
 			return fmt.Errorf("%s: %w", e.Path, err)
 		}
 	}
@@ -547,7 +550,8 @@ func resolveInbound(tx prepTx, notePath string, titles ...string) error {
 	for k, key := range keys {
 		args[k] = key
 	}
-	return reresolveLinks(tx, inboundQuery(len(keys)), args...)
+	_, _, err := reresolveLinks(tx, inboundQuery(len(keys)), args...)
+	return err
 }
 
 // inboundQuery selects, for reresolveLinks, the unresolved links whose
@@ -556,18 +560,20 @@ func resolveInbound(tx prepTx, notePath string, titles ...string) error {
 // instead, and read every unresolved link of the vault.
 func inboundQuery(n int) string {
 	return `SELECT rowid, target, COALESCE(target_path, '') FROM links
-		WHERE target_key IN (` + strings.TrimSuffix(strings.Repeat("?,", n), ",") + `)
+		WHERE target_key IN (` + placeholders(n) + `)
 		AND COALESCE(target_path, '') = ''`
 }
 
 // reresolveLinks runs resolveTarget again, through tx, on the links the
 // query selects (rowid, target, and target_path, empty for none) and stores
 // the result, NULL when the target reaches no note, where it differs from
-// what the link had: an unresolved link that stays so costs no write.
-func reresolveLinks(tx prepTx, query string, args ...any) error {
+// what the link had: an unresolved link that stays so costs no write. Each
+// target is resolved once: the notes do not change inside tx. It returns
+// how many links the query gave, and the last one's rowid.
+func reresolveLinks(tx prepTx, query string, args ...any) (int, int64, error) {
 	rows, err := tx.Query(query, args...)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	type link struct {
 		rowid       int64
@@ -578,24 +584,32 @@ func reresolveLinks(tx prepTx, query string, args ...any) error {
 		var l link
 		if err := rows.Scan(&l.rowid, &l.target, &l.was); err != nil {
 			rows.Close()
-			return err
+			return 0, 0, err
 		}
 		links = append(links, l)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return 0, 0, err
 	}
+	resolved := map[string]string{}
 	for _, l := range links {
-		now := resolveTarget(tx, l.target)
+		now, ok := resolved[l.target]
+		if !ok {
+			now = resolveTarget(tx, l.target)
+			resolved[l.target] = now
+		}
 		if now == l.was {
 			continue
 		}
 		if _, err := tx.Exec(`UPDATE links SET target_path = ? WHERE rowid = ?`, nullable(now), l.rowid); err != nil {
-			return err
+			return 0, 0, err
 		}
 	}
-	return nil
+	if len(links) == 0 {
+		return 0, 0, nil
+	}
+	return len(links), links[len(links)-1].rowid, nil
 }
 
 // Compact merges the full-text index into one segment (FTS5 'optimize').
@@ -632,24 +646,20 @@ func (i *Index) BulkLoad(on bool) error {
 }
 
 // upsertLocked writes the note in one transaction (upsertTx).
-func (i *Index) upsertLocked(e Extracted, resolve bool) (int64, error) {
+func (i *Index) upsertLocked(e Extracted, resolve bool) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	defer i.changed()
 
 	sqlTx, err := i.db.Begin()
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer sqlTx.Rollback()
-	id, err := upsertTx(prepTx{sqlTx, i.stmts}, e, resolve)
-	if err != nil {
-		return 0, err
+	if err := upsertTx(newPrepTx(sqlTx, i.stmts), e, resolve); err != nil {
+		return err
 	}
-	if err := sqlTx.Commit(); err != nil {
-		return 0, err
-	}
-	return id, nil
+	return sqlTx.Commit()
 }
 
 // Extracted is what an upsert stores of a note that its text alone decides:
@@ -691,37 +701,43 @@ func Extract(n NoteDoc) Extracted {
 // upsertTx writes the note's rows in tx, replacing those of the same path.
 // With resolve, its links are stored with their target_path and the inbound
 // links are resolved; without, the links stay unresolved for a ResolveAll.
-func upsertTx(tx prepTx, e Extracted, resolve bool) (int64, error) {
+func upsertTx(tx prepTx, e Extracted, resolve bool) error {
 	n, title := e.NoteDoc, e.title
-	var oldID sql.NullInt64
-	_ = tx.QueryRow(`SELECT id FROM notes WHERE path = ?`, n.Path).Scan(&oldID)
-	if oldID.Valid {
-		if _, err := tx.Exec(`DELETE FROM notes_fts WHERE rowid = ?`, oldID.Int64); err != nil {
-			return 0, err
+	var id int64
+	switch err := tx.QueryRow(`SELECT id FROM notes WHERE path = ?`, n.Path).Scan(&id); err {
+	case nil:
+		if _, err := tx.Exec(`DELETE FROM notes_fts WHERE rowid = ?`, id); err != nil {
+			return err
 		}
+	case sql.ErrNoRows:
+	default:
+		return err
 	}
 
-	if _, err := tx.Exec(`
+	res, err := tx.Exec(`
         INSERT INTO notes(path, name, title, mtime, size, importance, hash) VALUES(?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(path) DO UPDATE SET name=excluded.name, title=excluded.title, mtime=excluded.mtime,
             size=excluded.size, importance=excluded.importance, hash=excluded.hash
-    `, n.Path, noteName(n.Path), title, n.ModTime, n.Size, e.importance, e.hash); err != nil {
-		return 0, err
+    `, n.Path, noteName(n.Path), title, n.ModTime, n.Size, e.importance, e.hash)
+	if err != nil {
+		return err
 	}
-
-	var id int64
-	if err := tx.QueryRow(`SELECT id FROM notes WHERE path = ?`, n.Path).Scan(&id); err != nil {
-		return 0, err
+	// The row keeps its id when it was there; a new one has the id the
+	// insert gave it.
+	if id == 0 {
+		if id, err = res.LastInsertId(); err != nil {
+			return err
+		}
 	}
 
 	if _, err := tx.Exec(`DELETE FROM links WHERE src_id = ?`, id); err != nil {
-		return 0, err
+		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM tags WHERE note_id = ?`, id); err != nil {
-		return 0, err
+		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM note_fields WHERE note_id = ?`, id); err != nil {
-		return 0, err
+		return err
 	}
 
 	for _, l := range e.links {
@@ -733,37 +749,37 @@ func upsertTx(tx prepTx, e Extracted, resolve bool) (int64, error) {
 		}
 		if _, err := tx.Exec(`INSERT INTO links(src_id, target, target_key, target_path, alias, field) VALUES(?,?,?,?,?,?)`,
 			id, l.Target, targetKey(l.Target), targetPath, l.Alias, nullable(l.Field)); err != nil {
-			return 0, err
+			return err
 		}
 	}
 	for _, t := range e.tags {
 		if _, err := tx.Exec(`INSERT INTO tags(note_id, tag) VALUES(?,?)`, id, t); err != nil {
-			return 0, err
+			return err
 		}
 	}
 
 	for _, f := range e.fields {
 		if _, err := tx.Exec(`INSERT INTO note_fields(note_id, key, value, num, date, source) VALUES(?,?,?,?,?,?)`,
 			id, f.key, f.value, f.num, f.date, f.source); err != nil {
-			return 0, err
+			return err
 		}
 	}
 	// Who created and last modified it, from the audit log (authors.go).
-	if err := syncAuthorFields(tx, n.Path); err != nil {
-		return 0, err
+	if err := addAuthorFields(tx, id, n.Path, e.fields); err != nil {
+		return err
 	}
 
 	if _, err := tx.Exec(`INSERT INTO notes_fts(rowid, title, meta, body) VALUES(?,?,?,?)`,
 		id, title, e.ftsMeta, e.ftsBody); err != nil {
-		return 0, err
+		return err
 	}
 
 	if resolve {
 		if err := resolveInbound(tx, n.Path, n.Title, title); err != nil {
-			return 0, err
+			return err
 		}
 	}
-	return id, nil
+	return nil
 }
 
 func (i *Index) Delete(path string) error {
@@ -776,19 +792,17 @@ func (i *Index) Delete(path string) error {
 		return err
 	}
 	defer sqlTx.Rollback()
-	tx := prepTx{sqlTx, i.stmts}
+	tx := newPrepTx(sqlTx, i.stmts)
 
-	var id sql.NullInt64
+	var id int64 // INTEGER PRIMARY KEY: never NULL
 	if err := tx.QueryRow(`SELECT id FROM notes WHERE path = ?`, path).Scan(&id); err != nil {
 		if err == sql.ErrNoRows {
 			return nil
 		}
 		return err
 	}
-	if id.Valid {
-		if _, err := tx.Exec(`DELETE FROM notes_fts WHERE rowid = ?`, id.Int64); err != nil {
-			return err
-		}
+	if _, err := tx.Exec(`DELETE FROM notes_fts WHERE rowid = ?`, id); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM notes WHERE path = ?`, path); err != nil {
 		return err
@@ -797,7 +811,7 @@ func (i *Index) Delete(path string) error {
 	// note may answer them, as the note's new path does in a rename, which
 	// indexes the new path before deleting the old one. Clearing them left
 	// them unresolved until the next boot (BUG-081).
-	if err := reresolveLinks(tx, `SELECT rowid, target, target_path FROM links WHERE target_path = ?`, path); err != nil {
+	if _, _, err := reresolveLinks(tx, `SELECT rowid, target, target_path FROM links WHERE target_path = ?`, path); err != nil {
 		return err
 	}
 	return sqlTx.Commit()
@@ -807,58 +821,6 @@ func (i *Index) Delete(path string) error {
 // target reaches no note: the resolution of the links table.
 func (i *Index) Resolve(target string) string {
 	return resolveTarget(prepDB{i.stmts}, target)
-}
-
-// ResolveLinksFor re-resolves outgoing links from a single note.
-func (i *Index) ResolveLinksFor(noteID int64) error {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	defer i.changed()
-
-	rows, err := i.db.Query(`SELECT rowid, target FROM links WHERE src_id = ?`, noteID)
-	if err != nil {
-		return err
-	}
-	var pending []struct {
-		rowid  int64
-		target string
-	}
-	for rows.Next() {
-		var rid int64
-		var tgt string
-		if err := rows.Scan(&rid, &tgt); err != nil {
-			rows.Close()
-			return err
-		}
-		pending = append(pending, struct {
-			rowid  int64
-			target string
-		}{rid, tgt})
-	}
-	rows.Close()
-	if len(pending) == 0 {
-		return nil
-	}
-
-	// Resolve first (reads), then write every link in one transaction: one
-	// commit per note instead of one per link, which the boot scan and
-	// ResolveAll repeat for the whole vault.
-	resolved := make([]string, len(pending))
-	for k, p := range pending {
-		resolved[k] = resolveTarget(prepDB{i.stmts}, p.target)
-	}
-	sqlTx, err := i.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer sqlTx.Rollback()
-	tx := prepTx{sqlTx, i.stmts}
-	for k, p := range pending {
-		if _, err := tx.Exec(`UPDATE links SET target_path = ? WHERE rowid = ?`, nullable(resolved[k]), p.rowid); err != nil {
-			return err
-		}
-	}
-	return sqlTx.Commit()
 }
 
 // rowQuerier is what resolveTarget reads through: the database, or the
@@ -932,29 +894,41 @@ func nullable(s string) any {
 	return s
 }
 
-// ResolveAll re-resolves every link in the index. Useful after bulk scan.
+// resolveChunk is how many links ResolveAll resolves in one transaction,
+// under the lock: a write waits for one chunk, not for the whole vault.
+var resolveChunk = 5000
+
+// ResolveAll resolves every link of the index again, as the boot scan needs
+// once its notes are in: the links of the notes it wrote, unresolved, and
+// the links a note it wrote or dropped now answers. A link whose note is the
+// same is not written, so a restart with nothing changed writes nothing;
+// it did one commit per note of the vault, every link written again.
 func (i *Index) ResolveAll() error {
 	defer i.changed()
+	var after int64
+	for {
+		n, last, err := i.resolveLinksAfter(after)
+		if err != nil || n < resolveChunk {
+			return err
+		}
+		after = last
+	}
+}
+
+// resolveLinksAfter resolves, in one transaction, the resolveChunk links
+// that follow the rowid after.
+func (i *Index) resolveLinksAfter(after int64) (int, int64, error) {
 	i.mu.Lock()
-	rows, err := i.db.Query(`SELECT DISTINCT src_id FROM links`)
-	i.mu.Unlock()
+	defer i.mu.Unlock()
+	sqlTx, err := i.db.Begin()
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, id)
+	defer sqlTx.Rollback()
+	n, last, err := reresolveLinks(newPrepTx(sqlTx, i.stmts),
+		`SELECT rowid, target, COALESCE(target_path, '') FROM links WHERE rowid > ? ORDER BY rowid LIMIT ?`, after, resolveChunk)
+	if err != nil {
+		return 0, 0, err
 	}
-	rows.Close()
-	for _, id := range ids {
-		if err := i.ResolveLinksFor(id); err != nil {
-			return err
-		}
-	}
-	return nil
+	return n, last, sqlTx.Commit()
 }

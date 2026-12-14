@@ -3,6 +3,7 @@ import { effectScope, nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { useSSE, _resetSSEForTests } from '@/composables/useSSE'
 import { useAuthStore } from '@/stores/auth'
+import { forgetEventsSeq, sawEventsSeq } from '@/api/eventsSeq'
 
 // The API client, as far as a stream that closed asks it: a test says
 // whether the session is still there (the real client ends it on a 401).
@@ -178,6 +179,90 @@ describe('useSSE reconnect', () => {
   })
 })
 
+// A page reads its notes, then opens its stream a third of a second later,
+// after asking the other tabs: what changed in between never arrived, and a
+// table stayed as it was (BUG-168). The first open asks the server for the
+// events after the oldest answer the page read.
+describe('useSSE, the events a page missed before its stream', () => {
+  const since = () => new URL(last().url, 'http://gosidian.test').searchParams.get('since')
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal('EventSource', FakeEventSource)
+    vi.stubGlobal('BroadcastChannel', FakeChannel)
+    FakeEventSource.instances = []
+    FakeChannel.all = []
+    forgetEventsSeq()
+    setActivePinia(createPinia())
+    useAuthStore().token = 'tok-1'
+  })
+  afterEach(() => {
+    _resetSSEForTests()
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it('the first open asks for the events after the oldest answer read', () => {
+    for (const seq of ['12', '9', undefined, 'x', '-1', '15']) sawEventsSeq(seq)
+    useSSE()
+    vi.advanceTimersByTime(CLAIM)
+    expect(since()).toBe('9')
+  })
+
+  it('no answer read yet: nothing to ask for', () => {
+    useSSE()
+    vi.advanceTimersByTime(CLAIM)
+    expect(since()).toBeNull()
+  })
+
+  it('a stream refused before it opened asks again from the same event; one that opened resyncs instead', () => {
+    sawEventsSeq('5')
+    useSSE()
+    vi.advanceTimersByTime(CLAIM)
+    refuse(last())
+    vi.advanceTimersByTime(2000)
+    expect(FakeEventSource.instances).toHaveLength(2)
+    expect(since()).toBe('5')
+    last().onopen?.()
+    sawEventsSeq('7')
+    refuse(last())
+    vi.advanceTimersByTime(2000)
+    expect(FakeEventSource.instances).toHaveLength(3)
+    expect(since()).toBeNull()
+  })
+
+  it("a new session's stream asks from its own answers", async () => {
+    sawEventsSeq('3')
+    useSSE()
+    vi.advanceTimersByTime(CLAIM)
+    last().onopen?.()
+    sawEventsSeq('4') // an answer after the open
+    useAuthStore().token = ''
+    await nextTick()
+    sawEventsSeq('20')
+    useAuthStore().token = 'tok-2'
+    useSSE()
+    vi.advanceTimersByTime(CLAIM)
+    expect(FakeEventSource.instances).toHaveLength(2)
+    expect(since()).toBe('20')
+  })
+
+  it("the server's resync, when it no longer holds the events, reaches every listener", () => {
+    const seen: string[] = []
+    const scope = effectScope()
+    scope.run(() => {
+      const sse = useSSE()
+      sse.on('tree', (p) => seen.push(`tree:${p.action}`))
+      sse.on('note', (p) => seen.push(`note:${p.action}`))
+    })
+    vi.advanceTimersByTime(CLAIM)
+    last().onopen?.()
+    last().send('resync', '{}')
+    expect(seen).toEqual(['tree:resync', 'note:resync'])
+    scope.stop()
+  })
+})
+
 describe('useSSE, a session gone', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -279,6 +364,31 @@ describe('useSSE, one stream for the tabs of a session', () => {
     await wait(0)
     expect(a.seen).toEqual(['note:p/a.md'])
     expect(b.seen).toEqual(['note:p/a.md'])
+  })
+
+  // A tab that has just opened learns which tab leads a moment after it
+  // asked: the events passed on before were dropped (BUG-168).
+  it('a new tab gets the events passed on before it knows which tab leads', async () => {
+    const a = await openTab()
+    await wait()
+    last().onopen?.()
+    await wait(0)
+    const b = await openTab() // its question is not out yet
+    last().send('note', JSON.stringify({ path: 'p/a.md' }))
+    await wait(0)
+    expect(a.seen).toEqual(['note:p/a.md'])
+    expect(b.seen).toEqual(['note:p/a.md'])
+  })
+
+  it("the server's resync reaches the other tabs", async () => {
+    await openTab()
+    await wait()
+    const b = await openTab()
+    await wait()
+    last().onopen?.()
+    last().send('resync', '{}')
+    await wait(0)
+    expect(b.seen).toEqual(['note:resync'])
   })
 
   it('eight tabs, one stream', async () => {

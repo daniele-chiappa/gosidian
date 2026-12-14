@@ -121,7 +121,12 @@ type TagCount struct {
 }
 
 func (i *Index) Tags() ([]TagCount, error) {
-	rows, err := i.db.Query(`SELECT tag, COUNT(*) c FROM tags GROUP BY tag ORDER BY c DESC, tag`)
+	return i.tagCounts(`SELECT tag, COUNT(*) c FROM tags GROUP BY tag ORDER BY c DESC, tag`)
+}
+
+// tagCounts runs a query of tag and count.
+func (i *Index) tagCounts(query string, args ...any) ([]TagCount, error) {
+	rows, err := i.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -145,26 +150,13 @@ func (i *Index) TagsByProject(project string) ([]TagCount, error) {
 		return i.Tags()
 	}
 	like := likeUnder(project)
-	rows, err := i.db.Query(`
+	return i.tagCounts(`
         SELECT t.tag, COUNT(*) c
         FROM tags t JOIN notes n ON n.id = t.note_id
         WHERE n.path LIKE ? ESCAPE '\'
         GROUP BY t.tag
         ORDER BY c DESC, t.tag
     `, like)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []TagCount
-	for rows.Next() {
-		var t TagCount
-		if err := rows.Scan(&t.Tag, &t.Count); err != nil {
-			return nil, err
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
 }
 
 // RecentNote carries the mtime so agents can tell "what changed since X".
@@ -289,25 +281,12 @@ func (i *Index) StaleNotes(project string, before int64, limit int, excludeClose
 }
 
 func (i *Index) NotesByTag(tag string) ([]NoteRow, error) {
-	rows, err := i.db.Query(`
+	return i.noteRows(`
         SELECT n.id, n.path, n.title
         FROM notes n JOIN tags t ON t.note_id = n.id
         WHERE t.tag = ?
         ORDER BY n.path
     `, tag)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []NoteRow
-	for rows.Next() {
-		var n NoteRow
-		if err := rows.Scan(&n.ID, &n.Path, &n.Title); err != nil {
-			return nil, err
-		}
-		out = append(out, n)
-	}
-	return out, rows.Err()
 }
 
 // ImportanceRow is a note with its frontmatter importance (1..5, 3 when
@@ -346,25 +325,12 @@ func (i *Index) NotesByTagInProject(tag, project string) ([]NoteRow, error) {
 		return i.NotesByTag(tag)
 	}
 	like := likeUnder(project)
-	rows, err := i.db.Query(`
+	return i.noteRows(`
         SELECT n.id, n.path, n.title
         FROM notes n JOIN tags t ON t.note_id = n.id
         WHERE t.tag = ? AND n.path LIKE ? ESCAPE '\'
         ORDER BY n.path
     `, tag, like)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []NoteRow
-	for rows.Next() {
-		var n NoteRow
-		if err := rows.Scan(&n.ID, &n.Path, &n.Title); err != nil {
-			return nil, err
-		}
-		out = append(out, n)
-	}
-	return out, rows.Err()
 }
 
 // NotesOfType returns the notes of type t under project, every project
@@ -380,20 +346,7 @@ func (i *Index) NotesOfType(t, project string) ([]NoteRow, error) {
 		q += ` AND n.path LIKE ? ESCAPE '\'`
 		args = append(args, likeUnder(project))
 	}
-	rows, err := i.db.Query(q+` ORDER BY n.path`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []NoteRow
-	for rows.Next() {
-		var n NoteRow
-		if err := rows.Scan(&n.ID, &n.Path, &n.Title); err != nil {
-			return nil, err
-		}
-		out = append(out, n)
-	}
-	return out, rows.Err()
+	return i.noteRows(q+` ORDER BY n.path`, args...)
 }
 
 // MaintenanceCounts returns the cheap per-project grooming signals served by

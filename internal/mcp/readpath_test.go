@@ -208,6 +208,12 @@ func benchVault(b *testing.B) *Server {
 		write("p0/docs/"+db+".md", "---\ntitle: "+db+"\ntype: database\nsource: p0/docs/"+db+"\nfields:\n  status: {type: select, options: [open, done]}\n  owner: {type: text}\n"+views+"---\n# "+db+"\n")
 		write("p0/docs/"+db+"/row1.md", "---\ntitle: Row\nstatus: open\n---\n# Row\n")
 	}
+	// A note with two views of each database, as a hot.md has them.
+	var blocks strings.Builder
+	for _, db := range []string{"bugs", "tasks", "people"} {
+		fmt.Fprintf(&blocks, "## %s\n\n```view\nfrom: p0/docs/%s\ncolumns: [title, status, owner]\n```\n\n```view\nfrom: p0/docs/%s\nwhere: [status = open]\nas: count\n```\n\n", db, db, db)
+	}
+	write("p0/views.md", "---\ntitle: Views\n---\n# Views\n\n"+blocks.String())
 	write("p0/read.md", "---\ntitle: A note to read\ntype: doc\nstatus: open\ncreated: 2026-11-01\nupdated: 2026-11-20\nowner: someone\nimportance: 3\nrelated: [\"[[p0/n000000]]\"]\ntags: [doc, status:open, topic:x]\n---\n# A note to read\n\n"+
 		strings.Repeat("Some text with a [[p0/n000010]] link and more words.\n\n", 40))
 	idx, err := index.Open(filepath.Join(b.TempDir(), "idx.db"))
@@ -247,6 +253,17 @@ func BenchmarkReadPath(b *testing.B) {
 	s := benchVault(b)
 	b.Run("Get", func(b *testing.B) { benchCall(b, s.handleGet, map[string]any{"path": "p0/read.md"}) })
 	b.Run("GetRow", func(b *testing.B) { benchCall(b, s.handleGet, map[string]any{"path": "p0/docs/bugs/row1.md"}) })
+	b.Run("GetViews", func(b *testing.B) {
+		args := map[string]any{"path": "p0/views.md", "render_views": true}
+		res, err := s.handleGet(context.Background(), call(args))
+		if err != nil || res.IsError {
+			b.Fatalf("%v %+v", err, res)
+		}
+		if text := res.Content[0].(mcplib.TextContent).Text; strings.Count(text, "gosidian:view-result") < 6 || strings.Contains(text, "⚠️") {
+			b.Fatalf("the views did not compute:\n%s", text)
+		}
+		benchCall(b, s.handleGet, args)
+	})
 	b.Run("ListNotesVault", func(b *testing.B) { benchCall(b, s.handleListNotes, map[string]any{}) })
 	b.Run("NotesByTagVault", func(b *testing.B) { benchCall(b, s.handleNotesByTag, map[string]any{"tag": "scale"}) })
 	b.Run("Search", func(b *testing.B) { benchCall(b, s.handleSearch, map[string]any{"query": "nota", "limit": 50}) })

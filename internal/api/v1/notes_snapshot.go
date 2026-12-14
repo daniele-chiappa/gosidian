@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/gosidian/gosidian/internal/audit"
-	"github.com/gosidian/gosidian/internal/parser"
 	"github.com/gosidian/gosidian/internal/server/events"
 	"github.com/gosidian/gosidian/internal/views"
 )
@@ -57,7 +56,7 @@ func (r *Router) createSnapshot(w http.ResponseWriter, req *http.Request, rel st
 	var st views.FreezeStats
 	if r.deps.Index != nil {
 		c := views.Context{
-			This:    views.ThisFields(rel, parser.ParseFrontmatterFields(parser.FrontmatterRawForPath(rel, note.Content))),
+			This:    views.ThisOf(rel, note.Content),
 			Today:   now,
 			Schema:  r.viewSchema(p),
 			Resolve: previewResolver{r: r, p: p}.Resolve,

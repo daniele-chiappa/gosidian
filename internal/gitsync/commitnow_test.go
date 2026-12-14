@@ -216,11 +216,22 @@ func TestSync_CommitNowConcurrent(t *testing.T) {
 	}
 	errs := make(chan error, 8)
 	done := make(chan struct{})
+	// Each file is written as the vault writes a note: a temporary file,
+	// here outside the repository, renamed over it. os.WriteFile truncates
+	// first, and a git add reading the file then could find it shorter
+	// than its size (BUG-172).
+	scratch := t.TempDir()
+	write := func(name, content string) {
+		tmp := filepath.Join(scratch, name)
+		if os.WriteFile(tmp, []byte(content), 0o644) == nil {
+			_ = os.Rename(tmp, filepath.Join(dir, name))
+		}
+	}
 	for w := 0; w < 4; w++ {
 		go func() {
 			defer func() { done <- struct{}{} }()
 			for i := 0; i < 5; i++ {
-				_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("w%d.md", w)), []byte(fmt.Sprint(i)), 0o644)
+				write(fmt.Sprintf("w%d.md", w), fmt.Sprint(i))
 				s.TriggerCommit()
 				if w%2 == 0 {
 					if _, err := s.CommitNow(ctx, fmt.Sprintf("w%d run %d", w, i), fmt.Sprintf("doc/w%d/V%d", w, i)); err != nil {

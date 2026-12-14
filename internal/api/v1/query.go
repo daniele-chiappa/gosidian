@@ -108,14 +108,15 @@ func (r *Router) handleQuery(w http.ResponseWriter, req *http.Request) {
 	}
 	// Over the rows of one database, its rollups are computed for the rows
 	// (IMP-127 iteration 3), with the reader's scope.
+	schemaOf := r.viewSchema(p)
 	var schema *dbschema.Schema
 	if len(from) == 1 {
-		schema = r.viewSchema(p)(from[0])
-	} else if err := views.RollupsAcross(from, r.viewSchema(p), opts); err != nil {
+		schema = schemaOf(from[0])
+	} else if err := views.RollupsAcross(from, schemaOf, opts); err != nil {
 		WriteError(w, http.StatusBadRequest, CodeValidationFormat, err.Error())
 		return
 	}
-	vc := views.Context{Schema: r.viewSchema(p), Resolve: previewResolver{r: r, p: p}.Resolve}
+	vc := views.Context{Schema: schemaOf, Resolve: previewResolver{r: r, p: p}.Resolve}
 	hits, total, err := views.RollupQuery(opts, schema, vc, r.deps.Index.Query, r.viewQuery(p))
 	if errors.Is(err, index.ErrBadQuery) {
 		WriteError(w, http.StatusBadRequest, CodeValidationFormat, err.Error())

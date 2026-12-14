@@ -105,6 +105,17 @@ func TestAuthors_Rebuild(t *testing.T) {
 	if c, m := authorFields(t, idx, "p/a.md"); c != "claude-cli (admin)" || m != "daniele" {
 		t.Errorf("after a re-index: %s | %s", c, m)
 	}
+	// And so does a note whose frontmatter has one of them: its own wins.
+	body = "---\ntitle: H\ncreated_by: claude-cli@1234\nstatus: open\n---\n"
+	if err := idx.Upsert(NoteDoc{Path: "p/handoffs/h.md", Title: "h", Body: body, ModTime: 2, Size: int64(len(body))}); err != nil {
+		t.Fatal(err)
+	}
+	if c, m := authorFields(t, idx, "p/handoffs/h.md"); c != "claude-cli@1234" || m != "claude-cli (admin)" {
+		t.Errorf("after a re-index of h: %s | %s", c, m)
+	}
+	if a, _, err := idx.Query(QueryOptions{Where: []FieldCond{{Field: CreatedAtField, Op: OpExists, Values: []string{"true"}}}, Sort: "path", Fields: []string{CreatedAtField}}); err != nil || len(a) != 3 {
+		t.Errorf("created_at, a date field, on the notes with an author: %+v %v", a, err)
+	}
 }
 
 // Writes recorded one by one as the audit log takes them, project actions

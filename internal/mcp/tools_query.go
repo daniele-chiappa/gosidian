@@ -110,13 +110,14 @@ func (s *Server) handleQuery(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	}
 	// Over the rows of one database, its rollups are computed for the rows
 	// (IMP-127 iteration 3), within the token's scope.
+	schemaOf := s.viewSchema(tok)
 	var schema *dbschema.Schema
 	if len(from) == 1 {
-		schema = s.viewSchema(tok)(from[0])
-	} else if err := views.RollupsAcross(from, s.viewSchema(tok), opts); err != nil {
+		schema = schemaOf(from[0])
+	} else if err := views.RollupsAcross(from, schemaOf, opts); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	vc := views.Context{Schema: s.viewSchema(tok), Resolve: s.viewResolve(tok)}
+	vc := views.Context{Schema: schemaOf, Resolve: s.viewResolve(tok)}
 	hits, total, err := views.RollupQuery(opts, schema, vc, s.index.Query, s.viewQuery(tok))
 	if errors.Is(err, index.ErrBadQuery) {
 		return mcp.NewToolResultError(err.Error()), nil

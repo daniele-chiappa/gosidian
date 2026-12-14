@@ -46,8 +46,9 @@
  * the note of an event opens as a diagram's link does (`diagramLinks`
  * holds the calendars' too), and «Edit» opens the calendar window.
  */
-import { computed, defineAsyncComponent, ref } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { isHttpError } from '@/api/httpError'
+import type { PluginApp } from '@/api/layouts'
 import { sanitizePreviewHtml } from './sanitizePreview'
 import { planciaKey, base } from '@/composables/planciaKey'
 import type { ViewData } from '@/api/preview'
@@ -60,6 +61,8 @@ import {
   hasGraph,
   hasChat,
   hasCalendar,
+  hasAppBlocks,
+  blockLanguages,
   splitViews,
   type CalendarSegment,
   type DiagramSegment,
@@ -79,6 +82,8 @@ const PipelineBlock = defineAsyncComponent(() => import('./PipelineBlock.vue'))
 const GraphBlock = defineAsyncComponent(() => import('./GraphBlock.vue'))
 const ChatBlock = defineAsyncComponent(() => import('./ChatBlock.vue'))
 const CalendarBlock = defineAsyncComponent(() => import('./CalendarBlock.vue'))
+// A block a plugin's app draws inside the note (IMP-263).
+const AppBlock = defineAsyncComponent(() => import('./AppBlock.vue'))
 import { usePreviewLinks } from './usePreviewLinks'
 
 // A board is in few notes: its code loads with the first one (IMP-216).
@@ -108,6 +113,34 @@ const proseClass = computed(
 
 const sanitized = computed(() => sanitizePreviewHtml(props.html))
 
+// The apps that draw a block of this note inside it (IMP-263): asked when
+// the note has code of a language no part of the web UI draws, the apps'
+// list kept a minute (pluginApps, loaded then).
+const BUILT_IN = new Set(['diagram', 'pipeline', 'graph', 'chat', 'calendar', 'mermaid'])
+const inlineApps = ref<PluginApp[]>([])
+const appBlocks = computed(() => inlineApps.value.map((a) => a.block!))
+watch(
+  sanitized,
+  async (html) => {
+    const langs = blockLanguages(html).filter((l) => !BUILT_IN.has(l))
+    if (!langs.length) {
+      if (inlineApps.value.length) inlineApps.value = []
+      return
+    }
+    const { pluginApps } = await import('@/composables/pluginApps')
+    const apps = (await pluginApps()).filter(
+      (a) => a.inline && a.block && a.status === 'ok' && langs.includes(a.block) && !BUILT_IN.has(a.block),
+    )
+    if (html === sanitized.value) inlineApps.value = apps
+  },
+  { immediate: true },
+)
+
+/** The app that draws a block of the note. */
+function appOf(block: string): PluginApp | undefined {
+  return inlineApps.value.find((a) => a.block === block)
+}
+
 // The note cut at its views and diagrams, when there are some to show as
 // components, and at its Mermaid blocks where they may be converted.
 const segments = computed(() =>
@@ -117,8 +150,9 @@ const segments = computed(() =>
   hasGraph(sanitized.value) ||
   hasChat(sanitized.value) ||
   hasCalendar(sanitized.value) ||
+  hasAppBlocks(sanitized.value, appBlocks.value) ||
   (props.diagramsEditable && hasMermaid(sanitized.value))
-    ? splitViews(sanitized.value)
+    ? splitViews(sanitized.value, appBlocks.value)
     : null,
 )
 
@@ -328,6 +362,14 @@ function openDiagramLink(l: { target: string; kind: 'note' | 'url' }) {
         @edit="editCalendar(s)"
         @row="(p: string) => openNote(p, null)"
       />
+      <AppBlock
+        v-else-if="s.kind === 'app' && appOf(s.block)"
+        :app="appOf(s.block)!"
+        :source="s.source"
+        :code="s.html"
+        :path="(s.origin === undefined ? notePath : s.origin) ?? ''"
+      />
+      <div v-else-if="s.kind === 'app'" class="contents" v-html="s.html" />
       <div v-else-if="s.kind === 'mermaid'" class="gosidian-mermaid" data-mermaid>
         <div class="contents" v-html="s.html" />
         <div v-if="canEditDiagram(s)" class="gosidian-mermaid__tools not-prose">

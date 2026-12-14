@@ -19,7 +19,7 @@ import (
 // such a note can start a few words earlier or later than FTS5's.
 var hugeNote int64 = 256 << 10
 
-// snippetTerm is a word of a query as its match reads it (matchExpr): the
+// snippetTerm is a word of a query as its match reads it (queryParts): the
 // tokens of the word, the last one a prefix, or one of the inflections the
 // index found for it, a whole token.
 type snippetTerm struct {
@@ -27,7 +27,7 @@ type snippetTerm struct {
 	forms  []string
 }
 
-// snippetTerms reads q as matchExpr does.
+// snippetTerms reads q as queryParts does.
 func (i *Index) snippetTerms(q string) []snippetTerm {
 	var terms []snippetTerm
 	for _, w := range strings.Fields(q) {

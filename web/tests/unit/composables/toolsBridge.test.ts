@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createToolsBridge, frontmatterOf, TOOLS_BRIDGE, type ToolsBridgeDeps } from '@/composables/toolsBridge'
+import { BLOCK_BRIDGE, createToolsBridge, frontmatterOf, TOOLS_BRIDGE, type ToolsBridgeDeps, type ToolsNote } from '@/composables/toolsBridge'
 
 // The window's side of the bridge tools/1 (IMP-256): the page of a plugin's
 // app says ready and asks; the window hands it the note's frontmatter, calls
@@ -121,5 +121,105 @@ describe('the bridge tools/1', () => {
 
   it('reads the frontmatter after a byte order mark, as the server does (IMP-258)', () => {
     expect(frontmatterOf('\uFEFF---\ntitle: T\nn: 2\n---\nbody')).toEqual({ title: 'T', n: 2 })
+  })
+})
+
+// The bridge block/1 (IMP-260): the same, and one fenced block of the note,
+// which the page saves on the etag it read.
+describe('the bridge block/1', () => {
+  const GESTO = { title: 'Squat', content: '---\ntype: gesto\n---\n# Squat\n\n```gesto\nreps: 10\n```\n', etag: 'G1' }
+
+  function block(over: Partial<ToolsBridgeDeps> = {}) {
+    let note = { ...GESTO }
+    const write = vi.fn(async (_path: string, body: { content: string; ifMatch: string }) => {
+      note = { ...note, content: body.content, etag: 'G2' }
+      return { etag: 'G2' }
+    })
+    const read = vi.fn(async () => note)
+    const s = setup({ bridge: BLOCK_BRIDGE, block: 'gesto', read, write, ...over })
+    const from = (data: Record<string, unknown>) =>
+      s.bridge.handle({ data: { bridge: BLOCK_BRIDGE, ...data }, origin: ORIGIN, source: s.frame })
+    return { ...s, from, write, read, note: () => note }
+  }
+
+  it('hands the page the block with the note, under its own bridge', async () => {
+    const { posted, from } = block()
+    from({ type: 'ready' })
+    await vi.waitFor(() => expect(posted).toHaveLength(1))
+    expect(posted[0]!.msg.bridge).toBe(BLOCK_BRIDGE)
+    expect((posted[0]!.msg.note as ToolsNote).block).toEqual({ name: 'gesto', content: 'reps: 10\n', found: true })
+  })
+
+  it('says there is no block in a note without one', async () => {
+    const { posted, from } = block({ read: vi.fn(async () => ({ ...GESTO, content: '# Squat\n' })) })
+    from({ type: 'ready' })
+    await vi.waitFor(() => expect(posted).toHaveLength(1))
+    expect((posted[0]!.msg.note as ToolsNote).block).toEqual({ name: 'gesto', content: '', found: false })
+  })
+
+  it('saves the block alone on the etag the page read, and answers the new etag', async () => {
+    const { posted, from, write, note } = block()
+    from({ type: 'save', id: 's1', content: 'reps: 12\n', etag: 'G1' })
+    await vi.waitFor(() => expect(posted).toHaveLength(1))
+    expect(write).toHaveBeenCalledWith('salute/orologio.md', { content: GESTO.content.replace('reps: 10', 'reps: 12'), ifMatch: 'G1' })
+    expect(posted[0]!.msg).toEqual({ bridge: BLOCK_BRIDGE, type: 'saved', id: 's1', ok: true, etag: 'G2' })
+    expect(note().content).toContain('# Squat\n\n```gesto\nreps: 12\n```\n')
+  })
+
+  it('writes nothing for a block that did not change', async () => {
+    const { posted, from, write } = block()
+    from({ type: 'save', id: 1, content: 'reps: 10\n', etag: 'G1' })
+    await vi.waitFor(() => expect(posted).toHaveLength(1))
+    expect(write).not.toHaveBeenCalled()
+    expect(posted[0]!.msg).toMatchObject({ type: 'saved', id: 1, ok: true, etag: 'G1' })
+  })
+
+  it('answers a conflict when the note changed since the page read it', async () => {
+    const { posted, from, write } = block()
+    from({ type: 'save', id: 's1', content: 'reps: 12\n', etag: 'OLD' })
+    await vi.waitFor(() => expect(posted).toHaveLength(1))
+    expect(write).not.toHaveBeenCalled()
+    expect(posted[0]!.msg).toEqual({ bridge: BLOCK_BRIDGE, type: 'saved', id: 's1', ok: false, conflict: true, etag: 'G1' })
+  })
+
+  it('answers a conflict when the server refuses the etag', async () => {
+    const write = vi.fn(async () => {
+      throw Object.assign(new Error('precondition failed'), { response: { status: 412 } })
+    })
+    const { posted, from } = block({ write })
+    from({ type: 'save', id: 's1', content: 'reps: 12\n', etag: 'G1' })
+    await vi.waitFor(() => expect(posted).toHaveLength(1))
+    expect(posted[0]!.msg).toMatchObject({ type: 'saved', id: 's1', ok: false, conflict: true, etag: 'G1' })
+  })
+
+  it('refuses a save that is not one, and saves nothing with tools/1', async () => {
+    const { posted, from, write } = block()
+    from({ type: 'save', id: 'a', content: 12, etag: 'G1' })
+    from({ type: 'save', id: 'b', content: 'x', etag: '' })
+    from({ type: 'save', id: 'c', content: 'x'.repeat(256 * 1024 + 1), etag: 'G1' })
+    expect(posted.map((p) => p.msg.error)).toEqual(['invalid save', 'invalid save', 'invalid save'])
+    const tools = setup({ write })
+    tools.from({ type: 'save', id: 'd', content: 'reps: 1\n', etag: 'E1' })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(write).not.toHaveBeenCalled()
+    expect(tools.posted).toHaveLength(0)
+  })
+
+  it('takes one save at a time', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    const write = vi.fn(async () => {
+      await gate
+      return { etag: 'G2' }
+    })
+    const { posted, from } = block({ write })
+    from({ type: 'save', id: 1, content: 'reps: 11\n', etag: 'G1' })
+    await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1))
+    from({ type: 'save', id: 2, content: 'reps: 12\n', etag: 'G1' })
+    await vi.waitFor(() => expect(posted).toHaveLength(1))
+    expect(posted[0]!.msg).toMatchObject({ id: 2, ok: false, error: 'busy' })
+    release()
+    await vi.waitFor(() => expect(posted).toHaveLength(2))
+    expect(posted[1]!.msg).toMatchObject({ id: 1, ok: true, etag: 'G2' })
   })
 })

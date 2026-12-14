@@ -32,6 +32,29 @@ func TestPrintManifest_Apps(t *testing.T) {
 	}
 }
 
+// plugin show says which block of the notes an app of block/1 saves
+// (IMP-260): the one app the owner lets write.
+func TestPrintManifest_BlockApp(t *testing.T) {
+	m, err := plugins.ParseManifest([]byte(`{"name":"gesto","version":"0.1.0","gosidian":1,
+		"apps":[{"name":"gesto","title":"Gesto","url":"https://gesto.example.com/app/","note_type":"gesto","bridge":"block/1","block":"gesto","inline":true}],
+		"permissions":{"files":false,"network":[]}}`), "gesto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, w, _ := os.Pipe()
+	stdout := os.Stdout
+	os.Stdout = w
+	printManifest(m)
+	os.Stdout = stdout
+	w.Close()
+	out, _ := io.ReadAll(r)
+	for _, want := range []string{"gesto/gesto, notes type: gesto, bridge block/1", "saves the notes' ```gesto block", "draws the ```gesto blocks inside the notes too", "https://gesto.example.com/app/"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("plugin show lacks %q:\n%s", want, out)
+		}
+	}
+}
+
 // plugin show names a manifest's settings (IMP-257): the fields the owner
 // edits in the Settings, the secrets among them, and the tools behind.
 func TestPrintManifest_Settings(t *testing.T) {

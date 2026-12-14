@@ -24,14 +24,12 @@ func CalendarRows(c Context, q QueryFunc) calendar.Rows {
 		if c.Schema != nil {
 			schema := c.Schema(schemaFolder(s.From[0]))
 			for _, name := range []string{src.Date, src.End} {
-				if len(RollupFields(schema, name)) > 0 {
+				if isRollup(schema, name) {
 					return nil, false, fmt.Errorf("%q is a rollup, computed when the rows are read: a row's days are fields it holds", name)
 				}
 			}
 			if schema != nil {
-				for _, kv := range schema.RowConds() {
-					conds = append(conds, index.FieldCond{Field: kv[0], Op: index.OpEq, Values: []string{kv[1]}})
-				}
+				conds = append(conds, schema.RowWhere()...)
 			}
 		}
 		conds = append(conds, s.Where...)

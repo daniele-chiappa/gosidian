@@ -460,10 +460,12 @@ paths:
         EventSource cannot send custom headers, so the session travels in
         the `gosidian_events` cookie (HttpOnly, path `/api/v1/events`)
         that login sets and every authenticated call re-issues; everything
-        else mirrors a normal authenticated request. Reconnect with
-        `Last-Event-ID` is supported but no historical events are
-        replayed; the SPA refetches affected resources via REST after
-        reconnect.
+        else mirrors a normal authenticated request. Every answer to a
+        session carries `X-Events-Seq`, the number of the last event when
+        the request began: a client that opens the stream with it as
+        `since` gets first the events it missed since that answer, then
+        the live ones. `Last-Event-ID` is not read: the SPA refetches
+        affected resources via REST after a reconnect.
       parameters:
         - in: cookie
           name: gosidian_events
@@ -487,6 +489,18 @@ paths:
           schema:
             type: string
           description: Comma-separated topics to subscribe to. Empty = all.
+        - in: query
+          name: since
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+          description: |
+            The `X-Events-Seq` of the oldest answer the client holds. The
+            stream sends first the events after it that the server still
+            holds (its last 256), each as it was sent live. When it holds
+            them no more, or the number is of an earlier run of the server,
+            it sends one `resync` event instead: read again what you show.
       responses:
         "200":
           description: SSE stream

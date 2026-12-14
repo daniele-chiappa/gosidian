@@ -233,7 +233,10 @@ func (s *Server) handlePluginTool(name string) server.ToolHandlerFunc {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		if len(t.files) > 0 && t.access == plugins.AccessWrite && !res.IsError {
+		// The files a write tool gives back are attachments of the project,
+		// whether or not it took files (IMP-262): an agent cannot store the
+		// bytes itself. A read tool's result comes back as it is.
+		if t.access == plugins.AccessWrite && !res.IsError {
 			res = s.storeToolFiles(ctx, project, res)
 		}
 		if n := resultSize(res); int64(n) > s.maxPluginResult {

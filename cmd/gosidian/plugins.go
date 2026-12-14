@@ -459,7 +459,16 @@ func printManifestBody(m *plugins.Manifest) {
 	if len(m.Apps) > 0 {
 		fmt.Println("\nApps (each framed in a window of gosidian for the notes of its type, from its address):")
 		for _, a := range m.Apps {
-			fmt.Printf("  %s/%s, notes type: %s, bridge %s\n    %s\n", m.Name, a.Name, a.NoteType, a.Bridge, a.URL)
+			fmt.Printf("  %s/%s, notes type: %s, bridge %s\n", m.Name, a.Name, a.NoteType, a.Bridge)
+			if a.Block != "" {
+				// block/1 writes: the owner reads which block of the notes.
+				fmt.Printf("    saves the notes' ```%s block\n", a.Block)
+			}
+			if a.Inline {
+				// Framed in every note that shows such a block, not only its type's.
+				fmt.Printf("    draws the ```%s blocks inside the notes too\n", a.Block)
+			}
+			fmt.Printf("    %s\n", a.URL)
 			for _, u := range a.AltURLs {
 				fmt.Printf("    also at %s\n", u)
 			}

@@ -2,6 +2,7 @@ package index
 
 import (
 	"database/sql"
+	"slices"
 	"strings"
 	"time"
 )
@@ -151,7 +152,7 @@ func (i *Index) RebuildAuthors(events []AuthorEvent) error {
 			return err
 		}
 	}
-	if err := syncAuthorFields(prepTx{tx, i.stmts}, ""); err != nil {
+	if err := syncAuthorFields(newPrepTx(tx, i.stmts), ""); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -168,7 +169,7 @@ func (i *Index) RecordAuthor(e AuthorEvent) error {
 		return err
 	}
 	defer sqlTx.Rollback() //nolint:errcheck // no-op after Commit
-	tx := prepTx{sqlTx, i.stmts}
+	tx := newPrepTx(sqlTx, i.stmts)
 
 	// The rows the event can touch, loaded into a small table, applied,
 	// and written back.
@@ -251,6 +252,37 @@ func (i *Index) AuthorOf(path string) (Author, bool, error) {
 		return Author{}, false, nil
 	}
 	return a, err == nil, err
+}
+
+// addAuthorFields adds the author fields of the note id at path, written
+// just now with the fields fs and none of source audit, as syncAuthorFields
+// would: the authors row's non-empty values, in authorColumns' order, each
+// unless fs has a field of its name. One read for the note, where
+// syncAuthorFields runs a delete and four inserts, most often for no row.
+func addAuthorFields(tx prepTx, id int64, path string, fs []fieldRow) error {
+	var vals [4]string
+	err := tx.QueryRow(`SELECT created_by, modified_by, created_at, modified_at FROM authors WHERE path = ?`, path).
+		Scan(&vals[0], &vals[1], &vals[2], &vals[3])
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for k, ac := range authorColumns {
+		if vals[k] == "" || slices.ContainsFunc(fs, func(f fieldRow) bool { return f.key == ac.key }) {
+			continue
+		}
+		var date any
+		if ac.date {
+			date = vals[k]
+		}
+		if _, err := tx.Exec(`INSERT INTO note_fields(note_id, key, value, num, date, source) VALUES(?,?,?,NULL,?,'audit')`,
+			id, ac.key, vals[k], date); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // syncAuthorFields rewrites the author fields (note_fields rows of source

@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gosidian/gosidian/internal/clock"
 	"github.com/gosidian/gosidian/internal/dbschema"
 	"github.com/gosidian/gosidian/internal/index"
 )
@@ -44,6 +43,27 @@ func RollupFields(schema *dbschema.Schema, names ...string) []dbschema.Field {
 	return out
 }
 
+// isRollup reports whether schema declares name as a rollup.
+func isRollup(schema *dbschema.Schema, name string) bool {
+	if schema == nil {
+		return false
+	}
+	f, ok := schema.Field(name)
+	return ok && f.Rollup != nil
+}
+
+// rollupCond is the field of the first condition of where on a rollup of
+// schema, "" when none is: a rollup exists only once computed, and no query
+// can test it.
+func rollupCond(schema *dbschema.Schema, where []index.FieldCond) string {
+	for _, w := range where {
+		if isRollup(schema, w.Field) {
+			return w.Field
+		}
+	}
+	return ""
+}
+
 // ThisFieldsOf lists the fields of the row the rollups read (this.<field>),
 // which the query of the rows must fetch.
 func ThisFieldsOf(fs []dbschema.Field) []string {
@@ -58,13 +78,16 @@ func ThisFieldsOf(fs []dbschema.Field) []string {
 	return out
 }
 
-// RowThis is the this of a rollup computed for the note h: its path, name and
-// the fields the query read.
+// RowThis is the this of a rollup computed for the note h: the fields the
+// query read, then its path and name, which win over fields of those names
+// as in ThisFields (BUG-140).
 func RowThis(h index.QueryHit) map[string][]string {
-	out := map[string][]string{"path": {h.Path}, "name": {strings.TrimSuffix(path.Base(h.Path), path.Ext(h.Path))}}
+	out := make(map[string][]string, len(h.Fields)+2)
 	for k, v := range h.Fields {
 		out[k] = v
 	}
+	out["path"] = []string{h.Path}
+	out["name"] = []string{strings.TrimSuffix(path.Base(h.Path), path.Ext(h.Path))}
 	return out
 }
 
@@ -75,17 +98,7 @@ func ComputeRollups(hits []index.QueryHit, fs []dbschema.Field, c Context, q Que
 	// One schema lookup per folder for the whole table, where it ran for
 	// every row and rollup: in MCP each one loads every database note of
 	// the project (BUG-114, S4-8).
-	if c.Schema != nil {
-		lookup, seen := c.Schema, map[string]*dbschema.Schema{}
-		c.Schema = func(folder string) *dbschema.Schema {
-			if sc, ok := seen[folder]; ok {
-				return sc
-			}
-			sc := lookup(folder)
-			seen[folder] = sc
-			return sc
-		}
-	}
+	c.Schema = Memo(c.Schema)
 	// One query per distinct query for the whole table: rows whose rollup,
 	// once this is replaced, asks the same (rows whose relation points at
 	// the same notes, a spec that does not read this) share its answer
@@ -111,6 +124,24 @@ func ComputeRollups(hits []index.QueryHit, fs []dbschema.Field, c Context, q Que
 		}
 	}
 	return nil
+}
+
+// Memo answers each key once with f, for one request or one table: a
+// schema looked up by folder, a link resolved by target. Nil for a nil f.
+// Not safe for concurrent use.
+func Memo[V any](f func(string) V) func(string) V {
+	if f == nil {
+		return nil
+	}
+	seen := map[string]V{}
+	return func(key string) V {
+		v, ok := seen[key]
+		if !ok {
+			v = f(key)
+			seen[key] = v
+		}
+		return v
+	}
 }
 
 // memoQuery answers each distinct query of q once. The options, written by
@@ -140,9 +171,9 @@ func memoQuery(q QueryFunc) QueryFunc {
 
 // RollupValue computes one rollup for the row c.This describes, with q, the
 // reader's query: only the notes the reader may see count. A count is a
-// number, 0 included; sum, min and max read the field Of of the notes, and
-// give "" when no note has a value. The rows of a database the spec lists
-// are its rows only (rows: {type: plan}), as in a view.
+// number, 0 included; sum, min and max read the field Of of the notes: a
+// sum of no value is 0, a min or a max of none "". The rows of a database
+// the spec lists are its rows only (rows: {type: plan}), as in a view.
 func RollupValue(f dbschema.Field, c Context, q QueryFunc) (string, error) {
 	r := f.Rollup
 	// A row's relation may name a note that is gone, or one the reader may
@@ -169,12 +200,8 @@ func RollupValue(f dbschema.Field, c Context, q QueryFunc) (string, error) {
 		}
 		return "", err
 	}
-	if c.Schema != nil && len(s.From) == 1 {
-		if schema := c.Schema(schemaFolder(s.From[0])); schema != nil {
-			for _, kv := range schema.RowConds() {
-				s.Where = append(s.Where, index.FieldCond{Field: kv[0], Op: index.OpEq, Values: []string{kv[1]}})
-			}
-		}
+	if schema := c.fromSchema(s.From); schema != nil {
+		s.Where = append(s.Where, schema.RowWhere()...)
 	}
 	opts := index.QueryOptions{Folders: s.From, Where: s.Where, Limit: 1}
 	if r.Calc != "count" {
@@ -197,57 +224,36 @@ func RollupValue(f dbschema.Field, c Context, q QueryFunc) (string, error) {
 // noNote is a path no note has, for a link that names none.
 const noNote = "\x00no note"
 
-// aggregate reduces the values of a sum, min or max: numbers when every value
-// is one, dates and times by instant when every value is one (22:04+02:00
-// before 20:30Z, as a query sorts them), otherwise text. A sum of anything
-// but numbers counts only the numbers.
+// aggregate reduces the values of a sum, min or max. A sum adds the values
+// that are numbers. min and max are the values a view sorted by the field
+// shows first and last (index.CompareValues): dates by instant, numbers,
+// text without case, a text before the numbers and the numbers before the
+// dates; a number as formatNumber writes it.
 func aggregate(calc string, values []string) string {
-	nums := make([]float64, 0, len(values))
-	for _, v := range values {
-		if n, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
-			nums = append(nums, n)
-		}
-	}
 	if calc == "sum" {
 		total := 0.0
-		for _, n := range nums {
-			total += n
+		for _, v := range values {
+			if n, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+				total += n
+			}
 		}
 		return formatNumber(total)
 	}
 	if len(values) == 0 {
 		return ""
 	}
-	if len(nums) == len(values) {
-		v := slices.Min(nums)
-		if calc == "max" {
-			v = slices.Max(nums)
-		}
-		return formatNumber(v)
-	}
-	if v, ok := timeExtreme(values, calc == "max"); ok {
-		return v
-	}
-	if calc == "max" {
-		return slices.Max(values)
-	}
-	return slices.Min(values)
-}
-
-// timeExtreme is the earliest of values (the latest, for max) when every
-// one is a date or a time; ok is false otherwise.
-func timeExtreme(values []string, latest bool) (v string, ok bool) {
-	best := ""
-	for i, s := range values {
-		k, isTime := clock.SortKey(s)
-		if !isTime {
-			return "", false
-		}
-		if i == 0 || latest && k > best || !latest && k < best {
-			v, best = s, k
+	best := values[0]
+	for _, v := range values[1:] {
+		// Among equals, the first for min and the last for max, as the
+		// sort, which keeps their order, shows them.
+		if c := index.CompareValues(v, best); calc == "max" && c >= 0 || calc != "max" && c < 0 {
+			best = v
 		}
 	}
-	return v, true
+	if n, ok := index.ValueNumber(best); ok {
+		return formatNumber(n)
+	}
+	return best
 }
 
 func formatNumber(n float64) string {
@@ -266,7 +272,7 @@ func sortFields(keys []index.SortKey) []string {
 // rollupKey is the first key of keys that is a rollup of schema, or "".
 func rollupKey(schema *dbschema.Schema, keys []index.SortKey) string {
 	for _, k := range keys {
-		if len(RollupFields(schema, k.Field)) > 0 {
+		if isRollup(schema, k.Field) {
 			return k.Field
 		}
 	}
@@ -279,12 +285,10 @@ func rollupKey(schema *dbschema.Schema, keys []index.SortKey) string {
 // A condition or a group_by on a rollup is an error: the value exists only
 // once computed.
 func RunWithRollups(s *Spec, schema *dbschema.Schema, c Context, q QueryFunc) (*Result, error) {
-	for _, w := range s.Where {
-		if len(RollupFields(schema, w.Field)) > 0 {
-			return nil, fmt.Errorf("where: %q is a rollup, computed when the rows are read: filter on the fields it counts, or sort by it", w.Field)
-		}
+	if f := rollupCond(schema, s.Where); f != "" {
+		return nil, fmt.Errorf("where: %q is a rollup, computed when the rows are read: filter on the fields it counts, or sort by it", f)
 	}
-	if len(RollupFields(schema, s.GroupBy)) > 0 {
+	if isRollup(schema, s.GroupBy) {
 		return nil, fmt.Errorf("group_by: %q is a rollup, computed when the rows are read; a board or a count groups by a field of the rows", s.GroupBy)
 	}
 	keys := s.SortKeys()
@@ -334,10 +338,8 @@ func RunWithRollups(s *Spec, schema *dbschema.Schema, c Context, q QueryFunc) (*
 func RollupQuery(opts index.QueryOptions, schema *dbschema.Schema, c Context, main, q QueryFunc) ([]index.QueryHit, int, error) {
 	keys := opts.SortKeys()
 	fs := RollupFields(schema, append(slices.Clone(opts.Fields), sortFields(keys)...)...)
-	for _, w := range opts.Where {
-		if len(RollupFields(schema, w.Field)) > 0 {
-			return nil, 0, fmt.Errorf("%w: %q is a rollup, computed when the rows are read: filter on the fields it counts, or sort by it", index.ErrBadQuery, w.Field)
-		}
+	if f := rollupCond(schema, opts.Where); f != "" {
+		return nil, 0, fmt.Errorf("%w: %q is a rollup, computed when the rows are read: filter on the fields it counts, or sort by it", index.ErrBadQuery, f)
 	}
 	if len(fs) == 0 {
 		return main(opts)
@@ -414,7 +416,7 @@ func NumberRollups(values map[string]any, schema *dbschema.Schema) map[string]an
 	}
 	for k, v := range values {
 		s, ok := v.(string)
-		if !ok || len(RollupFields(schema, k)) == 0 {
+		if !ok || !isRollup(schema, k) {
 			continue
 		}
 		if n, err := strconv.ParseInt(s, 10, 64); err == nil {

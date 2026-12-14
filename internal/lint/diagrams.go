@@ -61,7 +61,7 @@ func checkDiagrams(_ context.Context, l *Linter, project string) ([]Issue, error
 			continue
 		}
 		blocks := diagram.Find(n.Content)
-		if noteHasType(rawFrontmatter(n), diagram.NoteType) && len(blocks) != 1 {
+		if n.is(diagram.NoteType) && len(blocks) != 1 {
 			issues = append(issues, Issue{
 				Severity: SeverityWarning, File: n.Path, Rule: "diagram-invalid",
 				Message: fmt.Sprintf("a note type: diagram holds one ```diagram block, this one %d", len(blocks)),

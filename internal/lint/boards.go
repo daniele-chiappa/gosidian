@@ -38,9 +38,8 @@ func checkBoards(_ context.Context, l *Linter, project string) ([]Issue, error) 
 		if !strings.HasSuffix(strings.ToLower(n.Path), ".md") {
 			continue
 		}
-		raw := rawFrontmatter(n)
 		blocks := fleet.FindBoard(n.Content)
-		isBoard := noteHasType(raw, fleet.BoardType)
+		isBoard := n.is(fleet.BoardType)
 		if isBoard && len(blocks) != 1 {
 			add(n.Path, 0, fmt.Sprintf("a note type: board holds one ```board block, this one %d", len(blocks)), hint)
 		}
@@ -61,12 +60,12 @@ func checkBoards(_ context.Context, l *Linter, project string) ([]Issue, error) 
 		if isBoard && !readable {
 			boards[n.Path] = nil
 		}
-		if noteHasType(raw, fleet.TaskType) {
+		if n.is(fleet.TaskType) {
 			if t := fleet.ReadTask(n.Path, n.Content); t.Board != "" {
 				cards = append(cards, t)
 			}
 		}
-		if noteHasType(raw, fleet.IterationType) {
+		if n.is(fleet.IterationType) {
 			its = append(its, fleet.ReadIteration(n.Path, n.Content))
 		}
 		if n.Path == project+"/"+fleet.Database {

@@ -30,7 +30,6 @@ CREATE TABLE IF NOT EXISTS links (
     field       TEXT                     -- frontmatter key of the link (v4); NULL in the body
 );
 CREATE INDEX IF NOT EXISTS links_src ON links(src_id);
-CREATE INDEX IF NOT EXISTS links_target ON links(target);
 CREATE INDEX IF NOT EXISTS links_target_path ON links(target_path);
 
 CREATE TABLE IF NOT EXISTS tags (

@@ -14,7 +14,6 @@ import (
 	"github.com/gosidian/gosidian/internal/audit"
 	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/gosidian/gosidian/internal/calendar"
-	"github.com/gosidian/gosidian/internal/dbschema"
 	"github.com/gosidian/gosidian/internal/diagram"
 	"github.com/gosidian/gosidian/internal/index"
 	"github.com/gosidian/gosidian/internal/metrics"
@@ -1635,7 +1634,7 @@ func (s *Server) handleBatchGet(ctx context.Context, req mcp.CallToolRequest) (*
 		return mcp.NewToolResultErrorf("too many paths: %d (max 50)", len(paths)), nil
 	}
 	mode := strings.TrimSpace(req.GetString("mode", "content"))
-	rowSchemas := map[string]*dbschema.Schema{} // by folder
+	rowSchema := s.viewSchema(tok) // each folder once
 	switch mode {
 	case "content", "outline", "frontmatter":
 		// ok
@@ -1677,12 +1676,7 @@ func (s *Server) handleBatchGet(ctx context.Context, req mcp.CallToolRequest) (*
 			entry.Content = body
 			// The database of a folder is read once; whether the note is one
 			// of its rows depends on the note (rows: {type: plan}).
-			dir := path.Dir(p)
-			sc, seen := rowSchemas[dir]
-			if !seen {
-				sc = s.viewSchema(tok)(dir)
-				rowSchemas[dir] = sc
-			}
+			sc := rowSchema(path.Dir(p))
 			rowHint := ""
 			if sc != nil && len(sc.RowViews) > 0 && sc.IsRow(p, parser.FrontmatterRawForPath(p, note.Content)) {
 				rowHint = rowViewsHintOf(sc, "read it with memory_get and render_views:true")

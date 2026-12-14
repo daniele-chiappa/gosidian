@@ -53,6 +53,10 @@ func TestManifest_Apps(t *testing.T) {
 		"a relative other address":    {"alt_urls": []string{"/app/"}},
 		"an other address with a CSP": {"alt_urls": []string{"https://l.example.com;script-src/app/"}},
 		"too many other addresses":    {"alt_urls": []string{"http://a/", "http://b/", "http://c/", "http://d/", "http://e/"}},
+		"a block for another bridge":  {"block": "gesto"},
+		"block/1 without a block":     {"bridge": BlockBridge},
+		"block/1 with a bad block":    {"bridge": BlockBridge, "block": "Gesto block"},
+		"inline for another bridge":   {"inline": true},
 	} {
 		if _, err := ParseManifest(m(app(bad)), "layout"); err == nil {
 			t.Errorf("%s: accepted", why)
@@ -70,6 +74,29 @@ func TestManifest_Apps(t *testing.T) {
 	}
 	if _, err := ParseManifest(m(many...), "layout"); err == nil {
 		t.Errorf("%d apps accepted", len(many))
+	}
+
+	// An app that edits a fenced block of its notes (IMP-260).
+	blk, err := ParseManifest(m(app(map[string]any{"bridge": BlockBridge, "block": "gesto", "note_type": "gesto"})), "layout")
+	if err != nil {
+		t.Fatalf("an app of the bridge block/1: %v", err)
+	}
+	if a, _ := blk.App("layout"); a.Block != "gesto" || a.Bridge != BlockBridge || a.Inline {
+		t.Errorf("block/1 app = %+v", a)
+	}
+	// One that draws its block inside the notes too (IMP-263).
+	in, err := ParseManifest(m(app(map[string]any{"bridge": BlockBridge, "block": "gesto", "note_type": "gesto", "inline": true})), "layout")
+	if err != nil {
+		t.Fatalf("an inline app of the bridge block/1: %v", err)
+	}
+	if a, _ := in.App("layout"); !a.Inline {
+		t.Errorf("inline app = %+v", a)
+	}
+	if b, _ := json.Marshal(blk); strings.Contains(string(b), `"inline"`) {
+		t.Errorf("an app not inline marshals inline, and its sha moves: %s", b)
+	}
+	if b, _ := json.Marshal(man); strings.Contains(string(b), `"block"`) {
+		t.Errorf("an app without a block marshals one, and its sha moves: %s", b)
 	}
 
 	other, _ := ParseManifest(m(app(map[string]any{"url": "https://elsewhere.example.com/app/"})), "layout")

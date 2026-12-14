@@ -238,10 +238,10 @@ func (r *Router) registerPublic() {
 // requireOwner where applicable).
 func (r *Router) registerAuthed() {
 	authed := func(h http.HandlerFunc) http.Handler {
-		return r.deps.Auth.requireAuth(http.HandlerFunc(h))
+		return r.deps.Auth.requireAuth(r.eventsSeq(h))
 	}
 	owner := func(h http.HandlerFunc) http.Handler {
-		return r.deps.Auth.requireAuth(r.deps.Auth.requireOwner(http.HandlerFunc(h)))
+		return r.deps.Auth.requireAuth(r.deps.Auth.requireOwner(r.eventsSeq(h)))
 	}
 
 	r.mux.Handle("/api/v1/me", authed(r.handleMe))

@@ -13,6 +13,10 @@ export interface PluginApp {
   origin: string
   note_type: string
   bridge: string
+  /** With the bridge block/1: the fenced block of the note the app edits. */
+  block?: string
+  /** With block/1: the app draws its block inside the notes too (IMP-263). */
+  inline?: boolean
   engine?: string
   status: string
 }

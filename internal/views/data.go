@@ -17,8 +17,9 @@ import (
 type Data struct {
 	As      string   `json:"as,omitempty"`
 	Columns []Column `json:"columns,omitempty"`
-	// Group describes the group_by field of a board, and Groups the values
-	// of its columns in order ("" for the notes without one).
+	// Group describes the group_by field of a board, a count or a chart,
+	// and Groups the values of a board's columns in order ("" for the notes
+	// without one).
 	Group  *Column  `json:"group,omitempty"`
 	Groups []string `json:"groups,omitempty"`
 	// Lanes are the columns of a ```board block, with their states and
@@ -99,11 +100,7 @@ func (r *Result) Data(c Context) Data {
 		d.Defaults = r.defaults()
 		d.Creatable = c.CanWrite != nil && c.CanWrite(r.Schema.Source+"/_.md")
 	}
-	for _, name := range r.Spec.Columns {
-		d.Columns = append(d.Columns, r.column(name))
-	}
-	if r.Spec.As == "count" {
-		d.Columns = nil // a count shows no rows
+	if r.Spec.As == "count" { // a count shows no rows
 		if r.Spec.GroupBy != "" {
 			g := r.column(r.Spec.GroupBy)
 			d.Group = &g
@@ -112,13 +109,15 @@ func (r *Result) Data(c Context) Data {
 		return d
 	}
 	if r.Spec.As == "chart" {
-		d.Columns = nil
 		if r.Spec.GroupBy != "" {
 			g := r.column(r.Spec.GroupBy)
 			d.Group = &g
 		}
 		d.Chart = r.Chart()
 		return d
+	}
+	for _, name := range r.Spec.Columns {
+		d.Columns = append(d.Columns, r.column(name))
 	}
 	if r.Spec.As == "board" {
 		g := r.column(r.Spec.GroupBy)
@@ -130,6 +129,9 @@ func (r *Result) Data(c Context) Data {
 		d.Lanes, d.Board = r.Spec.Lanes, r.Board
 	}
 	d.Rows = make([]Row, 0, len(r.Hits))
+	// Each link once for the table: its rows link the same notes again and
+	// again.
+	c.Resolve = Memo(c.Resolve)
 	for _, h := range r.Hits {
 		fields := h.FieldValues()
 		if fields == nil {

@@ -140,28 +140,19 @@ func topLevel(path string) string {
 // collapse to a single edge with Count = sum. Self-loops are dropped.
 // Node.Degree is the number of unique undirected edges the node takes part in.
 func (i *Index) GraphData(project string, includeCross bool) ([]GraphNode, []GraphEdge, error) {
-	var (
-		nodeRows interface {
-			Next() bool
-			Scan(...any) error
-			Close() error
-			Err() error
-		}
-		err error
-	)
-	if project == "" {
-		nodeRows, err = i.db.Query(`SELECT path, title, mtime FROM notes ORDER BY path`)
-	} else {
-		nodeRows, err = i.db.Query(
-			`SELECT path, title, mtime FROM notes WHERE path LIKE ? ESCAPE '\' ORDER BY path`,
-			likeUnder(project),
-		)
+	query, args := `SELECT path, title, mtime FROM notes ORDER BY path`, []any(nil)
+	if project != "" {
+		query, args = `SELECT path, title, mtime FROM notes WHERE path LIKE ? ESCAPE '\' ORDER BY path`, []any{likeUnder(project)}
 	}
+	nodeRows, err := i.db.Query(query, args...)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	nodeByPath := make(map[string]*GraphNode)
+	// The position of each node in nodes, which grows with the nodes of
+	// other projects below: a pointer into it would count a degree in a
+	// copy it left behind.
+	nodeByPath := make(map[string]int)
 	var nodes []GraphNode
 	for nodeRows.Next() {
 		var n GraphNode
@@ -177,37 +168,12 @@ func (i *Index) GraphData(project string, includeCross bool) ([]GraphNode, []Gra
 		return nil, nil, err
 	}
 
-	// When include_cross_project is on we also need to resolve paths for
-	// notes outside the project that are referenced by edges — so build a
-	// secondary lookup of every note's title.
-	allTitles := map[string]string{}
-	if project != "" && includeCross {
-		titleRows, terr := i.db.Query(`SELECT path, title FROM notes`)
-		if terr != nil {
-			return nil, nil, terr
-		}
-		for titleRows.Next() {
-			var p, t string
-			if err := titleRows.Scan(&p, &t); err != nil {
-				titleRows.Close()
-				return nil, nil, err
-			}
-			allTitles[p] = t
-		}
-		titleRows.Close()
-	}
-
 	// Index by path for quick membership + degree accumulation.
 	for i := range nodes {
-		nodeByPath[nodes[i].Path] = &nodes[i]
+		nodeByPath[nodes[i].Path] = i
 	}
 
-	edgeRows, err := i.db.Query(`
-        SELECT s.path, l.target_path
-        FROM links l
-        JOIN notes s ON s.id = l.src_id
-        WHERE l.target_path IS NOT NULL AND l.target_path <> ''
-    `)
+	edgeRows, err := i.edgeRows(project, includeCross)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -260,25 +226,24 @@ func (i *Index) GraphData(project string, includeCross bool) ([]GraphNode, []Gra
 		}
 		cur.count++
 		// The edge is cross-project if at least one endpoint is foreign.
-		if _, ok := nodeByPath[from]; !ok {
-			cur.crossProject = true
-		}
-		if _, ok := nodeByPath[to]; !ok {
-			cur.crossProject = true
-		}
+		cur.crossProject = cur.crossProject || !fromIn || !toIn
 	}
 	if err := edgeRows.Err(); err != nil {
 		return nil, nil, err
 	}
 
-	// Synthesize nodes for foreign endpoints + index them for degree bumping.
+	// Synthesize nodes for foreign endpoints + index them for degree bumping,
+	// each with its note's title, or its path for none.
 	for p := range foreign {
-		n := GraphNode{Path: p, Title: allTitles[p], Project: topLevel(p)}
+		n := GraphNode{Path: p, Project: topLevel(p)}
+		if err := i.db.QueryRow(`SELECT title FROM notes WHERE path = ?`, p).Scan(&n.Title); err != nil && err != sql.ErrNoRows {
+			return nil, nil, err
+		}
 		if n.Title == "" {
 			n.Title = p
 		}
+		nodeByPath[p] = len(nodes)
 		nodes = append(nodes, n)
-		nodeByPath[p] = &nodes[len(nodes)-1]
 	}
 
 	edges := make([]GraphEdge, 0, len(agg))
@@ -289,15 +254,32 @@ func (i *Index) GraphData(project string, includeCross bool) ([]GraphNode, []Gra
 			Count:        acc.count,
 			CrossProject: acc.crossProject,
 		})
-		if n := nodeByPath[k.a]; n != nil {
-			n.Degree++
+		if n, ok := nodeByPath[k.a]; ok {
+			nodes[n].Degree++
 		}
-		if n := nodeByPath[k.b]; n != nil {
-			n.Degree++
+		if n, ok := nodeByPath[k.b]; ok {
+			nodes[n].Degree++
 		}
 	}
 
 	return nodes, edges, nil
+}
+
+// edgeRows selects the resolved links as (source path, target path): all of
+// them, or for a project those with both ends under it, or with
+// includeCross one end. The callers check the ends again; the condition
+// spares them reading the links of the rest of the vault.
+func (i *Index) edgeRows(project string, includeCross bool) (*sql.Rows, error) {
+	q := `SELECT s.path, l.target_path FROM links l JOIN notes s ON s.id = l.src_id
+		WHERE l.target_path IS NOT NULL AND l.target_path <> ''`
+	if project == "" {
+		return i.db.Query(q)
+	}
+	under := likeUnder(project)
+	if includeCross {
+		return i.db.Query(q+` AND (s.path LIKE ? ESCAPE '\' OR l.target_path LIKE ? ESCAPE '\')`, under, under)
+	}
+	return i.db.Query(q+` AND s.path LIKE ? ESCAPE '\' AND l.target_path LIKE ? ESCAPE '\'`, under, under)
 }
 
 // Projects returns the sorted list of distinct top-level folders containing notes.
@@ -373,12 +355,7 @@ func (i *Index) Hubs(project string, limit int) ([]Hub, error) {
 // are sorted so BFS traversal — and therefore the returned shortest path — is
 // deterministic when several shortest paths exist.
 func (i *Index) adjacency() (map[string][]string, error) {
-	rows, err := i.db.Query(`
-        SELECT s.path, l.target_path
-        FROM links l
-        JOIN notes s ON s.id = l.src_id
-        WHERE l.target_path IS NOT NULL AND l.target_path <> ''
-    `)
+	rows, err := i.edgeRows("", false)
 	if err != nil {
 		return nil, err
 	}

@@ -50,6 +50,11 @@ type Source struct {
 	// browser tests of the Settings' plugin tab: a secret key, a label,
 	// a number and a switch, kept in memory.
 	Settings bool
+	// App, when set, is the address the browser loads its app at: an app
+	// of the bridge block/1 (gosidian's IMP-260) for the notes of type
+	// e2eblock, served at /app/, which shows the note's ```e2eblock and
+	// saves it with a line more. AppAncestors is who may frame it.
+	App, AppAncestors string
 
 	// Opens and Gets count the files opened and the GETs of /files/.
 	Opens, Gets atomic.Int64
@@ -94,6 +99,9 @@ func (s *Source) Handler() http.Handler {
 		mcpH.ServeHTTP(w, r)
 	}))
 	mux.HandleFunc("/files/", s.serveFile)
+	if s.App != "" {
+		mux.HandleFunc("/app/", s.serveApp)
+	}
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	return mux
 }
@@ -142,6 +150,10 @@ func (s *Source) manifest(context.Context, mcp.CallToolRequest) (*mcp.CallToolRe
 		"sources": []any{map[string]any{"name": s.Name, "kind": "folder", "description": "A folder of the disk, for the tests",
 			"changes": s.Changes, "move": move}},
 		"permissions": map[string]any{"files": false, "network": []string{}, "source_hosts": hosts},
+	}
+	if s.App != "" {
+		m["apps"] = []any{map[string]any{"name": "e2eblock", "title": "E2E block", "url": s.App,
+			"note_type": "e2eblock", "bridge": "block/1", "block": "e2eblock", "inline": true}}
 	}
 	if s.Settings {
 		obj := map[string]any{"type": "object"}
@@ -417,4 +429,58 @@ func (s *Source) move(_ context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 	}
 	return structured(map[string]any{"path": req.GetString("to", ""), "size": info.Size(),
 		"etag": fmt.Sprintf("%x-%x", info.Size(), info.ModTime().UnixNano())}), nil
+}
+
+// appPage is the app of App: it says ready, shows the block the window
+// hands it, and on Save sends the block with a line more on the note's
+// etag; it shows what the window answers apart, as the note it saved
+// comes back too, before or after the answer. Drawn inside a note
+// (view=inline, IMP-263) it says so, and Edit asks for the editor.
+const appPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>E2E block</title></head>
+<body>
+<pre id="block"></pre>
+<p id="state">waiting</p>
+<p id="saved"></p>
+<button id="save" type="button">Save</button>
+<button id="edit" type="button">Edit</button>
+<script>
+const host = new URLSearchParams(location.search).get('origin');
+const inline = new URLSearchParams(location.search).get('view') === 'inline';
+let note = null;
+addEventListener('message', (e) => {
+  const d = e.data;
+  if (e.origin !== host || !d || d.bridge !== 'block/1') return;
+  if (d.type === 'note') {
+    note = d.note;
+    document.getElementById('block').textContent = note.block.content;
+    document.getElementById('state').textContent = (inline && d.inline ? 'inline ' : '') + 'note ' + (note.block.found ? 'with' : 'without') + ' a block';
+  }
+  if (d.type === 'saved') {
+    document.getElementById('saved').textContent = d.ok ? 'saved' : d.conflict ? 'conflict' : 'error: ' + d.error;
+  }
+});
+document.getElementById('save').addEventListener('click', () => {
+  parent.postMessage({ bridge: 'block/1', type: 'save', id: 1, content: note.block.content + 'saved: true\n', etag: note.etag }, host);
+});
+document.getElementById('edit').addEventListener('click', () => {
+  parent.postMessage({ bridge: 'block/1', type: 'edit' }, host);
+});
+parent.postMessage({ bridge: 'block/1', type: 'ready' }, host);
+</script>
+</body></html>
+`
+
+func (s *Source) serveApp(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/app/" {
+		http.NotFound(w, r)
+		return
+	}
+	anc := s.AppAncestors
+	if anc == "" {
+		anc = "'none'"
+	}
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; frame-ancestors "+anc)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = io.WriteString(w, appPage)
 }

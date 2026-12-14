@@ -1,6 +1,7 @@
 package index
 
 import (
+	"cmp"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -415,40 +416,17 @@ func (i *Index) Query(opts QueryOptions) ([]QueryHit, int, error) {
 	if len(opts.Where) > MaxQueryConds {
 		return nil, 0, fmt.Errorf("%w: at most %d conditions", ErrBadQuery, MaxQueryConds)
 	}
-	where, args := scopeClause(opts.Projects, opts.Exclude)
-	if len(opts.Folders) > 0 {
-		ors := make([]string, 0, len(opts.Folders))
-		for _, f := range opts.Folders {
-			f = strings.Trim(f, "/")
-			if base, ok := strings.CutSuffix(f, "/**"); ok {
-				ors = append(ors, `n.path LIKE ? ESCAPE '\'`)
-				args = append(args, likeUnder(base))
-				continue
-			}
-			in := likeUnder(f)
-			ors = append(ors, `(n.path LIKE ? ESCAPE '\' AND n.path NOT LIKE ? ESCAPE '\')`)
-			args = append(args, in, in+"/%")
-		}
-		where += " AND (" + strings.Join(ors, " OR ") + ")"
+	// Refused whatever the query finds, as too many conditions are.
+	if len(opts.ThenBy) >= MaxSortKeys {
+		return nil, 0, fmt.Errorf("%w: sort: at most %d keys", ErrBadQuery, MaxSortKeys)
 	}
-	if len(opts.Paths) > 0 {
-		where += " AND n.path IN (?" + strings.Repeat(", ?", len(opts.Paths)-1) + ")"
-		for _, p := range opts.Paths {
-			args = append(args, p)
-		}
-	}
-	for _, c := range opts.Where {
-		sqlc, cargs, err := condSQL(c)
-		if err != nil {
-			return nil, 0, err
-		}
-		where += " AND " + sqlc
-		args = append(args, cargs...)
-	}
-
 	i.mu.Lock()
 	defer i.mu.Unlock()
 
+	where, args, err := i.querySQL(opts)
+	if err != nil {
+		return nil, 0, err
+	}
 	var total int
 	if err := i.db.QueryRow(`SELECT COUNT(*) FROM notes n WHERE 1=1`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -457,9 +435,6 @@ func (i *Index) Query(opts QueryOptions) ([]QueryHit, int, error) {
 		return nil, 0, nil
 	}
 
-	if len(opts.ThenBy) >= MaxSortKeys {
-		return nil, 0, fmt.Errorf("%w: sort: at most %d keys", ErrBadQuery, MaxSortKeys)
-	}
 	order, sortArgs := sortSQL(opts.SortKeys())
 	limit := opts.Limit
 	if limit <= 0 {
@@ -526,9 +501,108 @@ func (i *Index) Query(opts QueryOptions) ([]QueryHit, int, error) {
 	return hits, total, nil
 }
 
+// querySQL is the WHERE of a query on alias n, after "WHERE 1=1": its
+// scope (projects, folders, paths), then its conditions. A value is tested
+// note by note when the query starts from a few notes (the notes that link
+// to one, a list of paths) or when more notes have it than the scope holds
+// (commonValue); otherwise SQLite starts from the notes that have it.
+// Called with i.mu held.
+func (i *Index) querySQL(opts QueryOptions) (string, []any, error) {
+	scope, scopeArgs := scopeClause(opts.Projects, opts.Exclude)
+	if len(opts.Folders) > 0 {
+		ors := make([]string, 0, len(opts.Folders))
+		for _, f := range opts.Folders {
+			f = strings.Trim(f, "/")
+			if base, ok := strings.CutSuffix(f, "/**"); ok {
+				ors = append(ors, `n.path LIKE ? ESCAPE '\'`)
+				scopeArgs = append(scopeArgs, likeUnder(base))
+				continue
+			}
+			in := likeUnder(f)
+			ors = append(ors, `(n.path LIKE ? ESCAPE '\' AND n.path NOT LIKE ? ESCAPE '\')`)
+			scopeArgs = append(scopeArgs, in, in+"/%")
+		}
+		scope += " AND (" + strings.Join(ors, " OR ") + ")"
+	}
+	if len(opts.Paths) > 0 {
+		scope += " AND n.path IN (" + placeholders(len(opts.Paths)) + ")"
+		for _, p := range opts.Paths {
+			scopeArgs = append(scopeArgs, p)
+		}
+	}
+	driven := len(opts.Paths) > 0 || slices.ContainsFunc(opts.Where, func(c FieldCond) bool {
+		return c.Link && strings.ToLower(strings.TrimSpace(c.Op)) != OpNe
+	})
+	common := func(sub string, args []any) bool {
+		return driven || i.commonValue(scope, scopeArgs, sub, args)
+	}
+	where, args := scope, slices.Clone(scopeArgs)
+	for _, c := range opts.Where {
+		sqlc, cargs, err := condSQL(c, common)
+		if err != nil {
+			return "", nil, err
+		}
+		where += " AND " + sqlc
+		args = append(args, cargs...)
+	}
+	return where, args, nil
+}
+
+// scopeProbeCap bounds the notes of a scope that commonValue counts.
+const scopeProbeCap = 5000
+
+// commonValue reports whether more notes have the value that sub selects
+// than the scope holds, counting at most scopeProbeCap of the scope: SQLite
+// builds the whole list of the notes with a value before it uses it, and
+// asking each note of the scope then costs less (status = open over a
+// database's folder of one note, among 20,000 notes with it: 27 ms ->
+// 0.15 ms). The scope's count and each value's answer are kept in plans
+// until the index changes; false when it cannot tell.
+func (i *Index) commonValue(scope string, scopeArgs []any, sub string, subArgs []any) bool {
+	g := i.gen.Load()
+	sv, err := i.plans.remember(g, argsKey("scope\x00"+scope, scopeArgs), func() (any, error) {
+		var notes int
+		err := i.db.QueryRow(`SELECT COUNT(*) FROM (SELECT 1 FROM notes n WHERE 1=1`+scope+` LIMIT ?)`,
+			append(slices.Clone(scopeArgs), scopeProbeCap)...).Scan(&notes)
+		return notes, err
+	})
+	if err != nil {
+		return false
+	}
+	notes := sv.(int)
+	// The SQL of the scope and of the value say how many arguments each
+	// part of the key takes.
+	v, err := i.plans.remember(g, argsKey(argsKey("value\x00"+scope+"\x00"+sub, scopeArgs), subArgs), func() (any, error) {
+		var have int
+		err := i.db.QueryRow(`SELECT COUNT(*) FROM (SELECT 1 FROM `+sub+` LIMIT ?)`,
+			append(slices.Clone(subArgs), notes+1)...).Scan(&have)
+		return have > notes, err
+	})
+	return err == nil && v.(bool)
+}
+
+// argsKey is prefix with the arguments of its SQL, each after a NUL.
+func argsKey(prefix string, args []any) string {
+	key := []byte(prefix)
+	for _, a := range args {
+		key = append(key, 0)
+		switch a := a.(type) {
+		case string:
+			key = append(key, a...)
+		case float64:
+			key = strconv.AppendFloat(key, a, 'g', -1, 64)
+		default:
+			key = fmt.Append(key, a)
+		}
+	}
+	return string(key)
+}
+
 // condSQL renders one condition as a test on alias n: eq and in as the notes
-// that have the value, the others as an EXISTS on the note's fields.
-func condSQL(c FieldCond) (string, []any, error) {
+// that have the value, or as a test of each note when common says so (it
+// gets the FROM … WHERE of the notes with the value and its arguments; nil
+// never does); the others as an EXISTS on the note's fields.
+func condSQL(c FieldCond, common func(sub string, args []any) bool) (string, []any, error) {
 	field := strings.TrimSpace(c.Field)
 	if field == "" {
 		return "", nil, fmt.Errorf("%w: every condition needs a field", ErrBadQuery)
@@ -605,13 +679,18 @@ func condSQL(c FieldCond) (string, []any, error) {
 			parts = append(parts, "f.value COLLATE NOCASE IN ("+placeholders(len(texts))+")")
 			args = append(args, texts...)
 		}
+		test := has + " AND (" + strings.Join(parts, " OR ") + "))"
 		if op == OpNe {
-			return "NOT " + has + " AND (" + strings.Join(parts, " OR ") + "))", args, nil
+			return "NOT " + test, args, nil
+		}
+		sub := "note_fields f WHERE f.key = ? AND (" + strings.Join(parts, " OR ") + ")"
+		if common != nil && common(sub, args) {
+			return test, args, nil
 		}
 		// The notes that have the value, from note_fields_value_ci: SQLite
 		// starts from them instead of asking every note of the scope
 		// (IMP-185: a project's databases, 4.6 ms → 0.06 ms on 20,000 notes).
-		return `n.id IN (SELECT f.note_id FROM note_fields f WHERE f.key = ? AND (` + strings.Join(parts, " OR ") + "))", args, nil
+		return "n.id IN (SELECT f.note_id FROM " + sub + ")", args, nil
 	case OpLt, OpLte, OpGt, OpGte:
 		v, err := one()
 		if err != nil {
@@ -643,7 +722,10 @@ func linkCondSQL(field, op string, paths []string) (string, []any, error) {
 	if op != OpIn && len(paths) > 1 {
 		return "", nil, fmt.Errorf("%w: %s on %q takes one note (in takes several)", ErrBadQuery, op, field)
 	}
-	s := `EXISTS (SELECT 1 FROM links l WHERE l.src_id = n.id AND l.target_path IN (` + placeholders(len(paths)) + `)`
+	// The notes that link there, from links_target_path, as an equality on
+	// a field starts from note_fields_value_ci: an EXISTS asked every note
+	// of the scope for its links.
+	s := `n.id IN (SELECT l.src_id FROM links l WHERE l.target_path IN (` + placeholders(len(paths)) + `)`
 	args := make([]any, 0, len(paths)+1)
 	for _, p := range paths {
 		args = append(args, p)
@@ -766,14 +848,66 @@ func SortHits(hits []QueryHit, keys []SortKey) {
 	if len(keys) == 0 {
 		keys = []SortKey{{Field: "modified", Desc: true}}
 	}
-	sort.SliceStable(hits, func(i, j int) bool {
-		for _, k := range keys {
-			if c := compareHits(hits[i], hits[j], k); c != 0 {
+	// The values a field key compares, read once a row: reading them at
+	// every comparison, two regexps and a date key a value, took most of a
+	// sort of 500 rows.
+	rows := make([]sortRow, len(hits))
+	for i, h := range hits {
+		rows[i] = sortRow{hit: h, vals: make([]sortVals, len(keys))}
+		for k, key := range keys {
+			if fieldKey(key) && len(key.Order) == 0 {
+				rows[i].vals[k] = sortValsOf(h.Fields[key.Field], key.Desc)
+			}
+		}
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		for k, key := range keys {
+			if c := compareRows(rows[i], rows[j], k, key); c != 0 {
 				return c < 0
 			}
 		}
-		return hits[i].Path < hits[j].Path
+		return rows[i].hit.Path < rows[j].hit.Path
 	})
+	for i := range rows {
+		hits[i] = rows[i].hit
+	}
+}
+
+// sortRow is a hit as SortHits orders it, with the values of its field keys.
+type sortRow struct {
+	hit  QueryHit
+	vals []sortVals // by key; read for the field keys without an order
+}
+
+// fieldKey says the key sorts on a field of the notes, not on what every
+// note has (its modification time, path or title).
+func fieldKey(k SortKey) bool {
+	switch strings.TrimSpace(k.Field) {
+	case "", "modified", "path", "title":
+		return false
+	}
+	return true
+}
+
+// compareRows compares a and b on their k-th key, its direction applied.
+func compareRows(a, b sortRow, k int, key SortKey) int {
+	if fieldKey(key) && len(key.Order) == 0 {
+		va, vb := a.hit.Fields[key.Field], b.hit.Fields[key.Field]
+		switch {
+		case len(va) == 0 && len(vb) == 0:
+			return 0
+		case len(va) == 0:
+			return 1
+		case len(vb) == 0:
+			return -1
+		}
+		sign := 1
+		if key.Desc {
+			sign = -1
+		}
+		return sign * compareSortVals(a.vals[k], b.vals[k])
+	}
+	return compareHits(a.hit, b.hit, key)
 }
 
 // compareHits compares a and b on one key, its direction applied.
@@ -787,7 +921,7 @@ func compareHits(a, b QueryHit, k SortKey) int {
 		if field == "" {
 			sign = -1
 		}
-		return sign * cmpInt(a.ModTime, b.ModTime)
+		return sign * cmp.Compare(a.ModTime, b.ModTime)
 	case "path":
 		return sign * strings.Compare(a.Path, b.Path)
 	case "title":
@@ -812,7 +946,7 @@ func compareHits(a, b QueryHit, k SortKey) int {
 			}
 			return 1
 		}
-		if c := sign * cmpInt(int64(ra), int64(rb)); c != 0 {
+		if c := sign * cmp.Compare(int64(ra), int64(rb)); c != 0 {
 			return c
 		}
 		return sign * compareNoCase(aggText(va, k.Desc), aggText(vb, k.Desc))
@@ -874,6 +1008,20 @@ func sortValsOf(vs []string, desc bool) sortVals {
 	return out
 }
 
+// CompareValues compares two values of a field as a sort by the field
+// orders them (SortHits, the ORDER BY of Query): by date, then number, then
+// text without case, a value with no date or number before one with.
+func CompareValues(a, b string) int {
+	return compareSortVals(sortValsOf([]string{a}, false), sortValsOf([]string{b}, false))
+}
+
+// ValueNumber is v as a number, when the index reads it as one: an integer
+// or a decimal written plainly, not NaN, Inf or 1e3.
+func ValueNumber(v string) (float64, bool) {
+	n, ok := typedField("", v, "").num.(float64)
+	return n, ok
+}
+
 // compareSortVals orders as SQLite does: NULL before any value, then the
 // date, the number and the text without (ASCII) case.
 func compareSortVals(a, b sortVals) int {
@@ -923,17 +1071,9 @@ func foldASCII(s string) string {
 	}, s)
 }
 
+// cmpFloat orders two numbers; a NaN ties with any, where cmp.Compare puts
+// it first.
 func cmpFloat(a, b float64) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	}
-	return 0
-}
-
-func cmpInt(a, b int64) int {
 	switch {
 	case a < b:
 		return -1

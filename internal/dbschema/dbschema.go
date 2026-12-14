@@ -424,8 +424,9 @@ func NextName(names []string) string {
 	return fmt.Sprintf("%s%0*d", best, bs.width, bs.max+1)
 }
 
-// Covers reports whether the note at rel is a row of this database: a note
-// directly inside its source folder.
+// Covers reports whether the note at rel is inside the folder of this
+// database's rows: directly in its source folder. With rows: a note there
+// is a row only when IsRow says so too.
 func (s *Schema) Covers(rel string) bool {
 	return path.Dir(rel) == s.Source
 }
@@ -460,6 +461,16 @@ func (s *Schema) RowConds() [][2]string {
 	out := make([][2]string, len(keys))
 	for i, k := range keys {
 		out[i] = [2]string{k, s.Rows[k]}
+	}
+	return out
+}
+
+// RowWhere are the conditions of Rows as the conditions of a query over the
+// rows, field = value, in the order of RowConds.
+func (s *Schema) RowWhere() []index.FieldCond {
+	var out []index.FieldCond
+	for _, kv := range s.RowConds() {
+		out = append(out, index.FieldCond{Field: kv[0], Op: index.OpEq, Values: []string{kv[1]}})
 	}
 	return out
 }

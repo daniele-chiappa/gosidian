@@ -108,6 +108,19 @@ type Linter struct {
 	// hasCalendarLink says a note has a calendar link (IMP-240), whose
 	// events need an id; nil for none (WithCalendarLinks).
 	hasCalendarLink func(path string) bool
+	// run holds what one Run has read, for the rules after the first; nil
+	// outside a Run.
+	run *runCache
+}
+
+// runCache is what the rules of one Run share: the notes of a project, read
+// off the disk with their frontmatter parsed, and the outlinks of a note.
+// Most rules go over every note of the project, and reading and parsing
+// them again for each rule was most of what a lint took: on a project of
+// 26,000 notes, 52 s.
+type runCache struct {
+	notes    map[string][]projectNote // by project
+	outlinks map[string][]index.Outlink
 }
 
 // WithCalendarLinks tells calendar-invalid which notes have a calendar
@@ -201,6 +214,11 @@ func (l *Linter) Run(ctx context.Context, project string, enabled []string, minS
 	if err != nil {
 		return nil, err
 	}
+	// A copy of the Linter for this run, so that two runs never share
+	// what they read.
+	run := *l
+	run.run = &runCache{notes: map[string][]projectNote{}, outlinks: map[string][]index.Outlink{}}
+	l = &run
 	var all []Issue
 	for _, r := range rules {
 		if ctx.Err() != nil {
@@ -222,18 +240,31 @@ func (l *Linter) Run(ctx context.Context, project string, enabled []string, minS
 // dropDisabled removes the issues of a note that turns their rule off with
 // `lint_disable` in its frontmatter (a list, or names separated by commas):
 // a note may opt out of a rule by hand (IMP-121, IMP-024). Each note with
-// issues is read once; one that cannot be read keeps its issues.
+// issues is read once, from what the run read when it did; one that cannot
+// be read keeps its issues.
 func (l *Linter) dropDisabled(issues []Issue) []Issue {
+	read := map[string]*projectNote{}
+	if l.run != nil {
+		for _, notes := range l.run.notes {
+			for i := range notes {
+				read[notes[i].Path] = &notes[i]
+			}
+		}
+	}
 	disabled := map[string]map[string]bool{}
 	out := issues[:0]
 	for _, i := range issues {
 		off, ok := disabled[i.File]
 		if !ok {
 			off = map[string]bool{}
-			if note, err := l.vault.Load(i.File); err == nil {
-				for _, r := range parser.FrontmatterList(parser.FrontmatterRawForPath(i.File, note.Content), "lint_disable") {
-					off[strings.TrimSpace(r)] = true
-				}
+			var list []string
+			if n := read[i.File]; n != nil {
+				list = n.fm.List("lint_disable")
+			} else if note, err := l.vault.Load(i.File); err == nil {
+				list = parser.FrontmatterList(parser.FrontmatterRawForPath(i.File, note.Content), "lint_disable")
+			}
+			for _, r := range list {
+				off[strings.TrimSpace(r)] = true
 			}
 			disabled[i.File] = off
 		}

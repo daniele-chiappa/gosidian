@@ -36,17 +36,19 @@ var persistedEmbedRe = regexp.MustCompile(`(?s)\n?<!-- gosidian:embed — .*?` +
 
 // embedLine is an embed of a note found on line i of a body.
 type embedLine struct {
-	target, heading string // as written
-	path            string // the note it resolves to for the reader
+	heading string // as written
+	path    string // the note it resolves to for the reader
 }
 
 // findEmbeds returns, for each line of lines, the embed it holds or nil: a
 // line of its own, outside fences, naming a markdown note c resolves (to
-// another note than self).
+// another note than self). A line may end in a CR, as a note written with
+// CRLF has them.
 func findEmbeds(lines []string, self string, c Context) []*embedLine {
 	out := make([]*embedLine, len(lines))
 	var fence string
 	for i, line := range lines {
+		line = strings.TrimRight(line, "\r")
 		if run, info, ok := parser.FenceLine(line); ok {
 			switch {
 			case fence == "":
@@ -72,7 +74,7 @@ func findEmbeds(lines []string, self string, c Context) []*embedLine {
 		if p == "" || !strings.EqualFold(path.Ext(p), ".md") || p == self {
 			continue
 		}
-		out[i] = &embedLine{target: target, heading: strings.TrimSpace(heading), path: p}
+		out[i] = &embedLine{heading: strings.TrimSpace(heading), path: p}
 	}
 	return out
 }
@@ -152,7 +154,7 @@ func (e *embedLine) include(c Context) (text, origin string) {
 	body = strings.Trim(body, "\n")
 	lines := strings.Split(body, "\n")
 	for i, l := range lines {
-		if m := embedLineRe.FindStringSubmatch(l); m != nil && !isImageTarget(m[1]) {
+		if m := embedLineRe.FindStringSubmatch(strings.TrimRight(l, "\r")); m != nil && !isImageTarget(m[1]) {
 			lines[i] = strings.Replace(l, "![[", "[[", 1)
 		}
 	}

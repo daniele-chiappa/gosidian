@@ -372,6 +372,11 @@ func TestQuery_MultiKeySort(t *testing.T) {
 	if _, _, err := idx.Query(opts); !errors.Is(err, ErrBadQuery) {
 		t.Errorf("%d keys: %v", MaxSortKeys+1, err)
 	}
+	// Refused whatever the query finds: a folder with no notes too.
+	opts.Folders = []string{"p/none"}
+	if _, _, err := idx.Query(opts); !errors.Is(err, ErrBadQuery) {
+		t.Errorf("%d keys over no note: %v", MaxSortKeys+1, err)
+	}
 }
 
 // SortHits orders hits as the query does, on the values they carry: the
@@ -530,7 +535,7 @@ func TestQueryPlan_EqFromValueIndex(t *testing.T) {
 		{Field: "type", Op: OpIn, Values: []string{"database", "table"}},
 	} {
 		where, args := scopeClause([]string{"p"}, nil)
-		sqlc, cargs, err := condSQL(c)
+		sqlc, cargs, err := condSQL(c, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -558,5 +563,82 @@ func TestQueryPlan_EqFromValueIndex(t *testing.T) {
 		if got, _ := queryPaths(t, idx, QueryOptions{Projects: []string{"p"}, Where: []FieldCond{c}}); !slices.Equal(got, []string{"p/n07.md"}) {
 			t.Errorf("%s %v: got %v, want the one database", c.Op, c.Values, got)
 		}
+	}
+}
+
+// A value more notes have than the scope holds is asked of each note of
+// the scope, from note_fields_note_key: SQLite builds the whole list of the
+// notes with a value before it uses it, and status = open over a database's
+// folder read every open note of the vault. A rare value still starts from
+// its notes (IMP-185); a query that starts from the notes linking to one
+// asks each of them. The notes found stay the same.
+func TestQueryPlan_CommonValueNoteByNote(t *testing.T) {
+	idx := openTest(t)
+	for i := 0; i < 60; i++ {
+		upsert(t, idx, fmt.Sprintf("p/n%02d.md", i), fmt.Sprintf("n%d", i), "---\ntype: doc\nstatus: open\n---\n")
+	}
+	upsert(t, idx, "p/db.md", "db", "---\ntype: database\n---\n")
+	upsert(t, idx, "p/db/a.md", "a", "---\nstatus: open\nrelated: [\"[[p/db]]\"]\n---\n")
+	upsert(t, idx, "p/db/b.md", "b", "---\nstatus: done\nrelated: [\"[[p/db]]\"]\n---\n")
+	if err := idx.ResolveAll(); err != nil {
+		t.Fatal(err)
+	}
+	open := FieldCond{Field: "status", Op: OpEq, Values: []string{"open"}}
+	for _, c := range []struct {
+		name   string
+		opts   QueryOptions
+		byNote bool
+		want   []string
+	}{
+		{"a folder, a common value", QueryOptions{Folders: []string{"p/db"}, Where: []FieldCond{open}}, true, []string{"p/db/a.md"}},
+		{"a project, a rare value", QueryOptions{Projects: []string{"p"}, Where: []FieldCond{{Field: "type", Op: OpEq, Values: []string{"database"}}}}, false, []string{"p/db.md"}},
+		{"a project, a common value", QueryOptions{Projects: []string{"p"}, Where: []FieldCond{{Field: "status", Op: OpEq, Values: []string{"done"}}}}, false, []string{"p/db/b.md"}},
+		{"links, a common value", QueryOptions{Projects: []string{"p"}, Where: []FieldCond{{Field: "related", Op: OpContains, Values: []string{"p/db.md"}, Link: true}, open}}, true, []string{"p/db/a.md"}},
+	} {
+		where, args, err := idx.querySQL(c.opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := idx.db.Query("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM notes n WHERE 1=1"+where, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		rows.Close()
+		joined := strings.Join(plan, "\n")
+		if fromValue := strings.Contains(joined, "note_fields_value_ci"); fromValue == c.byNote {
+			t.Errorf("%s: note by note %v, but the plan is:\n%s", c.name, c.byNote, joined)
+		}
+		got, _ := queryPaths(t, idx, c.opts)
+		slices.Sort(got)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// BenchmarkSortHits sorts 500 rows on a field of dates and one of numbers,
+// as a view sorted on a rollup does.
+func BenchmarkSortHits(b *testing.B) {
+	hits := make([]QueryHit, 500)
+	for k := range hits {
+		hits[k] = QueryHit{Path: fmt.Sprintf("p/n%03d.md", k), Fields: map[string][]string{
+			"due":    {fmt.Sprintf("2026-%02d-%02d", k%12+1, k%28+1)},
+			"effort": {fmt.Sprint(k * 7 % 101), fmt.Sprint(k % 13)},
+		}}
+	}
+	keys := []SortKey{{Field: "due"}, {Field: "effort", Desc: true}}
+	work := make([]QueryHit, len(hits))
+	for b.Loop() {
+		copy(work, hits)
+		SortHits(work, keys)
 	}
 }

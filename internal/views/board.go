@@ -58,7 +58,7 @@ func computeBoard(src string, c Context, q QueryFunc) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.Lanes, s.Read = b.Columns, boardRead
+	s.Lanes, s.Read = b.Columns, slices.Clone(boardRead)
 	r, err := computeSpec(s, c, q)
 	if err != nil {
 		return nil, err
@@ -183,7 +183,7 @@ func (st *BoardState) markdown() string {
 	f := st.Flow
 	cycle := fmt.Sprintf("too few cards (%d)", f.Cycle.N)
 	if f.Cycle.P50 != nil {
-		cycle = fmt.Sprintf("%s days median, %s at the 85th percentile (%d cards)", num(*f.Cycle.P50), num(*f.Cycle.P85), f.Cycle.N)
+		cycle = fmt.Sprintf("%s days median, %s at the 85th percentile (%d cards)", formatNumber(*f.Cycle.P50), formatNumber(*f.Cycle.P85), f.Cycle.N)
 	}
 	weeks := make([]string, len(f.Closed))
 	for i, n := range f.Closed {
@@ -207,9 +207,9 @@ func (st *BoardState) markdown() string {
 	return b.String()
 }
 
-// noteLink is a wikilink to the note at p, named title.
+// noteLink is a wikilink to the note at p, named title. A backtick in the
+// alias opens an inline code span that swallows the wikilink, which then
+// shows as raw text: titles keep their words only.
 func noteLink(p, title string) string {
 	return "[[" + strings.TrimSuffix(p, ".md") + `\|` + tableSafe(strings.ReplaceAll(title, "`", "")) + "]]"
 }
-
-func num(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }

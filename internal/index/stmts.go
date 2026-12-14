@@ -54,35 +54,58 @@ func (c *stmtCache) close() {
 type prepTx struct {
 	tx *sql.Tx
 	c  *stmtCache
+	// bound keeps each statement as bound to tx: binding it again at every
+	// run made a new statement and grew the transaction's list of them, some
+	// 7,700 in a batch of the boot scan.
+	bound map[*sql.Stmt]*sql.Stmt
+}
+
+func newPrepTx(tx *sql.Tx, c *stmtCache) prepTx {
+	return prepTx{tx: tx, c: c, bound: map[*sql.Stmt]*sql.Stmt{}}
+}
+
+// stmt is the statement of query, prepared and bound to the transaction.
+func (p prepTx) stmt(query string) (*sql.Stmt, error) {
+	s, err := p.c.get(query)
+	if err != nil {
+		return nil, err
+	}
+	b, ok := p.bound[s]
+	if !ok {
+		b = p.tx.Stmt(s)
+		p.bound[s] = b
+	}
+	return b, nil
 }
 
 func (p prepTx) Exec(query string, args ...any) (sql.Result, error) {
-	s, err := p.c.get(query)
+	s, err := p.stmt(query)
 	if err != nil {
 		return nil, err
 	}
-	return p.tx.Stmt(s).Exec(args...)
+	return s.Exec(args...)
 }
 
 func (p prepTx) Query(query string, args ...any) (*sql.Rows, error) {
-	s, err := p.c.get(query)
+	s, err := p.stmt(query)
 	if err != nil {
 		return nil, err
 	}
-	return p.tx.Stmt(s).Query(args...)
+	return s.Query(args...)
 }
 
 func (p prepTx) QueryRow(query string, args ...any) *sql.Row {
-	s, err := p.c.get(query)
+	s, err := p.stmt(query)
 	if err != nil {
 		// The same error, from a Row that carries it.
 		return p.tx.QueryRow(query, args...)
 	}
-	return p.tx.Stmt(s).QueryRow(args...)
+	return s.QueryRow(args...)
 }
 
-// prepDB is prepTx outside a transaction, for link resolution read through
-// the database.
+// prepDB is prepTx outside a transaction: the reads of link resolution and
+// of the search (its vocabulary, its ranked matches) through the cached
+// statements.
 type prepDB struct{ c *stmtCache }
 
 func (p prepDB) QueryRow(query string, args ...any) *sql.Row {

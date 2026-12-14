@@ -2,6 +2,7 @@ package index
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -162,5 +163,39 @@ func TestUpsertUnresolved_LeavesLinksForResolveAll(t *testing.T) {
 	outs, _ = idx.Outlinks("p/src.md")
 	if len(outs) != 1 || outs[0].TargetPath != "p/target.md" {
 		t.Fatalf("after ResolveAll: %+v, want p/target.md", outs)
+	}
+}
+
+// ResolveAll goes over the links a chunk at a time: every link of every
+// chunk ends resolved, and one that reached a note now gone is cleared.
+func TestResolveAll_InChunks(t *testing.T) {
+	defer func(n int) { resolveChunk = n }(resolveChunk)
+	resolveChunk = 2
+	idx := openTest(t)
+	for _, n := range []string{"a", "b", "c", "d", "e"} {
+		body := "# " + n + "\n\n[[a]] [[c]] [[gone]]\n"
+		if err := idx.UpsertUnresolved(NoteDoc{Path: "p/" + n + ".md", Title: n, Body: body, ModTime: 1, Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := idx.db.Exec(`UPDATE links SET target_path = 'p/old.md' WHERE target = 'gone'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.ResolveAll(); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"a", "b", "c", "d", "e"} {
+		outs, err := idx.Outlinks("p/" + n + ".md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, o := range outs {
+			got = append(got, o.Target+"="+o.TargetPath)
+		}
+		slices.Sort(got)
+		if strings.Join(got, " ") != "a=p/a.md c=p/c.md gone=" {
+			t.Errorf("%s: %v", n, got)
+		}
 	}
 }

@@ -69,7 +69,7 @@ func (s *Server) renderViewsWithin(tok *auth.Token, rel string, content []byte, 
 // token: this is the note, schemas and links within the token's scope.
 func (s *Server) viewContext(tok *auth.Token, rel string, content []byte) views.Context {
 	return views.Context{
-		This:    views.ThisFields(rel, parser.ParseFrontmatterFields(parser.FrontmatterRawForPath(rel, content))),
+		This:    views.ThisOf(rel, content),
 		Today:   time.Now(),
 		Schema:  s.viewSchema(tok),
 		Resolve: s.viewResolve(tok),
@@ -163,16 +163,18 @@ func rowViewsHintOf(schema *dbschema.Schema, how string) string {
 
 // viewSchema resolves the schema of the database whose rows are the notes
 // of a folder, when the token may read the database note: it orders the
-// columns of a board as the select's options.
+// columns of a board as the select's options. Each folder once for the
+// request: a lookup reads every database note of the project, and a note
+// has a view of the same database in more than one place.
 func (s *Server) viewSchema(tok *auth.Token) func(folder string) *dbschema.Schema {
 	filter, hidden := buildProjectsFilter(nil, tok.ProjectList()), s.hiddenPaths()
-	return func(folder string) *dbschema.Schema {
+	return views.Memo(func(folder string) *dbschema.Schema {
 		schema, err := dbschema.Covering(s.index, s.vault, folder+"/_")
 		if err != nil || schema == nil || !tok.AllowsPath(schema.Path) || !filter.matches(schema.Path) || hidden(schema.Path) {
 			return nil
 		}
 		return schema
-	}
+	})
 }
 
 // outline lists the headings of body for an outline response, each with the

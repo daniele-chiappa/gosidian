@@ -1,5 +1,7 @@
 package index
 
+import "sync"
+
 // The index's generation: a count of its writes, and what a reader derives
 // from the index alone, kept until the next write (IMP-248).
 
@@ -17,9 +19,45 @@ func (i *Index) Generation() uint64 { return i.gen.Load() }
 // maxMemo caps the keys Remember keeps; past it they are dropped together.
 const maxMemo = 256
 
+// maxPlans caps the choices of query plans kept (commonValue), apart from
+// Remember's keys: a table's rollups ask one for each value of their rows,
+// and in Remember they would push out what is costly to compute again.
+const maxPlans = 4096
+
 type memoEntry struct {
 	gen uint64
 	val any
+}
+
+// memoCache is what a reader derived from the index, by key, with the
+// generation it was derived at; past max keys, they are dropped together.
+type memoCache struct {
+	mu  sync.Mutex
+	max int
+	m   map[string]memoEntry
+}
+
+// remember returns what compute gave for key at generation g, computing it
+// when the cache has none of that generation. An error is returned and not
+// kept.
+func (c *memoCache) remember(g uint64, key string, compute func() (any, error)) (any, error) {
+	c.mu.Lock()
+	e, ok := c.m[key]
+	c.mu.Unlock()
+	if ok && e.gen == g {
+		return e.val, nil
+	}
+	v, err := compute()
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	if c.m == nil || len(c.m) >= c.max {
+		c.m = map[string]memoEntry{}
+	}
+	c.m[key] = memoEntry{gen: g, val: v}
+	c.mu.Unlock()
+	return v, nil
 }
 
 // Remember returns what compute gave for key while the index has not been
@@ -28,22 +66,5 @@ type memoEntry struct {
 // stale. An error is returned and not kept; callers that race on a key
 // may both compute it.
 func (i *Index) Remember(key string, compute func() (any, error)) (any, error) {
-	g := i.gen.Load()
-	i.memoMu.Lock()
-	e, ok := i.memo[key]
-	i.memoMu.Unlock()
-	if ok && e.gen == g {
-		return e.val, nil
-	}
-	v, err := compute()
-	if err != nil {
-		return nil, err
-	}
-	i.memoMu.Lock()
-	if i.memo == nil || len(i.memo) >= maxMemo {
-		i.memo = map[string]memoEntry{}
-	}
-	i.memo[key] = memoEntry{gen: g, val: v}
-	i.memoMu.Unlock()
-	return v, nil
+	return i.memo.remember(i.gen.Load(), key, compute)
 }

@@ -375,6 +375,40 @@ func TestOpen_MigratesV6Index(t *testing.T) {
 	}
 }
 
+// links_target, on links(target), served no query since v6 (BUG-121): a
+// new index has none, and an index that has it loses it at the next open,
+// with its notes' hashes kept (no re-index). Every link written paid for
+// it.
+func TestOpen_DropsTheUnusedLinkIndex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "idx.db")
+	idx, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := func(idx *Index) bool {
+		var n int
+		if err := idx.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'links_target'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n > 0
+	}
+	if has(idx) {
+		t.Error("a new index has links_target")
+	}
+	upsert(t, idx, "p/a.md", "a", "[[b]]")
+	if _, err := idx.db.Exec(`CREATE INDEX links_target ON links(target)`); err != nil {
+		t.Fatal(err)
+	}
+	before := stampOf(t, idx, "p/a.md")
+	idx = reopen(t, idx, path)
+	if has(idx) {
+		t.Error("links_target is still there after an open")
+	}
+	if after := stampOf(t, idx, "p/a.md"); after.Hash == "" || after.Hash != before.Hash {
+		t.Errorf("the note's hash after the open: %+v, before %+v", after, before)
+	}
+}
+
 // BulkLoad turns FTS5's merging off for a load and back to its defaults.
 func TestBulkLoad_SwitchesMerging(t *testing.T) {
 	idx := openTest(t)

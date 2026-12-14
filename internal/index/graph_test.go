@@ -1,6 +1,8 @@
 package index
 
 import (
+	"fmt"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -62,6 +64,33 @@ func TestIndex_Hubs_ProjectScoped(t *testing.T) {
 	for _, h := range hubs {
 		if h.Path == "other/x.md" {
 			t.Errorf("foreign note leaked into project-scoped hubs: %+v", h)
+		}
+	}
+}
+
+// With the links to other projects, every node keeps its degree: the
+// nodes of the other notes were appended to the slice the degrees were
+// counted through, and when it grew, the counts went to its old copy.
+func TestIndex_GraphData_CrossDegrees(t *testing.T) {
+	idx := openTest(t)
+	upsert(t, idx, "proj/a.md", "A", "[[other/x1]] [[other/x2]] [[other/x3]] [[other/x4]] [[other/x5]]")
+	for k := 1; k <= 5; k++ {
+		upsert(t, idx, fmt.Sprintf("other/x%d.md", k), fmt.Sprintf("X%d", k), "leaf")
+	}
+	nodes, edges, err := idx.GraphData("proj", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes) != 6 || len(edges) != 5 {
+		t.Fatalf("%d nodes, %d edges, want 6 and 5", len(nodes), len(edges))
+	}
+	for _, n := range nodes {
+		want := 1
+		if n.Path == "proj/a.md" {
+			want = 5
+		}
+		if n.Degree != want {
+			t.Errorf("%s: degree %d, want %d", n.Path, n.Degree, want)
 		}
 	}
 }
@@ -134,4 +163,56 @@ func TestIndex_BFSPath_PrefersShortest(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("path a→d = %v, want %v (direct shortcut)", got, want)
 	}
+}
+
+// graphIndex holds 20 projects of 500 notes, each linking three notes of its
+// project and one of the next project, all resolved.
+func graphIndex(b *testing.B) *Index {
+	idx, err := Open(filepath.Join(b.TempDir(), "graph.db"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	var notes []Extracted
+	for p := range 20 {
+		for n := range 500 {
+			body := fmt.Sprintf("# n%d\n\n[[q%d/n%d]] [[q%d/n%d]] [[q%d/n%d]] [[q%d/n%d]]\n",
+				n, p, (n+1)%500, p, (n*7)%500, p, n/10, (p+1)%20, n)
+			notes = append(notes, Extract(NoteDoc{Path: fmt.Sprintf("q%d/n%d.md", p, n), Title: fmt.Sprintf("n%d", n), Body: body, ModTime: 1, Size: int64(len(body))}))
+		}
+	}
+	if err := idx.UpsertMany(notes); err != nil {
+		b.Fatal(err)
+	}
+	if err := idx.ResolveAll(); err != nil {
+		b.Fatal(err)
+	}
+	return idx
+}
+
+// BenchmarkGraph: the hubs and the graph of one project of the twenty, with
+// and without its links to the others, and the hubs of the whole vault.
+func BenchmarkGraph(b *testing.B) {
+	idx := graphIndex(b)
+	defer idx.Close()
+	b.Run("hubs-project", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := idx.Hubs("q3", 20); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("graph-cross", func(b *testing.B) {
+		for b.Loop() {
+			if _, _, err := idx.GraphData("q3", true); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("hubs-vault", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := idx.Hubs("", 20); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

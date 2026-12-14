@@ -399,6 +399,112 @@ func TestPluginTools_Files(t *testing.T) {
 	}
 }
 
+// A write tool that takes no files still gives back attachments
+// (IMP-262): the picture of a plugin's preview goes in the project and the
+// agent gets its path and markdown; a read tool's picture comes back as
+// the plugin gave it.
+func TestPluginTools_WriteToolFiles(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	al, err := audit.Open(filepath.Join(t.TempDir(), "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetAuditLog(al)
+	png := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N\x00\x00\x00\x00IEND\xaeB`\x82")
+	ps := server.NewMCPServer("pic", "1.0.0", server.WithToolCapabilities(false))
+	ps.AddTool(mcplib.NewTool(plugins.ManifestTool), func(context.Context, mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
+		b, _ := json.Marshal(map[string]any{
+			"name": "pic", "version": "1.0", "gosidian": 1,
+			"tools": []any{
+				map[string]any{"name": "preview", "access": "write"},
+				map[string]any{"name": "render", "access": "read"},
+			},
+			"permissions": map[string]any{"files": false, "network": []string{}},
+		})
+		return mcplib.NewToolResultText(string(b)), nil
+	})
+	picture := func(context.Context, mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
+		res := mcplib.NewToolResultStructured(map[string]any{"ok": true}, "drawn")
+		res.Content = append(res.Content, mcplib.NewEmbeddedResource(mcplib.BlobResourceContents{
+			URI: "file:///squat.png", MIMEType: "image/png", Blob: base64.StdEncoding.EncodeToString(png)}))
+		return res, nil
+	}
+	ps.AddTool(mcplib.NewTool("preview"), picture)
+	ps.AddTool(mcplib.NewTool("render"), picture)
+	ts := httptest.NewServer(server.NewStreamableHTTPServer(ps))
+	t.Cleanup(ts.Close)
+	reg, err := plugins.New([]plugins.Config{{Name: "pic", URL: ts.URL + "/mcp"}}, t.TempDir(), nil, "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	reg.Check(ctx)
+	st, _ := reg.State("pic")
+	if st.Error != "" {
+		t.Fatalf("the manifest: %s", st.Error)
+	}
+	if _, err := reg.Accept(ctx, "pic", st.SHA, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Expose("pic", "p", "test"); err != nil {
+		t.Fatal(err)
+	}
+	s.SetPlugins(reg)
+	writer := &auth.Token{ID: "w1", Name: "writer", Project: "p", Scopes: []string{auth.ScopeRead, auth.ScopeWrite}}
+
+	out := rpcMessage(t, s, ctxWithToken(writer), "tools/call", `{"name":"pic_preview","arguments":{}}`)
+	var resp struct {
+		Result struct {
+			IsError           bool              `json:"isError"`
+			Content           []json.RawMessage `json:"content"`
+			StructuredContent struct {
+				OK    bool             `json:"ok"`
+				Files []map[string]any `json:"files"`
+			} `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(out), &resp); err != nil || resp.Result.IsError {
+		t.Fatalf("call: %v %s", err, out)
+	}
+	got := resp.Result.StructuredContent
+	if !got.OK || len(got.Files) != 1 {
+		t.Fatalf("the result %.600s", out)
+	}
+	p, _ := got.Files[0]["path"].(string)
+	md, _ := got.Files[0]["markdown"].(string)
+	if !strings.HasPrefix(p, "p/attachments/") || !strings.HasSuffix(p, ".png") || got.Files[0]["name"] != "squat.png" || !strings.Contains(md, path.Base(p)) {
+		t.Errorf("the file %+v", got.Files[0])
+	}
+	if b, err := s.vault.ReadAttachment(p, 1<<20); err != nil || string(b) != string(png) {
+		t.Errorf("the attachment: %v", err)
+	}
+	if strings.Contains(out, `"blob"`) || len(resp.Result.Content) != 1 {
+		t.Errorf("the bytes came back to the agent: %.300s", out)
+	}
+	stored := false
+	for _, en := range auditEntries(t, al) {
+		if en.Action == audit.ActionUploadAttachment && en.Path == p {
+			stored = true
+		}
+	}
+	if !stored {
+		t.Error("no audit entry for the file stored")
+	}
+
+	// The read tool's picture is not stored: the agent gets its bytes.
+	out = rpcMessage(t, s, ctxWithToken(writer), "tools/call", `{"name":"pic_render","arguments":{}}`)
+	if !strings.Contains(out, `"blob"`) || strings.Contains(out, `"files"`) {
+		t.Errorf("the read tool's result: %.300s", out)
+	}
+
+	// A token that may only read gets no write tool, so stores nothing.
+	reader := &auth.Token{ID: "r1", Name: "reader", Project: "p", Scopes: []string{auth.ScopeRead}}
+	out = rpcMessage(t, s, ctxWithToken(reader), "tools/call", `{"name":"pic_preview","arguments":{}}`)
+	if !strings.Contains(out, `"isError":true`) && !strings.Contains(out, `"error"`) {
+		t.Errorf("a reader called the write tool: %.300s", out)
+	}
+}
+
 // A tool may take files only by reference, with permissions.files; a
 // node's tool that takes files is a tool only when it lists them.
 func TestPluginManifest_ToolFiles(t *testing.T) {

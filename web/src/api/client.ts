@@ -26,6 +26,7 @@
  */
 import { useAuthStore } from '@/stores/auth'
 import { HttpError, isHttpError, type ApiResponse } from './httpError'
+import { sawEventsSeq } from './eventsSeq'
 
 export { HttpError, isHttpError, isCanceled, type ApiResponse } from './httpError'
 
@@ -202,6 +203,8 @@ async function request<T>(
     }
     throw new HttpError('Network Error', undefined, 'ERR_NETWORK', config)
   }
+  // How recent what the answer read is, for the event stream (BUG-168).
+  sawEventsSeq(sent.response.headers['x-events-seq'])
   if (sent.ok) return sent.response
   const { status } = sent.response
   const err = new HttpError(

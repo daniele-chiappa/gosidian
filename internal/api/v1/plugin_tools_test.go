@@ -14,12 +14,12 @@ import (
 	"github.com/gosidian/gosidian/internal/plugins"
 )
 
-// watchPlugin is a plugin with an app of the bridge tools/1 (when app is
-// set) and tools: context answers the call's project and arguments,
+// watchPlugin is a plugin with an app of the bridge it is given (none
+// when "") and tools: context answers the call's project and arguments,
 // as_text the same as JSON text, plain a text that is no JSON, refuse an
 // error of its own, big more than the cap; edit writes, engine_open is
 // gosidian's own.
-func watchPlugin(t *testing.T, name string, app bool) *httptest.Server {
+func watchPlugin(t *testing.T, name string, bridge string) *httptest.Server {
 	t.Helper()
 	s := server.NewMCPServer(name, "1.0.0", server.WithToolCapabilities(false))
 	obj := map[string]any{"type": "object"}
@@ -36,9 +36,13 @@ func watchPlugin(t *testing.T, name string, app bool) *httptest.Server {
 		},
 		"permissions": map[string]any{"files": false, "network": []string{}},
 	}
-	if app {
+	switch bridge {
+	case ToolsBridge:
 		man["apps"] = []any{map[string]any{"name": "watch", "title": "Orologio", "url": "https://watch.example.com/app/",
 			"note_type": "watch", "bridge": ToolsBridge}}
+	case plugins.BlockBridge:
+		man["apps"] = []any{map[string]any{"name": "gesto", "title": "Gesto", "url": "https://gesto.example.com/app/",
+			"note_type": "gesto", "bridge": plugins.BlockBridge, "block": "gesto", "inline": true}}
 	}
 	s.AddTool(mcp.NewTool(plugins.ManifestTool), func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		b, _ := json.Marshal(man)
@@ -80,15 +84,17 @@ func watchPlugin(t *testing.T, name string, app bool) *httptest.Server {
 
 func TestPluginToolCall(t *testing.T) {
 	f := graphFixture(t)
-	watch := watchPlugin(t, "watch", true)
-	vec := watchPlugin(t, "vec", false)
-	reg, err := plugins.New([]plugins.Config{{Name: "watch", URL: watch.URL + "/mcp"}, {Name: "vec", URL: vec.URL + "/mcp"}}, t.TempDir(), nil, "test", nil)
+	watch := watchPlugin(t, "watch", ToolsBridge)
+	vec := watchPlugin(t, "vec", "")
+	gesto := watchPlugin(t, "gesto", plugins.BlockBridge)
+	reg, err := plugins.New([]plugins.Config{{Name: "watch", URL: watch.URL + "/mcp"}, {Name: "vec", URL: vec.URL + "/mcp"},
+		{Name: "gesto", URL: gesto.URL + "/mcp"}}, t.TempDir(), nil, "test", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
 	reg.Check(ctx)
-	for _, name := range []string{"watch", "vec"} {
+	for _, name := range []string{"watch", "vec", "gesto"} {
 		st, _ := reg.State(name)
 		if _, err := reg.Accept(ctx, name, st.SHA, "test"); err != nil {
 			t.Fatalf("accept %s: %v", name, err)
@@ -105,7 +111,7 @@ func TestPluginToolCall(t *testing.T) {
 	if w := call("/api/v1/plugins/watch/tools/context", ctxBody); w.code != http.StatusNotFound || !strings.Contains(w.body, "not exposed") {
 		t.Fatalf("before expose: %d %s", w.code, w.body)
 	}
-	for _, name := range []string{"watch", "vec"} {
+	for _, name := range []string{"watch", "vec", "gesto"} {
 		if _, err := reg.Expose(name, "rc", "test"); err != nil {
 			t.Fatal(err)
 		}
@@ -137,6 +143,11 @@ func TestPluginToolCall(t *testing.T) {
 	if w := call("/api/v1/plugins/watch/tools/plain", `{"project":"rc"}`); w.code != http.StatusOK || w.body != `{"result":{"text":"no JSON here"}}` {
 		t.Errorf("plain: %d %s", w.code, w.body)
 	}
+	// An app that edits a block of its notes reads its plugin's tools the
+	// same way (IMP-260).
+	if w := call("/api/v1/plugins/gesto/tools/context", ctxBody); w.code != http.StatusOK || !strings.Contains(w.body, `"access":"read"`) {
+		t.Errorf("block/1 app: %d %s", w.code, w.body)
+	}
 
 	for path, want := range map[string]struct {
 		body string
@@ -152,7 +163,7 @@ func TestPluginToolCall(t *testing.T) {
 		"/api/v1/plugins/watch/tools/engine_open": {ctxBody, http.StatusNotFound, "no read tool"},
 		"/api/v1/plugins/watch/tools/nothing":     {ctxBody, http.StatusNotFound, "no read tool"},
 		// Only the plugins of an app of the bridge tools/1.
-		"/api/v1/plugins/vec/tools/context":  {ctxBody, http.StatusNotFound, "offers no app of the bridge tools/1"},
+		"/api/v1/plugins/vec/tools/context":  {ctxBody, http.StatusNotFound, "offers no app of the bridge tools/1 or block/1"},
 		"/api/v1/plugins/none/tools/context": {ctxBody, http.StatusNotFound, "offers no app"},
 		// A project it is not exposed in, none, a body that is no JSON.
 		"/api/v1/plugins/watch/tools/context?": {`{"project":"dockers"}`, http.StatusNotFound, "not exposed"},

@@ -37,10 +37,11 @@ type pluginToolCallBody struct {
 }
 
 // hasToolsApp says whether the plugin's accepted manifest has an app of
-// the bridge tools/1: only those plugins' tools are called this way.
+// the bridge tools/1 or block/1: only those plugins' tools are called
+// this way.
 func (r *Router) hasToolsApp(plugin string) bool {
 	for _, a := range r.deps.Plugins.Apps() {
-		if a.Plugin == plugin && a.Spec.Bridge == ToolsBridge {
+		if a.Plugin == plugin && (a.Spec.Bridge == ToolsBridge || a.Spec.Bridge == plugins.BlockBridge) {
 			return true
 		}
 	}
@@ -84,7 +85,7 @@ func (r *Router) handlePluginToolCall(w http.ResponseWriter, req *http.Request) 
 		return
 	}
 	if !r.hasToolsApp(plugin) {
-		WriteError(w, http.StatusNotFound, CodeNotFound, "plugin "+plugin+" offers no app of the bridge "+ToolsBridge)
+		WriteError(w, http.StatusNotFound, CodeNotFound, "plugin "+plugin+" offers no app of the bridge "+ToolsBridge+" or "+plugins.BlockBridge)
 		return
 	}
 	if !slices.Contains(r.deps.Plugins.ExposedIn(plugin), project) {

@@ -12,6 +12,23 @@ export type Segment =
   | GraphSegment
   | ChatSegment
   | CalendarSegment
+  | AppSegment
+
+/**
+ * A block a plugin's app draws inside the note (IMP-263): a top-level
+ * ```<block> whose app says `inline`. `origin` and `occurrence` as a
+ * diagram's.
+ */
+export interface AppSegment {
+  kind: 'app'
+  /** The block's name: its info string's first word. */
+  block: string
+  index: number
+  source: string
+  html: string
+  origin?: string | null
+  occurrence: number
+}
 
 /**
  * A ```calendar block at the top level (IMP-240): drawn, with «Edit» for
@@ -97,6 +114,15 @@ function diagramSource(node: Node, lang = 'diagram'): string | null {
   return code.textContent ?? ''
 }
 
+/** The block of one of the apps' names a node is, with its text, or null. */
+function appSource(node: Node, apps: readonly string[]): { block: string; source: string } | null {
+  for (const block of apps) {
+    const source = diagramSource(node, block)
+    if (source !== null) return { block, source }
+  }
+  return null
+}
+
 /** The first line of a diagram's Mermaid twin (plancia-diagrams' TWIN_MARK). */
 const TWIN_MARK = '%% diagram-twin '
 
@@ -125,6 +151,18 @@ export function hasCalendar(html: string): boolean {
   return html.includes('language-calendar')
 }
 
+/** Whether preview HTML may hold a block one of these apps draws. */
+export function hasAppBlocks(html: string, blocks: readonly string[]): boolean {
+  return blocks.some((b) => html.includes(`language-${b}`))
+}
+
+/** The blocks' names of preview HTML, its code's languages, in order and once each. */
+export function blockLanguages(html: string): string[] {
+  const out = new Set<string>()
+  for (const m of html.matchAll(/class="language-([a-z0-9_-]+)"/g)) out.add(m[1]!)
+  return [...out]
+}
+
 /** Whether preview HTML may hold a Mermaid block. */
 export function hasMermaid(html: string): boolean {
   return html.includes('language-mermaid')
@@ -137,9 +175,10 @@ export function hasMermaid(html: string): boolean {
  * show each view and draw each block while the rest stays HTML. A placeholder keeps its own HTML as the fallback; a diagram nested
  * in other markup (a list, a quote) stays its code. A diagram's Mermaid
  * twin, right after it, is left out (the diagram is drawn); another
- * top-level Mermaid block is a segment of its own.
+ * top-level Mermaid block is a segment of its own. `apps` names the blocks
+ * an app draws inside the note (IMP-263), each a segment of its own.
  */
-export function splitViews(html: string): Segment[] {
+export function splitViews(html: string, apps: readonly string[] = []): Segment[] {
   const tpl = document.createElement('template')
   tpl.innerHTML = html
   const out: Segment[] = []
@@ -150,6 +189,7 @@ export function splitViews(html: string): Segment[] {
   let graphs = 0
   let chats = 0
   let calendars = 0
+  let appBlocks = 0
   // Whether the last thing kept was a diagram's block: a twin follows it.
   let afterDiagram = false
   const flush = () => {
@@ -162,6 +202,7 @@ export function splitViews(html: string): Segment[] {
   const seen = new Map<string, number>()
   const seenMermaid = new Map<string, number>()
   const seenCalendar = new Map<string, number>()
+  const seenApp = new Map<string, number>()
   for (const node of Array.from(tpl.content.childNodes)) {
     if (node.nodeType === Node.TEXT_NODE && !(node.textContent ?? '').trim()) {
       buf += node.textContent ?? ''
@@ -239,6 +280,24 @@ export function splitViews(html: string): Segment[] {
     if (chatSrc !== null) {
       flush()
       out.push({ kind: 'chat', index: chats++, source: chatSrc, html: (node as HTMLElement).outerHTML })
+      afterDiagram = false
+      continue
+    }
+    const app = appSource(node, apps)
+    if (app) {
+      flush()
+      const key = `${app.block}\u0000${origin === undefined ? '' : `@${origin}`}\u0000${app.source}`
+      const occurrence = seenApp.get(key) ?? 0
+      seenApp.set(key, occurrence + 1)
+      out.push({
+        kind: 'app',
+        block: app.block,
+        index: appBlocks++,
+        source: app.source,
+        html: (node as HTMLElement).outerHTML,
+        origin,
+        occurrence,
+      })
       afterDiagram = false
       continue
     }

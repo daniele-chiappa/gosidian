@@ -246,10 +246,11 @@ fields:
 
 - **`calc`**: `count` (the default), `sum`, `min` or `max`; the last three
   read the field named by `of` in the notes the spec selects. `min` and
-  `max` compare numbers when every value is one, dates and date-times by
-  their instant when every value is one, whatever their offsets,
-  otherwise text; with no value they give nothing. A sum counts the
-  numbers only.
+  `max` are the values a view sorted by that field shows first and last:
+  dates and date-times by their instant, whatever their offsets, numbers
+  by value, text without case, and in a mix a text before the numbers
+  and the numbers before the dates; with no value they give nothing. A
+  sum counts the numbers only.
 - **The other direction**: `path in this.implements_imp` selects the notes
   the row's own relation points at; add `status = done` and the rollup
   counts those of them that are done. A row without the relation counts 0.

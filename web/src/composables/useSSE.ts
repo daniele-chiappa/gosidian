@@ -1,7 +1,8 @@
 /**
  * useSSE — singleton EventSource bound to /api/v1/events: opened with a
  * session, closed at its end or for a new one, reopened after the browser
- * gives up, with a `resync` to every topic after a gap (see onopen).
+ * gives up, with a `resync` to every topic after a gap (see onopen). Its
+ * first open asks for the events since the page's first answers.
  *
  * Usage from a Vue component:
  *
@@ -19,6 +20,7 @@
 import { effectScope, ref, onScopeDispose, watch, type EffectScope } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/api/client'
+import { forgetEventsSeq, oldestEventsSeq } from '@/api/eventsSeq'
 
 export type SSETopic = 'tree' | 'note' | 'sidebar' | 'audit' | 'insight' | 'job'
 
@@ -182,7 +184,9 @@ function onRelay(msg: Relay) {
       if (msg.refused) void checkSession()
       break
     case 'event':
-      if (!leader && msg.from === leaderId) dispatch(msg.topic, msg.data)
+      // Before it knows which tab leads, a tab takes any leader's events:
+      // they are the ones its first reads may have missed (BUG-168).
+      if (!leader && (msg.from === leaderId || leaderId === null)) dispatch(msg.topic, msg.data)
       break
     case 'bye':
       if (msg.from === leaderId) {
@@ -265,6 +269,12 @@ function openStream(token: string) {
   // Subscribe to the full known topic set so every consumer's .on() is
   // served by the single shared connection.
   params.set('topics', ALL_TOPICS.join(','))
+  // The page read its first answers before its stream, a third of a second
+  // earlier when it asked the other tabs first: the server sends the events
+  // after the oldest of them, or a resync when it no longer holds them all
+  // (BUG-168).
+  const since = opened ? undefined : oldestEventsSeq()
+  if (since !== undefined) params.set('since', String(since))
   const url = `/api/v1/events?${params.toString()}`
   const es = new EventSource(url)
   sharedSource = es
@@ -272,13 +282,14 @@ function openStream(token: string) {
   es.onopen = () => {
     setStatus('open')
     retryDelay = 0
-    // The hub replays nothing (events.go): what happened while the stream
-    // was down never arrives. Each topic's listeners get a `resync` and
-    // reload what they show, as the server's contract expects; nothing
+    // Past the first open the hub replays nothing: what happened while the
+    // stream was down never arrives. Each topic's listeners get a `resync`
+    // and reload what they show, as the server's contract expects; nothing
     // did, and the tree, the access and the open notes stayed as they
     // were before the gap (BUG-117, S7-8). The other tabs too: a stream
     // taken over from a tab that closed is such a gap for all of them.
     if (opened) resync()
+    else forgetEventsSeq()
     opened = true
   }
   es.onerror = () => {
@@ -314,6 +325,8 @@ function openStream(token: string) {
       emit(topic, String(data))
     })
   }
+  // The events since `since` were more than the server holds.
+  es.addEventListener('resync', resync)
 }
 
 /** Asks the server whether the session is still there: the client's 401
@@ -386,6 +399,8 @@ function disconnect() {
   leave()
   sharedToken = ''
   opened = false
+  // The next session's stream starts from its own answers.
+  forgetEventsSeq()
   status.value = 'closed'
 }
 

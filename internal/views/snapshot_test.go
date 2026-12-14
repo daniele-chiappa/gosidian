@@ -29,6 +29,21 @@ func TestFreeze(t *testing.T) {
 	}
 }
 
+// A board in a frozen note is its cards, as a read shows them, not a view
+// read from the board's columns (which said "spec is not valid YAML").
+func TestFreeze_Board(t *testing.T) {
+	idx, c := boardIndex(t)
+	body := "# Board\n\n```board\n" + testBoardBlock + "```\n"
+	out, st := Freeze([]byte(body), c, idx.Query)
+	s := string(out)
+	if st.Views != 1 || strings.Contains(s, "⚠️") || !strings.Contains(s, "**Pronto** (3)") || !strings.Contains(s, "[[p/tasks/b\\|Prima]]") {
+		t.Errorf("frozen board (%+v):\n%s", st, s)
+	}
+	if len(FindBlocks(out)) != 0 {
+		t.Errorf("a frozen board computes nothing when read:\n%s", s)
+	}
+}
+
 func TestSnapshotPathAndNote(t *testing.T) {
 	now := time.Date(2026, 10, 4, 21, 30, 5, 0, time.UTC)
 	taken := map[string]bool{}

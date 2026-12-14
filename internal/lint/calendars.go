@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/gosidian/gosidian/internal/calendar"
-	"github.com/gosidian/gosidian/internal/parser"
 	"github.com/gosidian/gosidian/internal/views"
 )
 
@@ -34,16 +33,15 @@ func checkCalendars(_ context.Context, l *Linter, project string) ([]Issue, erro
 			continue
 		}
 		blocks := calendar.Find(n.Content)
-		raw := rawFrontmatter(n)
-		fm := parser.ParseFrontmatterFields(raw)
 		// type: calendar as memory_calendar finds it, by the index's rule
 		// (IMP-246, every type since IMP-247).
-		if noteHasType(raw, calendar.NoteType) && len(blocks) != 1 {
+		if n.is(calendar.NoteType) && len(blocks) != 1 {
 			issue(n.Path, 0, fmt.Sprintf("a note type: calendar holds one ```calendar block, this one %d", len(blocks)))
 		}
 		if len(blocks) == 0 {
 			continue
 		}
+		fm := n.fm.Fields()
 		linked := l.hasCalendarLink != nil && l.hasCalendarLink(n.Path)
 		this := views.Context{This: views.ThisFields(n.Path, fm)}
 		for _, b := range blocks {

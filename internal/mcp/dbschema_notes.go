@@ -90,7 +90,7 @@ func (s *Server) bootstrapDatabases(project string) []bootstrapDatabase {
 		rows := 0
 		if len(sc.Rows) > 0 {
 			// Only the notes with the values of rows: ask the index.
-			if _, total, err := s.index.Query(index.QueryOptions{Folders: []string{sc.Source}, Where: rowConds(sc), Limit: 1}); err == nil {
+			if _, total, err := s.index.Query(index.QueryOptions{Folders: []string{sc.Source}, Where: sc.RowWhere(), Limit: 1}); err == nil {
 				rows = total
 			}
 		} else if notes, err := s.index.NotesByPrefix(sc.Source); err == nil {
@@ -101,16 +101,6 @@ func (s *Server) bootstrapDatabases(project string) []bootstrapDatabase {
 			}
 		}
 		out = append(out, bootstrapDatabase{Path: sc.Path, Source: sc.Source, Template: sc.Template, Rows: rows, Fields: sc.Fields})
-	}
-	return out
-}
-
-// rowConds are the rows of a database (dbschema.Schema.Rows) as query
-// conditions.
-func rowConds(sc *dbschema.Schema) []index.FieldCond {
-	var out []index.FieldCond
-	for _, kv := range sc.RowConds() {
-		out = append(out, index.FieldCond{Field: kv[0], Op: index.OpEq, Values: []string{kv[1]}})
 	}
 	return out
 }

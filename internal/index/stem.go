@@ -26,7 +26,7 @@ const (
 // tokenizer, run on a private in-memory database: the stems are the ones
 // FTS5 itself would produce, with no stemming code or dependency of our own.
 // The index keeps its plain tokens; stems only add the inflections of a
-// search word to the query (see matchExpr).
+// search word to the query (see queryParts).
 //
 // A call runs in one transaction it rolls back, with statements prepared
 // once: the words in with one insert, their tokens read, nothing written.
@@ -156,14 +156,6 @@ func (s *stemmer) close() {
 	}
 }
 
-// matchExpr turns free text into an FTS5 query: every word quoted (so FTS
-// operators in user input are inert), prefix-matched and ANDed. A word with
-// indexed inflections outside its own prefix also matches them exactly:
-// "retry" → ("retry"* OR "retries" OR "retried").
-func (i *Index) matchExpr(q string) string {
-	return joinParts(i.queryParts(q), " AND ")
-}
-
 // queryPart is one word of a query: the word as typed, its FTS5
 // expression, and the inflections the expression matches exactly.
 type queryPart struct {
@@ -173,7 +165,10 @@ type queryPart struct {
 }
 
 // queryParts returns the words of q that are terms to the tokenizer, each
-// with its expression.
+// with its FTS5 expression: the word quoted (so FTS operators in user input
+// are inert) and prefix-matched, and when it has indexed inflections
+// outside its own prefix, those too, exactly: "retry" → ("retry"* OR
+// "retries" OR "retried"). A search ANDs them (joinParts).
 func (i *Index) queryParts(q string) []queryPart {
 	var parts []queryPart
 	for _, t := range strings.Fields(q) {

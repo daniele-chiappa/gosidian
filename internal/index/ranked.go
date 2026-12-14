@@ -569,8 +569,7 @@ func scopeClause(projects, exclude []string) (string, []any) {
 // likeUnder is the LIKE pattern (ESCAPE '\') for every path under a
 // top-level folder.
 func likeUnder(project string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(project) + "/%"
+	return likeEscaper.Replace(project) + "/%"
 }
 
 func placeholders(n int) string {

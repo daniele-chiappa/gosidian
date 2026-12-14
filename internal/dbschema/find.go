@@ -49,8 +49,9 @@ func ForProject(idx *index.Index, v *vault.Vault, project string) (schemas []*Sc
 	return schemas, bad, nil
 }
 
-// Covering returns the schema of the database whose rows include rel, or
-// nil when rel is not a row of any database of its project.
+// Covering returns the schema of the database whose folder of rows holds
+// rel (Covers), or nil when no database of its project has rel's folder.
+// With rows: whether rel is a row is IsRow's to say.
 func Covering(idx *index.Index, v *vault.Vault, rel string) (*Schema, error) {
 	project, _, ok := strings.Cut(rel, "/")
 	if !ok {

@@ -67,6 +67,8 @@ type pluginAppView struct {
 	Origin      string   `json:"origin"`
 	NoteType    string   `json:"note_type"`
 	Bridge      string   `json:"bridge"`
+	Block       string   `json:"block,omitempty"`
+	Inline      bool     `json:"inline,omitempty"`
 	Engine      string   `json:"engine,omitempty"`
 	Status      string   `json:"status"`
 }
@@ -88,7 +90,7 @@ func (r *Router) handlePluginApps(w http.ResponseWriter, req *http.Request) {
 		for _, a := range r.deps.Plugins.Apps() {
 			st, _ := r.deps.Plugins.State(a.Plugin)
 			out = append(out, pluginAppView{Plugin: a.Plugin, Name: a.Spec.Name, Title: a.Spec.Title, Description: a.Spec.Description,
-				URL: a.Spec.URL, AltURLs: a.Spec.AltURLs, Origin: a.Spec.Origin(), NoteType: a.Spec.NoteType, Bridge: a.Spec.Bridge, Engine: a.Spec.Engine, Status: st.Status})
+				URL: a.Spec.URL, AltURLs: a.Spec.AltURLs, Origin: a.Spec.Origin(), NoteType: a.Spec.NoteType, Bridge: a.Spec.Bridge, Block: a.Spec.Block, Inline: a.Spec.Inline, Engine: a.Spec.Engine, Status: st.Status})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"apps": out})

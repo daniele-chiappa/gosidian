@@ -209,7 +209,7 @@ func checkSkillOversize(_ context.Context, l *Linter, project string) ([]Issue, 
 		if len(n.Content) <= limit {
 			continue
 		}
-		if !noteHasType(rawFrontmatter(n), "skill") {
+		if !n.is("skill") {
 			continue
 		}
 		issues = append(issues, Issue{
@@ -225,20 +225,19 @@ func checkSkillOversize(_ context.Context, l *Linter, project string) ([]Issue, 
 	return issues, nil
 }
 
-// noteHasType reports whether a note whose raw frontmatter is raw is of
-// type t, by the rule the index, the MCP tools and the server read a type
-// with (parser.HasType, IMP-247): the type field when there is one,
-// otherwise a type:<t> tag, whatever the case.
-func noteHasType(raw, t string) bool {
-	return parser.HasType(raw, t)
+// is reports whether the note is of type t, by the rule the index, the MCP
+// tools and the server read a type with (parser.HasType, IMP-247): the type
+// field when there is one, otherwise a type:<t> tag, whatever the case.
+func (n projectNote) is(t string) bool {
+	return n.fm.HasType(t)
 }
 
 // indexTagged says the frontmatter carries the tag type:index. A database
 // note is type: database with that tag, by convention: the field says what
 // the note is, the tag that it indexes others, as the notes of type index
 // do (IMP-247).
-func indexTagged(raw string) bool {
-	return slices.ContainsFunc(parser.FrontmatterList(raw, "tags"), func(tag string) bool {
+func indexTagged(fm parser.Frontmatter) bool {
+	return slices.ContainsFunc(fm.Tags(), func(tag string) bool {
 		return strings.EqualFold(tag, "type:index")
 	})
 }
@@ -295,17 +294,24 @@ func knownRules() []ruleSpec {
 	return out
 }
 
-// rawFrontmatter returns a note's raw YAML frontmatter via the shared,
-// path-aware parser primitive (parser.FrontmatterRawForPath), so the linter
-// and the indexer can never disagree on whether a note has frontmatter or what
-// its tags are — the inconsistency that made well-formed .html notes falsely
-// flag frontmatter-missing (BUG-012).
+// rawFrontmatter returns a note's raw YAML frontmatter, read when the note
+// was, by the shared, path-aware parser primitive
+// (parser.FrontmatterRawForPath), so the linter and the indexer can never
+// disagree on whether a note has frontmatter or what its tags are — the
+// inconsistency that made well-formed .html notes falsely flag
+// frontmatter-missing (BUG-012).
 func rawFrontmatter(n projectNote) string {
-	return parser.FrontmatterRawForPath(n.Path, n.Content)
+	return n.raw
 }
 
-// notesInProject returns the notes under the given project prefix.
+// notesInProject returns the notes under the given project prefix, read
+// once a run.
 func (l *Linter) notesInProject(project string) ([]projectNote, error) {
+	if l.run != nil {
+		if notes, ok := l.run.notes[project]; ok {
+			return notes, nil
+		}
+	}
 	rows, err := l.index.NotesByPrefix(project)
 	if err != nil {
 		return nil, err
@@ -318,19 +324,43 @@ func (l *Linter) notesInProject(project string) ([]projectNote, error) {
 			// run shouldn't abort on a single corrupt file.
 			continue
 		}
+		raw := parser.FrontmatterRawForPath(n.Path, note.Content)
 		out = append(out, projectNote{
 			Path:    n.Path,
 			Title:   n.Title,
 			Content: note.Content,
+			raw:     raw,
+			fm:      parser.ReadFrontmatter(raw),
 		})
+	}
+	if l.run != nil {
+		l.run.notes[project] = out
 	}
 	return out, nil
 }
 
+// outlinks returns the outlinks of a note, asked of the index once a run.
+func (l *Linter) outlinks(path string) ([]index.Outlink, error) {
+	if l.run != nil {
+		if outs, ok := l.run.outlinks[path]; ok {
+			return outs, nil
+		}
+	}
+	outs, err := l.index.Outlinks(path)
+	if err == nil && l.run != nil {
+		l.run.outlinks[path] = outs
+	}
+	return outs, err
+}
+
+// projectNote is a note of the project as the rules read it. The rules
+// share it: none changes it.
 type projectNote struct {
 	Path    string
 	Title   string
 	Content []byte
+	raw     string             // the raw frontmatter (rawFrontmatter)
+	fm      parser.Frontmatter // raw, read
 }
 
 // ---- broken-wikilink ----
@@ -342,7 +372,7 @@ func checkBrokenWikilink(ctx context.Context, l *Linter, project string) ([]Issu
 	}
 	var issues []Issue
 	for _, n := range notes {
-		outs, err := l.index.Outlinks(n.Path)
+		outs, err := l.outlinks(n.Path)
 		if err != nil {
 			return nil, err
 		}
@@ -420,7 +450,7 @@ func checkBrokenAnchor(ctx context.Context, l *Linter, project string) ([]Issue,
 	}
 	var issues []Issue
 	for _, n := range notes {
-		outs, err := l.index.Outlinks(n.Path)
+		outs, err := l.outlinks(n.Path)
 		if err != nil {
 			return nil, err
 		}
@@ -521,7 +551,7 @@ func checkOrphanNote(ctx context.Context, l *Linter, project string) ([]Issue, e
 		if err != nil {
 			return nil, err
 		}
-		outs, err := l.index.Outlinks(n.Path)
+		outs, err := l.outlinks(n.Path)
 		if err != nil {
 			return nil, err
 		}
@@ -740,7 +770,7 @@ func (l *Linter) projectVocab(project string, notes []projectNote) tagVocab {
 		if n.Path != target {
 			continue
 		}
-		entries := parser.FrontmatterList(rawFrontmatter(n), "tag_vocabulary")
+		entries := n.fm.List("tag_vocabulary")
 		return newTagVocab(ValidVocabularyEntries(entries))
 	}
 	return tagVocab{}
@@ -835,7 +865,7 @@ func checkFrontmatterTagUnknown(ctx context.Context, l *Linter, project string) 
 		if strings.TrimSpace(raw) == "" {
 			continue
 		}
-		fm := parser.ParseFrontmatterFields(raw)
+		fm := n.fm.Fields()
 		tags, ok := fm["tags"].([]string)
 		if !ok {
 			continue
@@ -881,7 +911,7 @@ func checkFieldTagMismatch(_ context.Context, l *Linter, project string) ([]Issu
 		if strings.TrimSpace(raw) == "" {
 			continue
 		}
-		fm := parser.ParseFrontmatterFields(raw)
+		fm := n.fm.Fields()
 		tags, ok := fm["tags"].([]string)
 		if !ok {
 			continue
@@ -944,7 +974,7 @@ func checkStatusIncoherent(ctx context.Context, l *Linter, project string) ([]Is
 	// the backlinks resolve them: [[basename]], [[plans/basename]] and the
 	// vault path all count. A substring match on the vault path only missed
 	// the bare form the templates use (BUG-080).
-	outs, err := l.index.Outlinks(hotPath)
+	outs, err := l.outlinks(hotPath)
 	if err != nil {
 		return nil, err
 	}
@@ -990,7 +1020,7 @@ func checkStatusIncoherent(ctx context.Context, l *Linter, project string) ([]Is
 			}
 			return n.Content, true
 		}
-		c := views.Context{This: views.ThisFields(hotPath, parser.ParseFrontmatterFields(parser.FrontmatterRawForPath(hotPath, hotBody.Content))), Resolve: l.index.Resolve, Load: load}
+		c := views.Context{This: views.ThisOf(hotPath, hotBody.Content), Resolve: l.index.Resolve, Load: load}
 		rendered, _ := views.RenderNote(hotBody.Content, true, c, inProject)
 		hot = string(rendered)
 	}
@@ -1117,11 +1147,11 @@ func checkUnlinkedMentions(ctx context.Context, l *Linter, project string) ([]Is
 
 	var issues []Issue
 	for _, n := range notes {
-		if raw := rawFrontmatter(n); templates[n.Path] || noteHasType(raw, "index") || indexTagged(raw) {
+		if templates[n.Path] || n.is("index") || indexTagged(n.fm) {
 			continue
 		}
 		// Resolve the set of note paths this note already links to.
-		outs, err := l.index.Outlinks(n.Path)
+		outs, err := l.outlinks(n.Path)
 		if err != nil {
 			return nil, err
 		}

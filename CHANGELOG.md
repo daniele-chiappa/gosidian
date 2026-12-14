@@ -10,6 +10,139 @@ This file is the single source for per-release notes — each GitHub Release
 pulls its body from the matching section below. There are no separate
 `RELEASE_NOTES_*` files.
 
+## [2.190.2] — 2026-12-14 — "faster views and lint, a plugin's app inside the note"
+
+The releases from 2.187.0 to 2.190.2 in one: views over a database that
+answer in a fraction of the time, a lint four times faster and a lighter
+boot scan; the bridge `block/1`, by which a plugin's app edits a fenced
+block of its notes, and draws it inside the note; files a plugin's write
+tool gives back stored as attachments; a page that no longer misses a
+change made while it opened; DOMPurify 3.5.0 and vue-i18n 11.4.19 in the
+web UI; the presets on the plugins of 13 and 14 December, built with Go
+1.27.5. Pull the image and restart: at the first start an index no query
+uses is dropped, and the notes are not indexed again. In the presets, the
+rag preset pins the new SHAs of docling, images and chat; database,
+storage, exec and notify ask for `gosidian plugin accept --pending`.
+
+### Security
+- **DOMPurify 3.5.0 and vue-i18n 11.4.19 in the web UI**: DOMPurify's
+  GHSA-hrxw-jjj6-2g2j and GHSA-qm7q-q8h9-jg8q (a template expression
+  could come back when sanitized output was parsed again, with
+  `SAFE_FOR_TEMPLATES`) and vue-i18n's GHSA-9qc3-h48f-7h96 and
+  GHSA-7356-3q55-jvxm (gaps in the sanitizer of `escapeParameter`). The
+  web UI sets neither option, so none of them reached it. vue-i18n's
+  moderate GHSA-786j-gfwp-vhm5 (11.4.22) asks for that option and for
+  server-side rendering too, which the web UI does not do: it comes with a
+  later update.
+- **The presets on the plugins of 13 and 14 December**
+  ([deployment](docs/deployment.md#presets)): docling 0.5.10, images
+  0.2.8, chat 0.5.8, database 0.6.8, storage 0.2.10, exec 0.1.10 and
+  notify 0.3.1 are their images built again. Go 1.27.5 fixes six
+  advisories of the standard library (GO-2026-7037, -7038, -7039, -7049,
+  -7051, -7052) in the Go plugins, and storage takes golang.org/x/net
+  0.64.0. Debian's glibc (CVE-2026-100290) and dbus (CVE-2026-120749)
+  are fixed in docling, and Alpine's Python and SQLite in exec. The
+  plugins' code is the same, and their manifests change in version and
+  SHA only. gosidian's own image already had Go 1.27.5 in 2.186.2.
+
+### Added
+- **The bridge block/1: a plugin's app edits a block of its notes**
+  ([plugins](docs/plugins.md#the-bridge-block1)): an app of a plugin opens
+  the notes of its type, reads its plugin's tools as with `tools/1`, and
+  gets one fenced block of the note, which the manifest names
+  (` ```gesto `, say). The page saves it with `save` on the etag it read:
+  the window rewrites that block alone, with the rights of whoever is
+  signed in, and answers the new etag or a conflict. The text stays in the
+  note, so an agent writes the same block with the note tools.
+- **A plugin's app draws its block inside the note**
+  ([plugins](docs/plugins.md#a-block-drawn-inside-the-note)): an app of
+  the bridge `block/1` whose manifest says `inline` is framed in place of
+  each of its blocks where the web UI shows a note, the notes it embeds
+  included. The frame is read-only: it gets the block's text, calls no
+  tool and saves nothing, and **Open in the editor** opens the app's
+  window on the note the block is written in. It loads when the block
+  comes on screen, and one runs at a time in the whole web UI, since each
+  may hold a 3D view: another shows a button that starts it. **Block
+  text** shows the block's text. A note without code of a language the
+  web UI does not draw asks the server nothing more.
+- **A plugin's write tool may give back files without taking any**
+  ([plugins](docs/plugins.md#tools)): the pictures and files a `write`
+  tool gives back become attachments of the project, written as the
+  agent, and the agent gets their paths and markdown links in `files`
+  instead of their bytes, as for a tool that takes files. Before, only a
+  tool that takes files stored them, and an agent had no way to keep the
+  picture of a preview. A `read` tool's result is unchanged.
+
+### Changed
+- **Views over a database answer in a fraction of the time**: a condition
+  on a relation (`related contains this`) asked every note of the folder
+  for its links; it now starts from the few notes that link there. A
+  value most notes have (`status = open`) made SQLite list every note
+  with it, the whole vault's, before it used the list: such a value is
+  now asked of each note in the scope, while a rare value still starts
+  from its notes. The rollups of 300 rows over 600 plans take 0.42 s
+  instead of 3.34; a note with six views of three databases reads, views
+  computed, in 1.44 ms instead of 22.3; a query by a value 20,000 notes
+  have, 0.15 ms over a folder instead of 26.9. A table's links are
+  resolved once each (500 rows: 13.3 to 4.7 ms), and a request looks a
+  database's schema up once per folder. A note with no views, values or
+  embeds, as the web UI opens most notes, renders in 16 µs instead of
+  2.66 ms.
+- **The lint is four times faster**: every rule read and parsed the
+  project's notes again; a run reads them once. The lint of a project of
+  26,000 notes takes 8.9 s instead of 66.4, of 34 projects 10.9 s instead
+  of 79.5.
+- **The boot scan is lighter**: the links are resolved in chunks of
+  5,000, each target once a chunk and only the links that change written
+  (−55% after a first load, −57% at a restart with nothing changed); a
+  note is written with fewer statements, each prepared once a transaction
+  (`UpsertMany` −34%). The index of the links' raw targets, which no
+  query has used since 2.94.0, goes at the first start: every link
+  written paid for it, and the notes are not indexed again. The start of
+  the large vault in the release's benchmark takes 2,078 ms instead of
+  2,604.
+- **A rollup's min and max are what a sort by the field shows first and
+  last**: they read numbers as Go does (NaN, Inf and 1e3 among them) and
+  compared a mix of values byte by byte, where a view sorted by the field
+  orders by the index's types: a min could disagree with the sort on the
+  same values. They now follow the sort: dates by instant, numbers, text
+  without case, and in a mix a text before the numbers and the numbers
+  before the dates ([databases](docs/vault/databases.md)).
+- **A project's hubs and a sort by a rollup cost less**: the graph of a
+  project reads only its links (its hubs, 19.4 to 2.2 ms), and a sort of
+  500 rows on a rollup reads each row's values once (7.27 to 0.91 ms).
+
+### Fixed
+- **A page sees what changed while it opened**: a page opens its event
+  stream after it read its notes, since 2.186.2 a third of a second
+  after, when it has asked the other tabs whether one holds the stream,
+  and the server repeats no past event: a change made meanwhile never
+  arrived, and a table, the tree or the note itself stayed as it was
+  until the next change. The API's answers to a session now carry the
+  number of the server's last event (`X-Events-Seq`), and the stream's
+  first open asks for the events after the oldest answer the page holds
+  (`since` on `/api/v1/events`); when the server no longer holds them all
+  (it keeps the last 256), it says `resync` and the page reads again what
+  it shows.
+- **A row's rollups count with a field named path or name**: a row with
+  `path: /opt/app` in its frontmatter counted the notes linking to
+  /opt/app, none. The row's own path and name come first.
+- **A snapshot of a note with a board shows the board**: it showed "view:
+  spec is not valid YAML" in its place, the ```` ```board ```` block read
+  as a view.
+- **Embeds expand in a note with Windows line ends**: a note saved with
+  CRLF kept its `![[note#Heading]]` lines as links, while its outline
+  counted them.
+- **The graph with other projects' links keeps every node's degree**: with
+  `include_cross`, the project's notes came back with a degree of 0 or too
+  low in `memory_graph` and the graph view.
+- **A point chart links its notes as a table does**: its rows kept the
+  note's `.md` and the title's backticks, which opened a code span that
+  swallowed the link.
+- **A sort of more than four keys is refused even when nothing matches**:
+  a query that found no note answered empty instead of the error it gave
+  when it found some.
+
 ## [2.186.2] — 2026-12-14 — "a lighter web UI, one stream for its tabs"
 
 The releases from 2.185.1 to 2.186.2 in one: a web UI whose first load is

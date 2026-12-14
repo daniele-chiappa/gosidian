@@ -271,3 +271,79 @@ func TestOpen_FillsKeysOfRowsWrittenWithout(t *testing.T) {
 		t.Errorf("outlinks = %+v, want [[later]] resolved", outs)
 	}
 }
+
+// resolveVault is n notes in 20 folders, each linking five others: by path,
+// by title, by file name, with a heading, and one that resolves nowhere.
+func resolveVault(n int) []Extracted {
+	out := make([]Extracted, 0, n)
+	for i := range n {
+		body := fmt.Sprintf("---\ntitle: Note %d\n---\n# Note %d\n\n[[p/f%d/n%d]] [[Note %d]] [[n%d]] [[p/f%d/n%d#Part]] [[gone %d]]\n",
+			i, i, (i+1)%20, (i+1)%n, (i+7)%n, (i+13)%n, (i+3)%20, (i+3)%n, i)
+		out = append(out, Extract(NoteDoc{Path: fmt.Sprintf("p/f%d/n%d.md", i%20, i), Title: fmt.Sprintf("n%d", i), Body: body, ModTime: 1, Size: int64(len(body))}))
+	}
+	return out
+}
+
+// BenchmarkResolveAll resolves the links of 5,000 notes: after the notes
+// are loaded unresolved (a first start), and again with nothing changed (a
+// restart).
+func BenchmarkResolveAll(b *testing.B) {
+	const n = 5000
+	load := func(b *testing.B) *Index {
+		idx, err := Open(filepath.Join(b.TempDir(), "bench.db"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := idx.UpsertMany(resolveVault(n)); err != nil {
+			b.Fatal(err)
+		}
+		return idx
+	}
+	b.Run("first", func(b *testing.B) {
+		for b.Loop() {
+			b.StopTimer()
+			idx := load(b)
+			b.StartTimer()
+			if err := idx.ResolveAll(); err != nil {
+				b.Fatal(err)
+			}
+			b.StopTimer()
+			idx.Close()
+			b.StartTimer()
+		}
+	})
+	b.Run("again", func(b *testing.B) {
+		idx := load(b)
+		defer idx.Close()
+		if err := idx.ResolveAll(); err != nil {
+			b.Fatal(err)
+		}
+		for b.Loop() {
+			if err := idx.ResolveAll(); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+// BenchmarkUpsertMany writes 5,000 notes into an empty index in batches of
+// 256, as the first boot scan does.
+func BenchmarkUpsertMany(b *testing.B) {
+	notes := resolveVault(5000)
+	for b.Loop() {
+		b.StopTimer()
+		idx, err := Open(filepath.Join(b.TempDir(), "bench.db"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+		for k := 0; k < len(notes); k += 256 {
+			if err := idx.UpsertMany(notes[k:min(k+256, len(notes))]); err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.StopTimer()
+		idx.Close()
+		b.StartTimer()
+	}
+}

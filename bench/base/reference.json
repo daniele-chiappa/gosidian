@@ -197,7 +197,7 @@
     {
       "name": "Large vault: start, cold (ms)",
       "metric": "large.cold_ms",
-      "ref": 2604.5,
+      "ref": 2057.5,
       "pct": 20,
       "target": 3500
     },
@@ -242,7 +242,7 @@
     {
       "name": "Web UI, first load (bytes sent)",
       "metric": "spa.bytes",
-      "ref": 128634,
+      "ref": 129257,
       "target": 200000
     },
     {
@@ -1008,6 +1008,46 @@
       "why": "v2.186.2, the web UI round of IMP-213, the fixes of its point 5: the event stream asks for the account with the API client it imports, no longer with a dynamic import, so the client goes in the entry chunk instead of a chunk of its own and the first load takes 9 files instead of 10. The first load from 129,217 bytes sent to 128,634 (-583), better past the noise; the tabs' election over BroadcastChannel, the open mode's wait and the language's flag go in the same 9 files. The guard of the CI's image at 75d140cf on 2026-12-09, three runs, every other number within its limit; the branch's image of 75d140cf gave the same 128,634. The user moved it on 2026-12-09",
       "from": [
         "base-2026-12-09-75d140cf.json"
+      ],
+      "metrics": [
+        "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-12-11",
+      "why": "v2.187.0, the index, search and views round of IMP-213: the boot scan resolves the links in chunks of 5,000, each target once a chunk, and writes only the links that change; a note is written with fewer statements, each prepared once a transaction; the index of the links' raw targets goes. The large vault's cold start from 2,604 ms to 2,058 (median of 2,015, 2,078 and 2,058), better past the noise; v2.186.2, measured right after as the control, gave 2,358 and 2,336: the round takes about 12% off, the rest of the drop from 2,604 is the machine's day. The guard of the CI's image at 8f804c00 on 2026-12-11, three runs at a load under 2, every other number within its limit; list_notes' p50, also better past the noise (0.50 against 0.67), not moved: the control gave 0.54. The user moved it on 2026-12-11",
+      "from": [
+        "base-2026-12-11-8f804c00.json"
+      ],
+      "metrics": [
+        "large.cold_ms"
+      ]
+    },
+    {
+      "set": "2026-12-11",
+      "why": "v2.187.1, BUG-168: a page keeps the oldest X-Events-Seq of the API's answers (api/eventsSeq.ts, read in the client) and its event stream's first open asks for the events since, with the server's resync; the module and the lines in the client and in useSSE go in the first load, which takes it from 128,634 bytes sent to 128,723 (+89). The guard of the lab's image at f1454320 (the code of the pin commit) on 2026-12-11, three runs at a load under 2, measured twice: only this number past its limit; the large vault's warm start and query's p50, better, not moved. A cost the user accepted on 2026-12-11",
+      "from": [
+        "base-2026-12-11-f1454320.json"
+      ],
+      "metrics": [
+        "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-12-12",
+      "why": "v2.190.0, IMP-263: a plugin's app draws its block inside the note; the block's three strings (its title, the button that starts it, the one that shows its text) in the English and Italian catalogues of the first load take it from 128,723 bytes sent to 128,811 (+88); the stylesheet is the same, the block's component and its bridge load with the first note that has one. The guard of the lab's image at 28c26b5b (the code of the pin commit) on 2026-12-12, three runs at a load under 2, measured twice: only this number past its limit. A cost the user accepted on 2026-12-12",
+      "from": [
+        "base-2026-12-12-28c26b5b.json"
+      ],
+      "metrics": [
+        "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-12-12",
+      "why": "v2.190.1, BUG-170: vue-i18n 11.4.16 -> 11.4.19, the version that fixes GHSA-9qc3-h48f-7h96 and GHSA-7356-3q55-jvxm; its sanitizer of escapeParameter, which the web UI does not set but which comes with the runtime, takes the first load from 128,811 bytes sent to 129,257 (+446); DOMPurify 3.5.0 loads with the preview. The guard of the lab's image at 7201cc94 on 2026-12-12, three runs: only this number past its limit. A cost the user accepted on 2026-12-13",
+      "from": [
+        "base-2026-12-12-7201cc94.json"
       ],
       "metrics": [
         "spa.bytes"

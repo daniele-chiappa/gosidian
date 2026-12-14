@@ -332,11 +332,32 @@ func (r *Result) Chart() *Chart {
 	for _, b := range cs.Band {
 		ch.Band = append(ch.Band, r.column(b))
 	}
-	// The series: a y field each, or a value of group_by each.
-	var names []string
-	group := r.Spec.GroupBy
-	folded := map[string]bool{} // the groups drawn as Other
-	if group != "" {
+	p := r.chartPlan(ch.XType)
+	if cs.Kind == "point" {
+		r.pointSeries(ch, p)
+	} else {
+		r.aggregateSeries(ch, p)
+	}
+	r.chart = ch
+	return ch
+}
+
+// chartPlan is how a chart reads its rows: its series, a y field each or a
+// value of group_by each, the groups past MaxChartY folded into one.
+type chartPlan struct {
+	cs     *ChartSpec
+	xType  string
+	group  string
+	names  []string
+	folded map[string]bool // the groups drawn as Other
+}
+
+// chartPlan is the plan of r's chart, whose axis is of type xType.
+func (r *Result) chartPlan(xType string) chartPlan {
+	cs := r.Spec.Chart
+	p := chartPlan{cs: cs, xType: xType, group: r.Spec.GroupBy, folded: map[string]bool{}}
+	switch {
+	case p.group != "":
 		counts := r.Counts()
 		if len(counts) > MaxChartY {
 			// The groups with the most notes keep a series each, in their
@@ -349,92 +370,108 @@ func (r *Result) Chart() *Chart {
 			}
 			for _, c := range counts {
 				if !kept[c.Value] {
-					folded[c.Value] = true
+					p.folded[c.Value] = true
 				}
 			}
 		}
 		for _, c := range counts {
-			if !folded[c.Value] {
-				names = append(names, c.Value)
+			if !p.folded[c.Value] {
+				p.names = append(p.names, c.Value)
 			}
 		}
-		if len(folded) > 0 {
-			names = append(names, OtherSeries)
+		if len(p.folded) > 0 {
+			p.names = append(p.names, OtherSeries)
 		}
-	} else if len(cs.Y) > 0 {
-		names = cs.Y
-	} else {
-		names = []string{""}
+	case len(cs.Y) > 0:
+		p.names = cs.Y
+	default:
+		p.names = []string{""}
 	}
-	seriesOf := func(h index.QueryHit) []string {
-		if group == "" {
-			return names
-		}
-		vs := h.Fields[group]
-		if len(vs) == 0 {
-			vs = []string{""}
-		}
-		out := make([]string, 0, len(vs))
-		for _, v := range vs {
-			if folded[v] {
-				v = OtherSeries
-			}
-			out = append(out, v)
-		}
-		return slices.Compact(slices.Sorted(slices.Values(out)))
+	return p
+}
+
+// seriesOf names the series the row h is in.
+func (p chartPlan) seriesOf(h index.QueryHit) []string {
+	if p.group == "" {
+		return p.names
 	}
-	yOf := func(series string) string {
-		switch {
-		case group != "" && len(cs.Y) == 1:
-			return cs.Y[0]
-		case group != "":
-			return ""
-		}
-		return series
+	vs := h.Fields[p.group]
+	if len(vs) == 0 {
+		vs = []string{""}
 	}
-	// The axis: a key each value orders by, and the value as written.
-	keyOf := func(v string) (string, bool) {
-		switch ch.XType {
-		case "date":
-			return clock.SortKey(v)
-		case "number":
-			f, err := strconv.ParseFloat(v, 64)
-			return strconv.FormatFloat(f, 'g', -1, 64), err == nil
+	out := make([]string, 0, len(vs))
+	for _, v := range vs {
+		if p.folded[v] {
+			v = OtherSeries
 		}
-		return v, true
+		out = append(out, v)
 	}
-	if cs.Kind == "point" {
-		bySeries := map[string][]Point{}
-		for _, h := range r.Hits {
-			xs := chartX(h, cs.X)
-			if len(xs) == 0 || ch.XType != "category" && !validKey(keyOf, xs[0]) {
-				ch.Skipped++
+	return slices.Compact(slices.Sorted(slices.Values(out)))
+}
+
+// yOf is the field the series draws, "" for a count of its notes.
+func (p chartPlan) yOf(series string) string {
+	switch {
+	case p.group != "" && len(p.cs.Y) == 1:
+		return p.cs.Y[0]
+	case p.group != "":
+		return ""
+	}
+	return series
+}
+
+// keyOf is the key an x value orders by, false when the value is not of
+// the axis's type.
+func (p chartPlan) keyOf(v string) (string, bool) {
+	switch p.xType {
+	case "date":
+		return clock.SortKey(v)
+	case "number":
+		f, err := strconv.ParseFloat(v, 64)
+		return strconv.FormatFloat(f, 'g', -1, 64), err == nil
+	}
+	return v, true
+}
+
+// other reports whether name is the series of the folded groups.
+func (p chartPlan) other(name string) bool { return len(p.folded) > 0 && name == OtherSeries }
+
+// pointSeries draws a point for each row and each of its series with a y.
+func (r *Result) pointSeries(ch *Chart, p chartPlan) {
+	bySeries := map[string][]Point{}
+	for _, h := range r.Hits {
+		xs := chartX(h, p.cs.X)
+		if len(xs) == 0 || ch.XType != "category" && !validKey(p.keyOf, xs[0]) {
+			ch.Skipped++
+			continue
+		}
+		for _, name := range p.seriesOf(h) {
+			y, ok := number(h, p.yOf(name))
+			if !ok {
 				continue
 			}
-			for _, name := range seriesOf(h) {
-				y, ok := number(h, yOf(name))
-				if !ok {
-					continue
-				}
-				bySeries[name] = append(bySeries[name], Point{X: xs[0], Y: y, Path: h.Path, Title: rowTitle(h)})
-			}
+			bySeries[name] = append(bySeries[name], Point{X: xs[0], Y: y, Path: h.Path, Title: rowTitle(h)})
 		}
-		for _, name := range names {
-			pts := bySeries[name]
-			if ch.XType != "category" {
-				sort.SliceStable(pts, func(i, j int) bool { return axisLess(ch.XType, pts[i].X, pts[j].X) })
-			}
-			// A series with nothing to draw has no place in the legend.
-			if len(pts) > 0 {
-				ch.Series = append(ch.Series, Series{Name: name, Other: len(folded) > 0 && name == OtherSeries, Points: pts})
-			}
-		}
-		r.chart = ch
-		return ch
 	}
+	for _, name := range p.names {
+		pts := bySeries[name]
+		if ch.XType != "category" {
+			sort.SliceStable(pts, func(i, j int) bool { return axisLess(ch.XType, pts[i].X, pts[j].X) })
+		}
+		// A series with nothing to draw has no place in the legend.
+		if len(pts) > 0 {
+			ch.Series = append(ch.Series, Series{Name: name, Other: p.other(name), Points: pts})
+		}
+	}
+}
+
+// aggregateSeries reduces the rows of each series at each x of the axis to
+// one value (the chart's aggregate), with its band.
+func (r *Result) aggregateSeries(ch *Chart, p chartPlan) {
+	cs := p.cs
 	label := map[string]string{} // key → the value as first written
 	accs := map[string]map[string]*chartAcc{}
-	for _, name := range names {
+	for _, name := range p.names {
 		accs[name] = map[string]*chartAcc{}
 	}
 	for _, h := range r.Hits {
@@ -443,19 +480,20 @@ func (r *Result) Chart() *Chart {
 			if len(xs) > 0 {
 				xs = xs[:1]
 			}
-			if len(xs) == 0 || !validKey(keyOf, xs[0]) {
+			if len(xs) == 0 || !validKey(p.keyOf, xs[0]) {
 				ch.Skipped++
 				continue
 			}
 		} else if len(xs) == 0 {
 			xs = []string{""}
 		}
+		series := p.seriesOf(h)
 		for _, x := range slices.Compact(slices.Sorted(slices.Values(xs))) {
-			k, _ := keyOf(x)
+			k, _ := p.keyOf(x)
 			if _, ok := label[k]; !ok {
 				label[k] = x
 			}
-			for _, name := range seriesOf(h) {
+			for _, name := range series {
 				a := accs[name][k]
 				if a == nil {
 					a = &chartAcc{}
@@ -467,7 +505,7 @@ func (r *Result) Chart() *Chart {
 				} else {
 					a.path = ""
 				}
-				if y := yOf(name); y == "" {
+				if y := p.yOf(name); y == "" {
 					a.add(1)
 				} else if v, ok := number(h, y); ok {
 					a.add(v)
@@ -502,9 +540,8 @@ func (r *Result) Chart() *Chart {
 	for _, k := range keys {
 		ch.Xs = append(ch.Xs, label[k])
 	}
-	agg := cs.Aggregate
-	for _, name := range names {
-		s := Series{Name: name, Other: len(folded) > 0 && name == OtherSeries, Values: make([]*float64, len(keys)), N: make([]int, len(keys)), Paths: make([]string, len(keys))}
+	for _, name := range p.names {
+		s := Series{Name: name, Other: p.other(name), Values: make([]*float64, len(keys)), N: make([]int, len(keys)), Paths: make([]string, len(keys))}
 		if len(cs.Band) == 2 {
 			s.Low, s.High = make([]*float64, len(keys)), make([]*float64, len(keys))
 		}
@@ -513,7 +550,7 @@ func (r *Result) Chart() *Chart {
 			if a == nil {
 				continue
 			}
-			s.Values[i], s.N[i], s.Paths[i] = a.value(agg), a.notes, a.path
+			s.Values[i], s.N[i], s.Paths[i] = a.value(cs.Aggregate), a.notes, a.path
 			if a.hasLow {
 				s.Low[i] = &a.low
 			}
@@ -524,13 +561,11 @@ func (r *Result) Chart() *Chart {
 		if !slices.ContainsFunc(s.Values, func(v *float64) bool { return v != nil }) {
 			continue // nothing to draw
 		}
-		if !slices.ContainsFunc(s.Paths, func(p string) bool { return p != "" }) {
+		if !slices.ContainsFunc(s.Paths, func(v string) bool { return v != "" }) {
 			s.Paths = nil
 		}
 		ch.Series = append(ch.Series, s)
 	}
-	r.chart = ch
-	return ch
 }
 
 func validKey(keyOf func(string) (string, bool), v string) bool {
@@ -639,7 +674,7 @@ func (r *Result) chartRows(ch *Chart) (header string, rows []string) {
 		for _, s := range ch.Series {
 			for _, p := range s.Points {
 				v := p.Y
-				cells := []string{"[[" + p.Path + "\\|" + tableSafe(p.Title) + "]]", tableSafe(p.X), chartNumber(&v)}
+				cells := []string{noteLink(p.Path, p.Title), tableSafe(p.X), chartNumber(&v)}
 				if group != "" {
 					cells = append(cells, seriesName(s))
 				} else if len(ch.Series) > 1 {

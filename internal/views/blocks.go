@@ -37,19 +37,15 @@ type computed struct {
 // computedBlocks returns the blocks of body a read computes, in order.
 func computedBlocks(body []byte) []computed {
 	var out []computed
-	for _, b := range FindFenced(body, "view") {
+	for _, b := range parser.FindFenced(body, "view") {
 		out = append(out, computed{Block: b})
 	}
-	for _, b := range FindFenced(body, fleet.BoardLang) {
+	for _, b := range parser.FindFenced(body, fleet.BoardLang) {
 		out = append(out, computed{Block: b, board: true})
 	}
 	slices.SortFunc(out, func(a, b computed) int { return a.Start - b.Start })
 	return out
 }
-
-// FindFenced returns the fenced blocks of body whose info string is lang
-// (```pipeline, IMP-167); see parser.FindFenced.
-func FindFenced(body []byte, lang string) []Block { return parser.FindFenced(body, lang) }
 
 // Result markers: what Expand inserts after a block for a reader that keeps
 // the spec (an agent). They let Expand drop a result that was copied into
@@ -71,7 +67,11 @@ var persistedRe = regexp.MustCompile(`(?s)\n?` + regexp.QuoteMeta(resultOpen) + 
 // value hashes the results, so a caller can tell a changed view from an
 // unchanged file.
 func Expand(body []byte, keepSpec bool, render func(spec string, board bool) string) ([]byte, string) {
-	body = persistedRe.ReplaceAll(body, []byte("\n"))
+	// A result copied into the file has its opening marker: without one,
+	// the pattern would only walk the whole body.
+	if bytes.Contains(body, []byte(resultOpen)) {
+		body = persistedRe.ReplaceAll(body, []byte("\n"))
+	}
 	blocks := computedBlocks(body)
 	if len(blocks) == 0 {
 		return body, ""
@@ -120,24 +120,38 @@ func ThisFields(notePath string, fm map[string]any) map[string][]string {
 	return out
 }
 
+// ThisOf is the this of the views of the note at rel, stored as content:
+// the fields of its frontmatter, its path and its name (ThisFields).
+func ThisOf(rel string, content []byte) map[string][]string {
+	return ThisFields(rel, parser.ParseFrontmatterFields(parser.FrontmatterRawForPath(rel, content)))
+}
+
 // RenderNote expands the view blocks of a note (see Expand), running each
 // with q in the context c. A view that fails to parse or run renders as a
 // one-line warning instead of breaking the note.
 func RenderNote(body []byte, keepSpec bool, c Context, q QueryFunc) ([]byte, string) {
-	body, ehash := ExpandEmbeds(body, keepSpec, c)
-	out, hash := Expand(body, keepSpec, func(spec string, board bool) string {
-		r, err := computeBlock(spec, board, c, q)
+	return renderNote(body, keepSpec, c, q, func(r *Result, err error) string {
 		if err != nil {
 			return warning(err)
 		}
 		return r.Markdown()
 	})
+}
+
+// renderNote includes the embeds of body, writes each view with render (its
+// result, or the error that stopped it) and computes the values; the hash
+// joins the three.
+func renderNote(body []byte, keepSpec bool, c Context, q QueryFunc, render func(*Result, error) string) ([]byte, string) {
+	body, ehash := ExpandEmbeds(body, keepSpec, c)
+	out, hash := Expand(body, keepSpec, func(spec string, board bool) string {
+		return render(computeBlock(spec, board, c, q))
+	})
 	out, vhash := ExpandValues(out, keepSpec, c, q)
 	return out, joinHashes(joinHashes(hash, vhash), ehash)
 }
 
-// joinHashes combines the hash of a note's views and of its values: "" when
-// it has neither.
+// joinHashes combines two hashes of a note's parts (its views, its values,
+// its embeds): "" when it has neither.
 func joinHashes(views, values string) string {
 	switch {
 	case values == "":
@@ -230,10 +244,8 @@ func fairShares(sizes []int, budget int) []int {
 // RenderNote without the spec, and returns the views in the form the
 // editors use, in the order of their data-view index.
 func RenderNoteData(body []byte, c Context, q QueryFunc) ([]byte, []Data) {
-	body, _ = ExpandEmbeds(body, false, c)
 	var data []Data
-	out, _ := Expand(body, false, func(spec string, board bool) string {
-		r, err := computeBlock(spec, board, c, q)
+	out, _ := renderNote(body, false, c, q, func(r *Result, err error) string {
 		if err != nil {
 			data = append(data, Data{Error: err.Error()})
 			return warning(err)
@@ -241,7 +253,6 @@ func RenderNoteData(body []byte, c Context, q QueryFunc) ([]byte, []Data) {
 		data = append(data, r.Data(c))
 		return r.Markdown()
 	})
-	out, _ = ExpandValues(out, false, c, q)
 	return out, data
 }
 

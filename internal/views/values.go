@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gosidian/gosidian/internal/index"
 	"github.com/gosidian/gosidian/internal/parser"
 )
 
@@ -64,6 +63,9 @@ func forLines(body []byte, fn func(off int, line []byte, code bool)) {
 // FindValues returns the inline values of body, in order, outside fenced
 // code blocks (a sample of the syntax in a code block stays as written).
 func FindValues(body []byte) []Value {
+	if !bytes.Contains(body, []byte("`=count(")) {
+		return nil // every value is a code span that opens so
+	}
 	var out []Value
 	forLines(body, func(off int, line []byte, code bool) {
 		if code {
@@ -81,6 +83,9 @@ func FindValues(body []byte) []Value {
 // stripCopies puts back the code span of every value copied in the agent's
 // form, outside fenced code blocks: a sample there stays as written (S4-4).
 func stripCopies(body []byte) []byte {
+	if !bytes.Contains(body, []byte("(`=count(")) {
+		return body // every copy holds its value's span so
+	}
 	out := make([]byte, 0, len(body))
 	forLines(body, func(_ int, line []byte, code bool) {
 		if !code {
@@ -146,7 +151,7 @@ func countExpr(span []byte) (string, bool) {
 // ParseCount reads the expression of a `=count(…)` value as a count view.
 func ParseCount(expr string, c Context) (*Spec, error) {
 	from, conds, _ := strings.Cut(expr, " where ")
-	s := &Spec{As: "count", Limit: 1}
+	s := &Spec{As: "count"}
 	for _, f := range strings.Split(from, ",") {
 		if f = strings.Trim(strings.TrimSpace(f), "/"); f != "" {
 			s.From = append(s.From, f)
@@ -241,12 +246,8 @@ func countValue(expr string, c Context, q QueryFunc) (int, error) {
 	// The rows of a database only (rows: {type: plan}), as a view and a
 	// rollup count them: the folder's index note and other notes counted
 	// too (BUG-114, S4-10).
-	if c.Schema != nil && len(s.From) == 1 {
-		if schema := c.Schema(schemaFolder(s.From[0])); schema != nil {
-			for _, kv := range schema.RowConds() {
-				s.Where = append(s.Where, index.FieldCond{Field: kv[0], Op: index.OpEq, Values: []string{kv[1]}})
-			}
-		}
+	if schema := c.fromSchema(s.From); schema != nil {
+		s.Where = append(s.Where, schema.RowWhere()...)
 	}
 	r, err := Run(s, q)
 	if err != nil {

@@ -7,7 +7,6 @@ import (
 
 	"github.com/gosidian/gosidian/internal/authz"
 	"github.com/gosidian/gosidian/internal/calendar"
-	"github.com/gosidian/gosidian/internal/parser"
 	"github.com/gosidian/gosidian/internal/views"
 )
 
@@ -102,7 +101,7 @@ func (r *Router) calendarRows(p authz.Principal, rel string, content []byte) cal
 		return nil
 	}
 	c := views.Context{
-		This:     views.ThisFields(rel, parser.ParseFrontmatterFields(parser.FrontmatterRawForPath(rel, content))),
+		This:     views.ThisOf(rel, content),
 		Today:    time.Now(),
 		Schema:   r.viewSchema(p),
 		CanWrite: r.viewCanWrite(p),

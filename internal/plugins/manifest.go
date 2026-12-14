@@ -76,6 +76,11 @@ var (
 // every executor reads the same way (docs/plugins.md, Agent nodes).
 const ContractAgentRun = "agent-run/1"
 
+// BlockBridge is the contract of an app that reads its plugin's tools and
+// saves one fenced block of the note it opened (IMP-260): the manifest
+// names the block.
+const BlockBridge = "block/1"
+
 // ContractCommandRun is the contract of the command nodes (IMP-194): a
 // script or a command on a target, with files and a repository at a ref;
 // its exit code, the end of its output and its files back
@@ -136,6 +141,12 @@ type AppSpec struct {
 	NoteType string `json:"note_type"`
 	// Bridge is the contract of its messages, such as layout/2.
 	Bridge string `json:"bridge"`
+	// Block is the fenced block of the note an app of the bridge block/1
+	// reads and saves (```gesto, say): its info string's first word.
+	Block string `json:"block,omitempty"`
+	// Inline: an app of the bridge block/1 draws its block inside the
+	// notes too, where the web UI shows them, read-only (IMP-263).
+	Inline bool `json:"inline,omitempty"`
 	// Engine is what the page is built on, for the reader.
 	Engine string `json:"engine,omitempty"`
 }
@@ -368,6 +379,12 @@ func (m *Manifest) checkApps() error {
 			return fmt.Errorf("app %q: another app opens the notes type: %s", a.Name, a.NoteType)
 		case !contractName.MatchString(a.Bridge):
 			return fmt.Errorf("app %q: bridge %q is a name and a version, such as layout/1", a.Name, a.Bridge)
+		case a.Bridge == BlockBridge && !noteTypeName.MatchString(a.Block):
+			return fmt.Errorf("app %q: block %q is the fenced block it edits (```gesto: gesto), lower-case letters, digits, _ and -", a.Name, a.Block)
+		case a.Bridge != BlockBridge && a.Block != "":
+			return fmt.Errorf("app %q: block is for the bridge %s", a.Name, BlockBridge)
+		case a.Bridge != BlockBridge && a.Inline:
+			return fmt.Errorf("app %q: inline is for the bridge %s", a.Name, BlockBridge)
 		}
 		if len(a.AltURLs) > maxAltURLs {
 			return fmt.Errorf("app %q has %d other addresses, at most %d", a.Name, len(a.AltURLs), maxAltURLs)

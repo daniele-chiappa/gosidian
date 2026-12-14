@@ -9,3 +9,17 @@
 # id = "GHSA-xxxx-xxxx-xxxx"  # or its CVE, GO-, ALPINE-…: the aliases count
 # ignoreUntil = 2027-02-01
 # reason = "Only the development server uses it; no request reaches it."
+
+# vue-i18n in the web UI: GitHub gives the affected 7.x and 8.x as "< 9.0.0",
+# which OSV keeps as a range with no end, so osv-scanner matches every
+# vue-i18n from 7.0.0 on. Dependabot, with GitHub's ranges, does not.
+[[IgnoredVulns]]
+id = "GHSA-mp7h-j8pr-w35w"
+ignoreUntil = 2027-03-01
+reason = "vue-i18n 11.4.14 fixed it and the web UI has 11.4.19; osv-scanner matches it only through the open-ended range OSV gives to 7.x and 8.x. The web UI also merges messages only under the codes of its own catalogues."
+
+# DOMPurify 3.4.17 in plancia's diagrams/package-lock.json, through mermaid.
+[[IgnoredVulns]]
+id = "GHSA-hrxw-jjj6-2g2j"
+ignoreUntil = 2027-01-11
+reason = "Only plancia's own lockfile still has DOMPurify 3.4.17, through mermaid, which never sets SAFE_FOR_TEMPLATES, the one option the bypass needs; the web UI takes DOMPurify 3.5.0. Plancia's lockfile moves with its next change."

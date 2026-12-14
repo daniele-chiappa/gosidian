@@ -42,6 +42,21 @@ func embedContext(idx *index.Index, notes map[string]string, self string) Contex
 	}
 }
 
+// A note written with CRLF line ends includes its embeds as one with LF
+// does: the outline listed them (EmbedOffsets) and a read left them out.
+func TestEmbeds_CRLF(t *testing.T) {
+	idx, notes := embedIndex(t)
+	c := embedContext(idx, notes, "p/notes/a.md")
+	body := []byte(strings.ReplaceAll(notes["p/notes/a.md"], "\n", "\r\n"))
+	if n, offs := CountEmbeds(body, c), len(EmbedOffsets(body)); n != 1 || offs != 1 {
+		t.Fatalf("CountEmbeds %d, EmbedOffsets %d, want 1 and 1", n, offs)
+	}
+	out, hash := RenderNote(body, true, c, idx.Query)
+	if s := string(out); hash == "" || !strings.Contains(s, "<!-- gosidian:embed — included from [[p/templates/blocks#Links here]]") || !strings.Contains(s, "What links to this note:") {
+		t.Errorf("CRLF note, embed not included:\n%s", s)
+	}
+}
+
 // The embedded section comes with its view computed for the note that
 // embeds it: a's section lists what links to a (b), not to the template.
 func TestEmbeds_Agent(t *testing.T) {

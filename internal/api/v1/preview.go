@@ -13,7 +13,6 @@ import (
 	"github.com/gosidian/gosidian/internal/dbschema"
 	"github.com/gosidian/gosidian/internal/diagram"
 	"github.com/gosidian/gosidian/internal/index"
-	"github.com/gosidian/gosidian/internal/parser"
 	"github.com/gosidian/gosidian/internal/vault"
 	"github.com/gosidian/gosidian/internal/views"
 )
@@ -100,7 +99,7 @@ func (r *Router) handlePreview(w http.ResponseWriter, req *http.Request) {
 		// ```view blocks become their computed result before rendering
 		// (IMP-127), queried with the reader's own scope.
 		c := views.Context{
-			This:     views.ThisFields(body.Path, parser.ParseFrontmatterFields(parser.FrontmatterRawForPath(body.Path, md))),
+			This:     views.ThisOf(body.Path, md),
 			Today:    time.Now(),
 			Schema:   r.viewSchema(p),
 			CanWrite: r.viewCanWrite(p),
@@ -227,15 +226,16 @@ func (pr previewResolver) ResolveImage(target string) string {
 
 // viewSchema resolves the schema a view's columns are typed with: the
 // database whose rows are the notes of a folder, when the reader may see
-// the database note.
+// the database note. Each folder once for the request: a lookup reads every
+// database note of the project.
 func (r *Router) viewSchema(p authz.Principal) func(folder string) *dbschema.Schema {
-	return func(folder string) *dbschema.Schema {
+	return views.Memo(func(folder string) *dbschema.Schema {
 		s, err := dbschema.Covering(r.deps.Index, r.deps.Vault, folder+"/_")
 		if err != nil || s == nil || !r.canSee(p, s.Path) {
 			return nil
 		}
 		return s
-	}
+	})
 }
 
 // viewCanWrite reports whether the reader may edit a row's fields from a
@@ -264,7 +264,7 @@ func (r *Router) viewLoad(p authz.Principal) func(path string) ([]byte, bool) {
 // viewQuery runs the query of a view with the reader's scope, as
 // POST /query does: a view never shows a note its reader cannot see. The
 // scope and the access are worked out at the first query, for the request:
-// the rollups of a database query once per row and field.
+// the rollups of a table ask many queries.
 func (r *Router) viewQuery(p authz.Principal) views.QueryFunc {
 	var scope []string
 	var visible func(string) bool

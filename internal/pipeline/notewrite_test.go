@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/gosidian/gosidian/internal/jobs"
+	"github.com/gosidian/gosidian/internal/parser"
 )
 
 // note.write appending to a note a person wrote keeps its frontmatter as
@@ -60,9 +61,12 @@ nodes:
 	}
 	waitStatus(t, e, r.ID, jobs.Done)
 	made := host.note("p/made.md")
-	if !strings.Contains(made, "pipeline_run: "+r.ID+"\n") || !strings.Contains(made, "[[p/again]]") || strings.Contains(made, "[[p/old]]") ||
+	// The run's id as YAML reads it: an id of digits and one e, such as
+	// 8665639847683e06, is written quoted, or it would read as a number.
+	run := parser.ParseFrontmatterFields(parser.ExtractFrontmatterRaw([]byte(made)))["pipeline_run"]
+	if run != r.ID || !strings.Contains(made, "[[p/again]]") || strings.Contains(made, "[[p/old]]") ||
 		!strings.Contains(made, "First.\n\nSecond.") || strings.Count(made, "pipeline_run:") != 1 {
-		t.Errorf("the pipeline's note:\n%s", made)
+		t.Errorf("the pipeline's note (run %s):\n%s", r.ID, made)
 	}
 }
 

@@ -304,6 +304,21 @@ func TestParse_RowViews(t *testing.T) {
 	}
 }
 
+// The rows of a database as query conditions: field = value, by field.
+func TestRowWhere(t *testing.T) {
+	s, err := Parse("p/plans.md", "type: database\nsource: p/plans\nrows: {type: plan, area: web}\nfields:\n  status: {type: select, options: [draft, done]}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := json.Marshal(s.RowWhere())
+	if want := `[{"Field":"area","Op":"eq","Values":["web"],"Link":false},{"Field":"type","Op":"eq","Values":["plan"],"Link":false}]`; string(got) != want {
+		t.Errorf("RowWhere = %s, want %s", got, want)
+	}
+	if none, err := Parse("p/plans.md", "type: database\nsource: p/plans\nfields:\n  a: {type: text}\n"); err != nil || none.RowWhere() != nil {
+		t.Errorf("without rows: %v %v", none.RowWhere(), err)
+	}
+}
+
 // rows narrows the rows to the notes of the folder with given values: a
 // field, or a namespaced tag when the field is missing.
 func TestParse_RowsAndIsRow(t *testing.T) {

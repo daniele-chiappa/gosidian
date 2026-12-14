@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -85,10 +86,13 @@ func eventsToken(req *http.Request) string {
 // Topic filter: ?topics=tree,note,sidebar — comma-separated whitelist
 // from internal/server/events.Topic. Empty = subscribe to all.
 //
-// The endpoint never authoritatively replays history. Reconnect
-// (Last-Event-ID) is honoured by the browser but the hub returns no
-// past events; the SPA refetches the affected resources via REST on
-// reconnect, which is the simpler invariant.
+// since=N sends first the events after N the hub still holds (its last
+// 256), then the live ones: N is the X-Events-Seq of the page's first
+// answers, and what changed between them and the stream reaches the page
+// (BUG-168). When the hub no longer reaches back to N, or N is of another
+// run of the server, a `resync` event says so and the page reads again
+// what it shows. Last-Event-ID is not read: a reconnect resyncs, which is
+// the simpler invariant.
 func (r *Router) handleEvents(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodGet {
 		WriteError(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed")
@@ -157,19 +161,38 @@ func (r *Router) handleEvents(w http.ResponseWriter, req *http.Request) {
 	// The defense-in-depth headers are on already: securityHeadersMW.
 	w.WriteHeader(http.StatusOK)
 
+	// Subscribed before the client sees the stream open: an event published
+	// between the two was lost (BUG-168). The replay after it may hold the
+	// first live events too; last skips them.
+	sub := r.deps.Events.Subscribe(topics...)
+	defer sub.Unsubscribe()
+	var missed []events.Event
+	resync := false
+	if since, err := strconv.ParseUint(req.URL.Query().Get("since"), 10, 64); err == nil {
+		missed, resync = r.deps.Events.ReplaySince(since, topics...)
+	}
+
 	// Initial flush so the client's onopen fires immediately rather
 	// than waiting for the first heartbeat.
 	_, _ = fmt.Fprint(w, ": connected\n\n")
+	princ := authz.Principal{UserID: user.ID, Role: user.Role, Restricted: user.Restricted}
+	var last uint64
+	if resync {
+		_, _ = fmt.Fprint(w, "event: resync\ndata: {}\n\n")
+	} else {
+		for _, ev := range missed {
+			last = ev.Seq
+			if data, ok := r.streamData(princ, ev); ok {
+				_, _ = fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", ev.ID, ev.Topic, data)
+			}
+		}
+	}
 	flusher.Flush()
-
-	sub := r.deps.Events.Subscribe(topics...)
-	defer sub.Unsubscribe()
 
 	heartbeat := time.NewTicker(sseHeartbeatInterval)
 	defer heartbeat.Stop()
 
 	ctx := req.Context()
-	princ := authz.Principal{UserID: user.ID, Role: user.Role, Restricted: user.Restricted}
 	checked := time.Now()
 	for {
 		select {
@@ -178,6 +201,9 @@ func (r *Router) handleEvents(w http.ResponseWriter, req *http.Request) {
 		case ev, open := <-sub.Ch:
 			if !open {
 				return
+			}
+			if ev.Seq <= last {
+				continue // replayed above
 			}
 			// Checked again every few seconds, not at every frame: a burst
 			// of events took the session store's lock once per frame and tab.
@@ -209,6 +235,20 @@ func (r *Router) handleEvents(w http.ResponseWriter, req *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+// eventsSeq gives a session's answers the number of the hub's last event
+// when the request began (X-Events-Seq): what the answer read is at least
+// that recent. The web UI opens its stream with the lowest it holds as
+// since, and gets the events that came between (BUG-168). An open mode's
+// guest has no stream, and learns nothing of the vault's writes from it.
+func (r *Router) eventsSeq(next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if u := UserFromContext(req.Context()); r.deps.Events != nil && u != nil && !u.isAnonymous() {
+			w.Header().Set("X-Events-Seq", strconv.FormatUint(r.deps.Events.Seq(), 10))
+		}
+		next(w, req)
+	})
 }
 
 // streamPrincipal re-checks the subscriber's session and account, every few

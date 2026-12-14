@@ -28,7 +28,7 @@ func checkPipelines(_ context.Context, l *Linter, project string) ([]Issue, erro
 	}
 	var issues []Issue
 	for _, n := range notes {
-		if !noteHasType(rawFrontmatter(n), pipeline.NoteType) {
+		if !n.is(pipeline.NoteType) {
 			continue
 		}
 		p := pipeline.FromNote(n.Path, project, n.Title, n.Content, types)

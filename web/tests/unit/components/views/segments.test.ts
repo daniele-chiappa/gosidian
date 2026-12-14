@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { hasCalendar, hasDiagrams, hasPipeline, splitViews } from '@/components/views/segments'
+import { blockLanguages, hasAppBlocks, hasCalendar, hasDiagrams, hasPipeline, splitViews } from '@/components/views/segments'
 
 describe('splitViews', () => {
   it('cuts the HTML at the top-level view placeholders', () => {
@@ -141,5 +141,35 @@ describe('splitViews: a calendar’s block (IMP-240, F2)', () => {
     // One in a list stays its code.
     expect(segs.at(-1)).toMatchObject({ kind: 'html' })
     expect(hasCalendar('<p>no calendar</p>')).toBe(false)
+  })
+})
+
+describe('splitViews: a block an app draws inside the note (IMP-263)', () => {
+  it('cuts the blocks of the apps named out, knows their note and counts the same text', () => {
+    const block = (lang: string, y: string) => `<pre><code class="language-${lang}">${y}</code></pre>`
+    const html =
+      '<p>Own</p>' +
+      block('gesto', 'reps: 10\n') +
+      block('yaml', 'not: ours\n') +
+      '<div class="gosidian-embed-start" data-embed="p/other"><a class="wikilink" data-preview-path="p/other.md">other</a></div>' +
+      block('gesto', 'reps: 10\n') +
+      '<div class="gosidian-embed-end"></div>' +
+      block('gesto', 'reps: 10\n') +
+      '<ul><li>' + block('gesto', 'nested: 1\n') + '</li></ul>'
+    expect(blockLanguages(html)).toEqual(['gesto', 'yaml'])
+    expect(hasAppBlocks(html, ['gesto'])).toBe(true)
+    expect(hasAppBlocks(html, ['other'])).toBe(false)
+    // Without the app's name the block stays its code.
+    expect(splitViews(html).some((s) => s.kind === 'app')).toBe(false)
+    const segs = splitViews(html, ['gesto'])
+    const a = segs.filter((s) => s.kind === 'app')
+    expect(a.map((s) => s.kind === 'app' && [s.block, s.index, s.source, s.origin, s.occurrence])).toEqual([
+      ['gesto', 0, 'reps: 10\n', undefined, 0],
+      ['gesto', 1, 'reps: 10\n', 'p/other.md', 0],
+      ['gesto', 2, 'reps: 10\n', undefined, 1],
+    ])
+    // The YAML stays HTML, and so does a block in a list.
+    expect(segs.some((s) => s.kind === 'html' && s.html.includes('language-yaml'))).toBe(true)
+    expect(segs.at(-1)).toMatchObject({ kind: 'html' })
   })
 })

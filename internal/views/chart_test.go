@@ -189,11 +189,12 @@ func TestChart_Points(t *testing.T) {
 	if rest.Name != "rest" || len(rest.Points) != 2 || rest.Points[0].X != "480" || rest.Points[1].Path != "p/days/2026-12-05.md" {
 		t.Errorf("rest %+v", rest)
 	}
-	// The undated note has a sleep_min but no readiness: no point.
+	// The undated note has a sleep_min but no readiness: no point. A point
+	// links its note as a table's row does: without .md (IMP-162).
 	if len(ch.Series[1].Points) != 1 {
 		t.Errorf("run %+v", ch.Series[1])
 	}
-	if md := r.Markdown(); !strings.Contains(md, "| note | sleep_min | readiness | kind |") || !strings.Contains(md, "| [[p/days/2026-12-05.md\\|2026-12-05]] | 510 | 94 | rest |") {
+	if md := r.Markdown(); !strings.Contains(md, "| note | sleep_min | readiness | kind |") || !strings.Contains(md, "| [[p/days/2026-12-05\\|2026-12-05]] | 510 | 94 | rest |") {
 		t.Errorf("markdown:\n%s", md)
 	}
 }

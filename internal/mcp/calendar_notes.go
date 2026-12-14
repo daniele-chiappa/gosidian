@@ -29,7 +29,7 @@ func (s *Server) noteCalendarProblems(ctx context.Context, rel string, content [
 		return
 	}
 	linked := s.calendarLinks != nil && s.calendarLinks(rel)
-	this := views.Context{This: views.ThisFields(rel, parser.ParseFrontmatterFields(parser.FrontmatterRawForPath(rel, content)))}
+	this := views.Context{This: views.ThisOf(rel, content)}
 	reminders := false
 	for _, b := range blocks {
 		c, problems := calendar.Parse(b.Src)

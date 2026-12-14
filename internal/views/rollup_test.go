@@ -1,6 +1,7 @@
 package views
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -169,6 +170,23 @@ func TestRollups_DanglingRelation(t *testing.T) {
 	}
 }
 
+// A row's own path and name are this's, whatever its frontmatter holds:
+// a row with a field path: /opt/app, read with the row's other fields as
+// the property panel reads them, counted the notes that link to /opt/app,
+// none (as BUG-140 was for row views).
+func TestRollups_RowPathWinsOverAField(t *testing.T) {
+	idx := rollupIndex(t)
+	c := rollupContext(t, idx)
+	schema := c.Schema("p/docs/improvements")
+	hits := []index.QueryHit{{Path: "p/docs/improvements/IMP-1.md", Fields: map[string][]string{"path": {"/opt/app"}, "name": {"other"}}}}
+	if err := ComputeRollups(hits, RollupFields(schema, "plans"), c, idx.Query); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(hits[0].Fields["plans"], ","); got != "3" {
+		t.Errorf("plans of IMP-1 with a field path: %q, want 3", got)
+	}
+}
+
 // The schema of a rollup's folder is looked up once for the whole table,
 // not for every row and rollup (BUG-114, S4-8).
 func TestRollups_OneSchemaLookupPerFolder(t *testing.T) {
@@ -314,11 +332,45 @@ func TestAggregate(t *testing.T) {
 		// By instant: 22:04+02:00 is 20:04Z, before 20:30Z (IMP-208).
 		{"min", []string{"2026-10-20T20:30:00Z", "2026-10-20T22:04:05+02:00"}, "2026-10-20T22:04:05+02:00"},
 		{"max", []string{"2026-10-20T22:04:05+02:00", "2026-10-20T20:30:00Z"}, "2026-10-20T20:30:00Z"},
-		{"max", []string{"2026-10-20T22:04:05+02:00", "soon"}, "soon"},
+		// min and max in the order of a sort by the field (index.SortHits):
+		// a text before the numbers, the numbers before the dates; NaN and
+		// Inf, which the index never reads as numbers, are text.
+		{"max", []string{"2026-10-20T22:04:05+02:00", "soon"}, "2026-10-20T22:04:05+02:00"},
+		{"min", []string{"2026-10-20T22:04:05+02:00", "soon"}, "soon"},
+		{"max", []string{"2026-01-02", "5"}, "2026-01-02"},
+		{"min", []string{"10", "9", "abc"}, "abc"},
+		{"max", []string{"NaN", "5"}, "5"},
+		{"max", []string{"Inf", "5"}, "5"},
+		{"min", []string{"3.50", "4"}, "3.5"},
 		{"min", nil, ""},
 	} {
 		if got := aggregate(tc.calc, tc.values); got != tc.want {
 			t.Errorf("%s %v = %q, want %q", tc.calc, tc.values, got, tc.want)
+		}
+	}
+}
+
+// A rollup's min is the value a view sorted by the field shows first, its
+// max the one it shows last (U4).
+func TestAggregate_AsAViewSorts(t *testing.T) {
+	for _, values := range [][]string{
+		{"10", "9", "abc"},
+		{"2026-01-02", "5", "x"},
+		{"NaN", "5", "-2"},
+		{"2026-10-20T20:30:00Z", "2026-10-20T22:04:05+02:00", "2026-10-21"},
+		{"b", "A", "c"},
+	} {
+		hits := make([]index.QueryHit, len(values))
+		for i, v := range values {
+			hits[i] = index.QueryHit{Path: fmt.Sprintf("p/n%d.md", i), Fields: map[string][]string{"f": {v}}}
+		}
+		index.SortHits(hits, []index.SortKey{{Field: "f"}})
+		first, last := hits[0].Fields["f"][0], hits[len(hits)-1].Fields["f"][0]
+		if got := aggregate("min", values); got != first {
+			t.Errorf("min %v = %q, the sort shows %q first", values, got, first)
+		}
+		if got := aggregate("max", values); got != last {
+			t.Errorf("max %v = %q, the sort shows %q last", values, got, last)
 		}
 	}
 }

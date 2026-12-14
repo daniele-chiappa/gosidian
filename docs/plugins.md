@@ -135,7 +135,7 @@ structured content or as JSON text:
 | `sources` | the archives it reads, which the owner binds to IN folders (below): `name`, `kind`, `description`, `changes`, `move`. A manifest with sources may have no nodes |
 | `tools` | the tools it offers the agents ([below](#tools)): `name`, `description`, `access` (`read` or `write`), `input_schema`, `output_schema`; with `internal: true`, a tool of gosidian's own, which only its code calls and no agent is offered. A manifest with tools may have no nodes |
 | `graphs` | the graphs it offers the views of the graph ([below](#graphs)): `name`, `description`, `input_schema` |
-| `apps` | the pages it offers for a window of gosidian's own ([below](#apps)): `name`, `title`, `description`, `url`, `alt_urls`, `note_type`, `bridge`, `engine`. A manifest with apps may have no nodes |
+| `apps` | the pages it offers for a window of gosidian's own ([below](#apps)): `name`, `title`, `description`, `url`, `alt_urls`, `note_type`, `bridge`, `block`, `inline`, `engine`. A manifest with apps may have no nodes |
 | `permissions.source_hosts` | the hosts the URLs of its sources' files may point at, besides the plugin's own: gosidian reads no file from another (a name or an address, with a port or not) |
 | `nodes[].contract` | the common contract the node keeps, a name and a version: `agent-run/1` for an agent ([below](#agent-nodes-agent-run1)), `command-run/1` for a command ([below](#command-nodes-command-run1)) |
 | `nodes[].mcp` | `true`: the node's setting `mcp` (`read` or `write`) gets, for the call, a token of gosidian's MCP ([below](#gosidians-mcp-for-a-call)) |
@@ -422,7 +422,8 @@ search over the archive the plugin keeps, say. The manifest lists them:
   within 48 characters (a client prefixes it: Claude Code with
   `mcp__gosidian__`). A plugin may not be named `memory`.
 - `access` is the scope a token needs: `read`, or `write` for a tool that
-  changes the plugin's data.
+  changes the plugin's data or gives back files, which gosidian stores in
+  the project (below).
 - `input_schema` is a JSON Schema of type object. It must not declare
   `project`: gosidian adds that argument itself.
 - `files` lists the arguments that name **files of the project** (from
@@ -456,9 +457,9 @@ When an agent calls `vec-pg_search`, gosidian:
 3. calls the plugin's tool `search` with the other arguments as they
    came, and in the call's `_meta` `gosidian/project`, `gosidian/caller`
    (the token's id) and `gosidian/access`;
-4. gives the agent the plugin's result as it is, up to `[mcp]
-   max_plugin_result` (1 MiB unless the installer raises it), within two
-   minutes or the plugin's `timeout`;
+4. gives the agent the plugin's result as it is (but for the files of a
+   `write` tool, below), up to `[mcp] max_plugin_result` (1 MiB unless the
+   installer raises it), within two minutes or the plugin's `timeout`;
 5. writes the call in the audit log (`plugin_call`, the project and the
    tool), and counts a `write` call against the token's write limits.
 
@@ -466,14 +467,19 @@ When an agent calls `vec-pg_search`, gosidian:
 the call's project (a path of another project is read inside this one,
 where it is not), and hands the plugin, in its place, where to fetch it,
 as a node gets it ([files by reference](#files-by-reference)): the ticket
-is bound to the call, and ends with it. The files a `write` tool gives
-back (embedded resources with a blob, as a node's) become attachments of
-the project, written as the agent (`upload_attachment` in the audit), and
-the agent gets the plugin's result with them as `files`
-(`[{name, path, mime, markdown}]`, the links to them by name rewritten as
-for a node) in place of their bytes, a text of a type attachments do not
-take as `{name, mime, text}`; `skipped` lists those refused. A
-`read` tool's result comes back as the plugin gave it.
+is bound to the call, and ends with it.
+
+**The files a `write` tool gives back** (embedded resources with a blob,
+or images, as a node's) become attachments of the project, written as the
+agent (`upload_attachment` in the audit), whether the tool took files or
+not (IMP-262; before, only a tool that takes files stored them): an agent
+has no way to store the bytes itself. The agent gets the plugin's result
+with them as `files` (`[{name, path, mime, markdown}]`, the links to them
+by name rewritten as for a node) in place of their bytes, a text of a type
+attachments do not take as `{name, mime, text}`; `skipped` lists those
+refused. A plugin's preview, for instance, gives back a picture, and the
+agent puts its `markdown` in the note. A `read` tool's result comes back
+as the plugin gave it.
 
 `memory_pipelines` lists each plugin's tools and the projects they are
 exposed in.
@@ -547,8 +553,9 @@ for the notes of a type, such as the page-layout editor (the plugin
 - `bridge` is the contract of the messages between the page and the
   window (`postMessage`), a name and a version: `layout/2` (a page
   layout, [page layouts](vault/layouts.md)), `office/1` (a team's map,
-  [below](#the-bridge-office1)) or `tools/1` (an app that reads its
-  plugin's tools, [below](#the-bridge-tools1)). The window takes a
+  [below](#the-bridge-office1)), `tools/1` (an app that reads its
+  plugin's tools, [below](#the-bridge-tools1)) or `block/1` (one that also
+  saves a fenced block of the note, [below](#the-bridge-block1)). The window takes a
   message only from its frame and from the origin of the address it
   opened, and writes
   only to the note it opened, with the rights of whoever is logged in:
@@ -763,6 +770,80 @@ and answers `{"result": …}`:
   result over `[mcp] max_plugin_result` (1 MiB) answers 502;
 - each call is in the audit log as `plugin_call`, the project and the
   tool.
+
+#### The bridge block/1
+
+An app of the bridge `block/1` edits what a note keeps as text in a
+fenced block: an exercise of Gesto in ` ```gesto `, written in YAML so an
+agent writes it too. It is `tools/1` with one block of the note more:
+the manifest names it, and the page reads and saves only that one.
+
+```json
+"apps": [
+  {"name": "gesto", "title": "Gesto", "url": "https://gesto.example.com/app/",
+   "note_type": "gesto", "bridge": "block/1", "block": "gesto", "engine": "gesto 0.1.0"}
+]
+```
+
+- `block` is the first word of the block's info string, lower-case
+  letters, digits, `_` and `-`; only an app of `block/1` has it, and it
+  must.
+- The page talks as with `tools/1`, every message with `bridge:
+  "block/1"`: `ready`, `refresh`, `call` (its plugin's read tools, the
+  same endpoint and rules), `open`.
+- `note` carries `block` too: `name`, `content` (the first block of the
+  name in the note, its lines as they are without the fences; `''`
+  without one) and `found`.
+- The page saves with `save`: `id` (as a call's, optional), `content`
+  (the block's new text, at most 256 KiB) and `etag` (the note's, as
+  `note` gave it). The window reads the note, rewrites that block alone
+  (or adds one at the end of a note without it; a fence grows when a
+  line of the content would close it) and writes the note on that etag,
+  with the rights of whoever is logged in, as any edit of the web UI:
+  in the note's versions and in the audit log as an update of the note.
+- The window answers `saved`: `id`; `ok: true` with the note's new
+  `etag` (the same when nothing changed), or `ok: false` with `conflict:
+  true` and the note's `etag` now (the note changed since the page read
+  it: the page reads it again with `refresh` before it saves), or with
+  `error` (`busy` while another save is under way, `invalid save`, the
+  server's message). A note it saved comes back as a `note` too.
+
+#### A block drawn inside the note
+
+An app of `block/1` may also draw its block where the web UI shows a
+note (IMP-263): Gesto plays the exercise of a ` ```gesto ` block in 3D,
+in the note and in the notes that embed it.
+
+```json
+"apps": [
+  {"name": "gesto", "title": "Gesto", "url": "https://gesto.example.com/app/",
+   "note_type": "gesto", "bridge": "block/1", "block": "gesto", "inline": true}
+]
+```
+
+- `inline: true` is for an app of `block/1` only. The web UI then frames
+  the app's `url`, with `view=inline` in its query beside `host`, `origin`
+  and `lang`, in place of each top-level block of that name, in any note
+  it shows, the notes it embeds included; a block in a list or a quote
+  stays its code. The frame is the window's: the same address on the host
+  gosidian was opened at, the same `sandbox` and `allow`.
+- A frame runs only while its block is on screen, and one at a time in
+  the whole web UI, since each may hold a 3D view: the block clicked last
+  while it shows, else the one running, else the most visible. Another
+  shows a button that starts it; a block off screen loses its frame, and
+  what the page held with it. Under the frame, **Open in the editor**
+  opens the app's window on the note the block is written in, and
+  **Block text** shows the block as the note keeps it.
+- The page talks with `bridge: "block/1"`, read-only. It says `ready`
+  (or `refresh`), and gets `note` with `inline: true`: `note.block` is
+  this block (`name`, `content`, `found: true`), `note.path`,
+  `note.project` and `note.title` are the note it is written in (`''`
+  when an embed's note did not resolve), `frontmatter` is `{}` and `etag`
+  `''`; `theme` and `lang` as in the window. A new `note` comes when the
+  block's text, the theme or the language changes. `edit` asks for the
+  app's window on that note. A `call` is answered `result` with `ok:
+  false, error: "read-only"`, a `save` `saved` the same way: the frame
+  reads no tool and writes nothing.
 
 ### What gosidian does not do for a plugin
 

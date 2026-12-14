@@ -91,7 +91,7 @@ func (h automationHost) Rows(db automation.Database, r automation.Rule, now time
 	if err != nil {
 		return nil, fmt.Errorf("where: %w", err)
 	}
-	where := append(spec.Where, rowConds(sc)...)
+	where := append(spec.Where, sc.RowWhere()...)
 	where = append(where, index.FieldCond{Field: r.Due, Op: index.OpExists, Values: []string{"true"}})
 	// Every row, a page at a time, up to one past the engine's cap: one
 	// query of QueryMaxLimit left the 501st row without a handoff, and

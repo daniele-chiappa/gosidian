@@ -71,6 +71,24 @@ func TestPluginAppsREST(t *testing.T) {
 			t.Errorf("member: %s lacks %s", m.body, want)
 		}
 	}
+	// The web UI learns which blocks an app draws inside the notes (IMP-263).
+	gesto := watchPlugin(t, "gesto", plugins.BlockBridge)
+	reg, err = plugins.New([]plugins.Config{{Name: "layout", URL: ts.URL + "/mcp"}, {Name: "gesto", URL: gesto.URL + "/mcp"}}, t.TempDir(), nil, "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.Check(ctx)
+	for _, name := range []string{"layout", "gesto"} {
+		st, _ := reg.State(name)
+		if _, err := reg.Accept(ctx, name, st.SHA, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.router.deps.Plugins = reg
+	if w := f.doAuthRecorder(http.MethodGet, "/api/v1/plugins/apps", "", nil); !strings.Contains(w.body, `"block":"gesto","inline":true`) ||
+		strings.Count(w.body, `"inline"`) != 1 {
+		t.Errorf("apps: %s", w.body)
+	}
 	if w := f.doAuthRecorder(http.MethodPost, "/api/v1/plugins/apps", "{}", nil); w.code != http.StatusMethodNotAllowed {
 		t.Errorf("POST: %d", w.code)
 	}

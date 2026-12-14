@@ -84,7 +84,7 @@ services:
   # A role's checks (npm test && npm run build) on the agent's branch, in a
   # sandbox whose network reaches the registries of exec.yaml.
   exec:
-    image: ghcr.io/daniele-chiappa/gosidian-exec:0.1.8
+    image: ghcr.io/daniele-chiappa/gosidian-exec:0.1.10
     restart: unless-stopped
     read_only: true
     # The steps' folders: they run what they build.
@@ -137,7 +137,7 @@ services:
   # ntfy, email), with a reply page that their browsers reach at
   # NOTIFY_PUBLIC_URL.
   notify:
-    image: ghcr.io/daniele-chiappa/gosidian-notify:0.3.0
+    image: ghcr.io/daniele-chiappa/gosidian-notify:0.3.1
     restart: unless-stopped
     read_only: true
     tmpfs:

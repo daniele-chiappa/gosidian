@@ -1,17 +1,18 @@
 <script setup lang="ts">
 /**
- * ToolsAppFrame — the app of a plugin with the bridge tools/1 (IMP-256,
- * docs/plugins.md), framed the way every app is: its page shows what the
- * plugin keeps and asks the window for it. The window calls the plugin's
- * read tools in the note's project, with the rights of whoever is logged
- * in, hands the page the note's frontmatter when it says ready and when the
- * note changes, and opens the notes of the project it names.
+ * ToolsAppFrame — the app of a plugin with the bridge tools/1 (IMP-256) or
+ * block/1 (IMP-260), docs/plugins.md, framed the way every app is: its page
+ * shows what the plugin keeps and asks the window for it. The window calls
+ * the plugin's read tools in the note's project, with the rights of
+ * whoever is logged in, hands the page the note's frontmatter when it says
+ * ready and when the note changes, and opens the notes of the project it
+ * names. With block/1 the page also gets the note's block and saves it.
  */
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CircleHelp, FileText, RotateCw } from 'lucide-vue-next'
 import { useWindowsStore, type OpenSpec } from 'plancia'
-import { getNote } from '@/api/notes'
+import { getNote, updateNote } from '@/api/notes'
 import { callPluginTool } from '@/api/pluginTools'
 import type { PluginApp } from '@/api/layouts'
 import { errorText } from '@/api/errors'
@@ -55,6 +56,9 @@ const bridge = createToolsBridge({
   },
   frame: () => frame.value?.contentWindow ?? null,
   read: getNote,
+  bridge: props.app.bridge,
+  block: props.app.block,
+  write: (path, body) => updateNote(path, body),
   call: callPluginTool,
   open: openNote,
   theme: () => (DARK.has(ui.preset) ? 'dark' : 'light'),

@@ -33,13 +33,13 @@ func Freeze(body []byte, c Context, q QueryFunc) ([]byte, FreezeStats) {
 	st.Embeds = CountEmbeds(body, c)
 	body, _ = ExpandEmbeds(body, false, c)
 
-	blocks := FindBlocks(body)
+	blocks := computedBlocks(body)
 	if len(blocks) > 0 {
 		var out bytes.Buffer
 		last := 0
 		for _, b := range blocks {
 			res := ""
-			if r, err := compute(b.Spec, c, q); err != nil {
+			if r, err := computeBlock(b.Spec, b.board, c, q); err != nil {
 				res = warning(err)
 			} else {
 				res = r.Markdown()
