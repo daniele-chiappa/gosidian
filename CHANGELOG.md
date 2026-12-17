@@ -10,6 +10,30 @@ This file is the single source for per-release notes — each GitHub Release
 pulls its body from the matching section below. There are no separate
 `RELEASE_NOTES_*` files.
 
+## [2.190.3] — 2026-12-17 — "dependency fixes"
+
+Security updates of what gosidian is built with and of two plugins of the
+agents preset. The web UI is the same, byte for byte, and the server's code
+too: pull the image and restart; nothing to migrate.
+
+### Security
+- **vite 8.1.7 in the web UI's build tools**: CVE-2026-140097
+  (GHSA-p4f5-76q4-ffq7, critical, exploited in the wild). One request to
+  a vite development server open to the network (`--host`) runs code on
+  it. Only who develops the web UI with such a server was exposed: gosidian's
+  image and binaries are not.
+- **minimatch 11.0.10, glob 14.0.7 and semver 7.8.6**, development packages
+  of the web UI: GHSA-3924-r96c-gp9w, GHSA-c6wh-w8c3-cv3g,
+  GHSA-3g3m-2fjr-6pw4 and GHSA-rfgr-cjwv-66j6.
+- **The agents preset on pi 0.4.8 and exec 0.1.11**
+  ([deployment](docs/deployment.md#presets)): pi takes the same minimatch
+  and semver, exec Alpine's SQLite 3.54.1-r1 (CVE-2026-119586, in a command
+  the image does not have). The plugins' code is the same, and their
+  manifests change in version and SHA only: `gosidian plugin accept
+  --pending` accepts them.
+- **BusyBox 1.37.0-r34** in the images of gosidian, pi and exec
+  (CVE-2026-38753 and CVE-2026-38754, low).
+
 ## [2.190.2] — 2026-12-14 — "faster views and lint, a plugin's app inside the note"
 
 The releases from 2.187.0 to 2.190.2 in one: views over a database that

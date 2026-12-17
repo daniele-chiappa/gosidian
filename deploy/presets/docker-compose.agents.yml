@@ -55,7 +55,7 @@ services:
   # bears AGENTS_AT_ONCE steps (its manifest says so, and gosidian queues
   # the others).
   pi:
-    image: ghcr.io/daniele-chiappa/gosidian-pi:0.4.7
+    image: ghcr.io/daniele-chiappa/gosidian-pi:0.4.8
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -84,7 +84,7 @@ services:
   # A role's checks (npm test && npm run build) on the agent's branch, in a
   # sandbox whose network reaches the registries of exec.yaml.
   exec:
-    image: ghcr.io/daniele-chiappa/gosidian-exec:0.1.10
+    image: ghcr.io/daniele-chiappa/gosidian-exec:0.1.11
     restart: unless-stopped
     read_only: true
     # The steps' folders: they run what they build.
