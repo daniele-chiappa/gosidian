@@ -1,6 +1,6 @@
 # MCP tool catalogue
 
-**82 tools** cover the full retrieval → write → workflow →
+**83 tools** cover the full retrieval → write → workflow →
 orchestration → self-check cycle for agent memory.
 
 Four belong to branches that are off by default, and `tools/list` shows
@@ -519,6 +519,12 @@ All but `memory_create_team` are in the `core` profile.
   it, the database `tasks.md` when there is none, and a note that shows
   the team's tasks. Listed only while the server runs pipelines, which run
   the team
+- `memory_discussion(path, action?, as?, text?, reply_to?, priority?,
+  since?, limit?, timeout_s?, status?)` — a [discussion](../discussions.md)
+  of a team's roles and the project's people: `read` its topic, status,
+  roles with their levels and messages after `since`; `wait` for the next;
+  `post` a message as the role `as` (the token is stamped beside it);
+  `status` open, paused or closed (the chair). In the `core` profile
 
 ## Workflow
 

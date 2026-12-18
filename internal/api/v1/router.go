@@ -77,6 +77,9 @@ type Deps struct {
 	// person's move goes through the rules and the lock of an agent's. Nil
 	// edits a card's fields as any note's.
 	Cards Cards
+	// Discussions are the discussions of the teams (IMP-265): the MCP
+	// server. Nil answers 404.
+	Discussions Discussions
 }
 
 // Cards moves a board's card for the person actor (mcp.Server.MoveCard):
@@ -276,6 +279,8 @@ func (r *Router) registerAuthed() {
 	r.mux.Handle("/api/v1/marks", authed(r.handleMarks))
 	// A team of agents as the office's map draws it (IMP-233).
 	r.mux.Handle("/api/v1/fleet/teams/", authed(r.handleFleetTeam))
+	// The discussions of the teams (IMP-265).
+	r.mux.Handle("/api/v1/discussions", authed(r.handleDiscussion))
 
 	r.mux.Handle("/api/v1/projects", authed(r.handleProjects))
 	r.mux.Handle("/api/v1/projects/", authed(r.handleProjectByName))

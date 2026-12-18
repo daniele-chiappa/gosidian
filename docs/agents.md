@@ -324,8 +324,12 @@ note and gives its body as `system`, before the node's own.
 
 ## The pipelines of a team
 
-`memory_create_team` writes three pipelines, which a team changes as it
-likes.
+`memory_create_team` writes these pipelines, which a team changes as it
+likes. Two of them answer for the roles in the team's
+[discussions](discussions.md): `pipelines/<team>-discuss.md`
+(`discussion.reply` for the role a message wakes) and
+`pipelines/<team>-discuss-alert.md` (the team's `alert` hears when a
+discussion pauses at a limit).
 
 **`pipelines/<team>-alert.md`** takes `budget` and `waiting` and sends
 the event's `title` and `text` to the team's `alert` (`notify.send`): a
@@ -420,6 +424,9 @@ A coordinator's agent may also give tasks itself, with
 for the roles and rooms it delegates to, under its own task.
 
 ### Rooms
+
+A room here is a sub-team. A conversation of a team's roles with the
+project's people is a [discussion](discussions.md), a note of its own.
 
 A room is a team that another gives objectives to: a sub-team with its
 own coordinator, budget and limits, and its own pipelines. The team lists

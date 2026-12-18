@@ -202,6 +202,9 @@ type Server struct {
 	// session, keyed by token id and session hash, BUG-113) so a client
 	// cannot pile up blocking long-polls and exhaust connections.
 	waiters sync.Map
+	// discussionListen holds when each resident role of a discussion last
+	// waited on it (IMP-265), for the web UI.
+	discussionListen sync.Map
 	// boardLocks are the locks of the boards of cards, by note (lockBoard,
 	// IMP-216).
 	boardLocks sync.Map

@@ -220,7 +220,7 @@ func TestEditRooms(t *testing.T) {
 		paths = append(paths, n.Path)
 	}
 	if !strings.Contains(out, "  retro: \"[[fitness/retro]]\"\n") || strings.Join(paths, " ") !=
-		"fitness/retro.md fitness/retro-tasks.md fitness/pipelines/retro-work.md fitness/pipelines/retro-alert.md fitness/pipelines/retro-coordinate.md fitness/agents/guida.md fitness/agents/api.md fitness/profiles/developer.md fitness/profiles/reviewer.md fitness/profiles/analyst.md" {
+		"fitness/retro.md fitness/retro-tasks.md fitness/pipelines/retro-work.md fitness/pipelines/retro-alert.md fitness/pipelines/retro-discuss.md fitness/pipelines/retro-discuss-alert.md fitness/pipelines/retro-coordinate.md fitness/agents/guida.md fitness/agents/api.md fitness/profiles/developer.md fitness/profiles/reviewer.md fitness/profiles/analyst.md" {
 		t.Fatalf("got:\n%s\n%v", out, paths)
 	}
 	room, problems := Parse(string(Find(staged[0].Content)[0].Src), "fitness/retro.md")

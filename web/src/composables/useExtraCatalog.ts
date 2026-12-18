@@ -9,15 +9,15 @@ import { useI18n } from 'vue-i18n'
  * the same for the review it writes in an iteration's note), those of a
  * calendar, its view and its window (IMP-240; the web UI's keeps the
  * window's title, which the address gives at start, and the kind of New
- * note), those of a chart (IMP-171).
+ * note), those of a chart (IMP-171), those of a discussion (IMP-265).
  */
-export type ExtraCatalog = 'audit' | 'board' | 'calendar' | 'chart'
+export type ExtraCatalog = 'audit' | 'board' | 'calendar' | 'chart' | 'discussion'
 
 type Messages = { default: Record<string, unknown> }
-const files = import.meta.glob<Messages>('../../../internal/i18n/catalogs/{audit,board,calendar,chart}.*.json')
+const files = import.meta.glob<Messages>('../../../internal/i18n/catalogs/{audit,board,calendar,chart,discussion}.*.json')
 const byKey = new Map<string, () => Promise<Messages>>()
 for (const [file, load] of Object.entries(files)) {
-  const m = /\/(audit|board|calendar|chart)\.(.+)\.json$/.exec(file)
+  const m = /\/(audit|board|calendar|chart|discussion)\.(.+)\.json$/.exec(file)
   if (m) byKey.set(`${m[1]}.${m[2]}`, load)
 }
 

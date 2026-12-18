@@ -15,7 +15,7 @@ trial, read the [root README](../README.md) first.
 ## MCP server
 
 - [Overview](mcp/overview.md) — what MCP is, why gosidian uses it
-- [Tool catalogue](mcp/tools.md) — all 82 typed tools, grouped by purpose
+- [Tool catalogue](mcp/tools.md) — all 83 typed tools, grouped by purpose
 - [Authentication](mcp/authentication.md) — bearer tokens, scopes,
   rotation
 - [Self-improvement loop](mcp/self-improvement.md) — *experimental, off
@@ -66,6 +66,8 @@ trial, read the [root README](../README.md) first.
   project, served by a chat plugin, answered by a pipeline
 - [Teams of agents](agents.md) — notes `type: team` and the tasks of
   their roles, which pipelines on task give to agents, within a budget
+- [Discussions](discussions.md) — notes `type: discussion`: a team's roles
+  and the project's people in one conversation, with the team's levels
 - [Boards](board.md) — notes `type: board`: a project's cards in columns
   with their limits and their order, which agents take one after the
   other and people drag

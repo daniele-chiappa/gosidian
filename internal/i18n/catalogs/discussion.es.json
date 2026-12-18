@@ -1,0 +1,58 @@
+{
+  "discussion": {
+    "label": "Discusión",
+    "status": {
+      "open": "Abierta",
+      "paused": "En pausa",
+      "closed": "Cerrada"
+    },
+    "pause": "Pausar",
+    "open": "Reabrir",
+    "close": "Cerrar",
+    "level": {
+      "owner": "aprobador",
+      "chair": "presidente",
+      "member": "participante",
+      "observer": "observador",
+      "moderator": "moderador"
+    },
+    "more": "Mostrar mensajes anteriores",
+    "empty": "Todavía no hay mensajes.",
+    "person": "persona",
+    "priority": {
+      "label": "Prioridad",
+      "low": "baja",
+      "normal": "normal",
+      "high": "alta"
+    },
+    "by": "Escrito por el token {by}",
+    "reply": "Responder",
+    "in_reply": "En respuesta a {author}, {time}",
+    "closed_hint": "La discusión está cerrada.",
+    "paused_hint": "La discusión está en pausa: solo escriben las personas hasta que se reabra.",
+    "readonly": "Lees esta discusión.",
+    "cancel_reply": "Cancelar",
+    "message": "Mensaje",
+    "placeholder": "Escribe un mensaje; una mención llama a un rol. Ctrl+Intro envía.",
+    "send": "Enviar",
+    "you": "Escribes como {name}, {level}.",
+    "load_failed": "No se pudo leer la discusión.",
+    "send_failed": "El mensaje no se envió.",
+    "status_failed": "El estado no cambió.",
+    "woke": "Despertados: {roles}.",
+    "held": "{role} no despertado: {why}.",
+    "paused_at": "En pausa en el límite {limit}.",
+    "listening": "escuchando",
+    "away": "sin escuchar",
+    "system": "gosidian",
+    "task_created": "Tarea creada: {task}.",
+    "command_failed": "El comando no funcionó: {error}.",
+    "commands": "En la primera línea: /task, una mención y un título dan una tarea a un rol; /decide escribe una decisión; /close cierra con un resumen.",
+    "create": {
+      "kind": "Discusión",
+      "team": "Equipo",
+      "team_none": "Ninguno: solo personas",
+      "hint": "El título es el tema de la discusión. Con un equipo participan sus roles y responden sus agentes; tú la moderas."
+    }
+  }
+}

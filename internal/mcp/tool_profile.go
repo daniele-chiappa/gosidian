@@ -55,6 +55,8 @@ var coreToolSet = map[string]struct{}{
 	"memory_task_heartbeat": {},
 	"memory_task_update":    {},
 	"memory_task_complete":  {},
+	// The discussions of a team (IMP-265): its agents' runs take part.
+	"memory_discussion": {},
 }
 
 // writeTools are the tools every call of which writes: to a token without

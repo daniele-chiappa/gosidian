@@ -1,0 +1,160 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/gosidian/gosidian/internal/auth"
+	"github.com/gosidian/gosidian/internal/discussion"
+	"github.com/gosidian/gosidian/internal/pipeline"
+)
+
+func (s *Server) registerDiscussionTool() {
+	s.impl.AddTool(mcp.NewTool("memory_discussion",
+		mcp.WithDescription("Take part in a discussion (a note type: discussion of a team's roles and the project's people, docs/discussions.md). read: the topic, status, roles with their levels and the messages after since (the last limit without it), with next to read on from. wait: as read, but blocks up to timeout_s for a new message; with for, a resident role's, for one that mentions it. post: write text as the role as (your token's identity is stamped beside it); @role mentions it and may wake its agent; a first line /task @role title, /decide text or /close summary gives a task, writes a decision, closes. status: open, paused or closed (the chair only)."),
+		mcp.WithString("path", mcp.Required(), mcp.Description("The discussion's note.")),
+		mcp.WithString("action", mcp.Description("read (default), wait, post or status.")),
+		mcp.WithString("as", mcp.Description("post, status: the role of the discussion's team you speak as.")),
+		mcp.WithString("text", mcp.Description("post: the message, Markdown.")),
+		mcp.WithString("reply_to", mcp.Description("post: the id of the message it answers.")),
+		mcp.WithString("priority", mcp.Description("post: low, normal (default) or high.")),
+		mcp.WithString("since", mcp.Description("read, wait: a message's id (next); the messages after it.")),
+		mcp.WithNumber("limit", mcp.Description("read, wait: messages at most (default 50, at most 200).")),
+		mcp.WithNumber("timeout_s", mcp.Description("wait: seconds (default 25, at most 55).")),
+		mcp.WithString("for", mcp.Description("wait: the resident role you listen as; a message that mentions it ends the wait.")),
+		mcp.WithString("status", mcp.Description("status: open, paused or closed.")),
+	), s.handleDiscussion)
+}
+
+func (s *Server) handleDiscussion(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	tok, errRes := s.authorizeRead(ctx)
+	if errRes != nil {
+		return errRes, nil
+	}
+	rel, err := s.vault.Rel(req.GetString("path", ""))
+	if err != nil {
+		return mcp.NewToolResultErrorFromErr("invalid path", err), nil
+	}
+	if !tok.AllowsPath(rel) || s.pathInHiddenProject(rel) {
+		return mcp.NewToolResultErrorf("path %q is outside the token's project scope %q", rel, tok.ScopeLabel()), nil
+	}
+	d, err := s.loadDiscussion(rel)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	since := strings.TrimSpace(req.GetString("since", ""))
+	if since != "" && !discussion.ValidID(since) {
+		return mcp.NewToolResultErrorf("since %q: the id of a message (next)", since), nil
+	}
+	limit := clampLimit(int(req.GetFloat("limit", 0)))
+	action := strings.TrimSpace(req.GetString("action", "read"))
+	switch action {
+	case "", "read":
+		page, err := s.discussionPage(d, since, limit)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return mcp.NewToolResultJSON(page)
+	case "wait":
+		timeout := req.GetFloat("timeout_s", 25)
+		timeout = min(max(timeout, 1), 55)
+		role := strings.TrimSpace(req.GetString("for", ""))
+		if role != "" && !slices.Contains(d.spec.Resident, role) {
+			return mcp.NewToolResultErrorf("for %q: no resident role of the discussion (%s)", role, strings.Join(d.spec.Resident, ", ")), nil
+		}
+		page, err := s.waitDiscussion(ctx, d, role, since, limit, time.Duration(timeout*float64(time.Second)))
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return mcp.NewToolResultJSON(page)
+	case "post", "status":
+	default:
+		return mcp.NewToolResultErrorf("action %q: read, wait, post or status", action), nil
+	}
+	// A post writes the note of the day; a change of status the
+	// discussion's note.
+	target := d.spec.Path
+	if action == "post" {
+		target = discussion.DayPath(d.spec.Messages.Folder, time.Now())
+	}
+	wtok, errRes := s.authorizeWrite(ctx, target)
+	if errRes != nil {
+		return errRes, nil
+	}
+	if errRes := s.checkWriteLimits(ctx, wtok, len(req.GetString("text", ""))); errRes != nil {
+		return errRes, nil
+	}
+	as := strings.TrimSpace(req.GetString("as", ""))
+	if forced := s.runRole(wtok); forced != "" {
+		// The agent of a discussion's run speaks as its role, whatever it
+		// names.
+		as = forced
+	}
+	if d.spec.Team == "" {
+		return mcp.NewToolResultError("a discussion without a team takes the messages of people, from the web UI: read it, or name a team in its block"), nil
+	}
+	if as == "" {
+		return mcp.NewToolResultErrorf("as: the role you speak as, one of the discussion's (%s)", strings.Join(roleNames(d.roster), ", ")), nil
+	}
+	author, ok := d.roster.Role(as, tokenIdentity(wtok))
+	if !ok {
+		return mcp.NewToolResultErrorf("as %q: no role of the discussion (%s)", as, strings.Join(roleNames(d.roster), ", ")), nil
+	}
+	w := discussionWriter{tok: wtok}
+	if action == "status" {
+		if err := s.setDiscussionStatus(ctx, w, d, author, strings.TrimSpace(req.GetString("status", ""))); err != nil {
+			return discussionToolError(err), nil
+		}
+		return mcp.NewToolResultJSON(map[string]any{"path": d.spec.Path, "status": strings.TrimSpace(req.GetString("status", ""))})
+	}
+	m, wake, err := s.postDiscussion(ctx, w, d, author, req.GetString("text", ""), strings.TrimSpace(req.GetString("reply_to", "")), req.GetString("priority", ""))
+	if err != nil {
+		return discussionToolError(err), nil
+	}
+	return mcp.NewToolResultJSON(map[string]any{"path": d.spec.Path, "message": m, "wake": wake})
+}
+
+func discussionToolError(err error) *mcp.CallToolResult {
+	var de *discussion.Error
+	if errors.As(err, &de) {
+		return mcp.NewToolResultError(de.Msg)
+	}
+	return mcp.NewToolResultError(err.Error())
+}
+
+// roleNames are the roles of a roster that write, in order.
+func roleNames(r discussion.Roster) []string {
+	var out []string
+	for n, level := range r.Roles {
+		if level >= discussion.LevelMember {
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// runRole is the role a run token speaks as in a discussion: the role its
+// run was started for by a discussion, "" for another token.
+func (s *Server) runRole(tok *auth.Token) string {
+	if tok == nil || tok.Kind != auth.KindRun || tok.RunID == "" || s.pipelines == nil {
+		return ""
+	}
+	run, err := s.pipelines.Runner().Store().Run(tok.RunID)
+	if err != nil || run.Trigger != pipeline.TriggerDiscussion {
+		return ""
+	}
+	var in struct {
+		Role string `json:"role"`
+	}
+	if json.Unmarshal(run.Input, &in) != nil {
+		return ""
+	}
+	return in.Role
+}

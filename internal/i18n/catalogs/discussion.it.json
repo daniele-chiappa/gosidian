@@ -1,0 +1,58 @@
+{
+  "discussion": {
+    "label": "Discussione",
+    "status": {
+      "open": "Aperta",
+      "paused": "In pausa",
+      "closed": "Chiusa"
+    },
+    "pause": "Metti in pausa",
+    "open": "Riapri",
+    "close": "Chiudi",
+    "level": {
+      "owner": "approvatore",
+      "chair": "moderatore",
+      "member": "partecipante",
+      "observer": "osservatore",
+      "moderator": "moderatore"
+    },
+    "more": "Mostra i messaggi precedenti",
+    "empty": "Ancora nessun messaggio.",
+    "person": "persona",
+    "priority": {
+      "label": "Priorità",
+      "low": "bassa",
+      "normal": "normale",
+      "high": "alta"
+    },
+    "by": "Scritto dal token {by}",
+    "reply": "Rispondi",
+    "in_reply": "In risposta a {author}, {time}",
+    "closed_hint": "La discussione è chiusa.",
+    "paused_hint": "La discussione è in pausa: scrivono solo le persone finché non riapre.",
+    "readonly": "Leggi questa discussione.",
+    "cancel_reply": "Annulla",
+    "message": "Messaggio",
+    "placeholder": "Scrivi un messaggio; una menzione chiama un ruolo. Ctrl+Invio invia.",
+    "send": "Invia",
+    "you": "Scrivi come {name}, {level}.",
+    "load_failed": "Non è stato possibile leggere la discussione.",
+    "send_failed": "Il messaggio non è stato inviato.",
+    "status_failed": "Lo stato non è cambiato.",
+    "woke": "Svegliati: {roles}.",
+    "held": "{role} non svegliato: {why}.",
+    "paused_at": "In pausa al limite {limit}.",
+    "listening": "in ascolto",
+    "away": "non in ascolto",
+    "system": "gosidian",
+    "task_created": "Task creato: {task}.",
+    "command_failed": "Il comando non è riuscito: {error}.",
+    "commands": "Nella prima riga: /task, una menzione e un titolo danno un task a un ruolo; /decide scrive una decisione; /close chiude con un riassunto.",
+    "create": {
+      "kind": "Discussione",
+      "team": "Team",
+      "team_none": "Nessuno: solo persone",
+      "hint": "Il titolo è l'argomento della discussione. Con un team partecipano i suoi ruoli e rispondono i suoi agenti; la moderi tu."
+    }
+  }
+}

@@ -199,7 +199,7 @@ func TestFleetTeamEdit_ARoomCreatedAndOneLinked(t *testing.T) {
 	// The team's notes, and those of the project it lacks: the database of
 	// the tasks, the agent of guida, two profiles (dev's agent and the
 	// reviewer are there).
-	if strings.Join(c.Creates, " ") != "Alpha/retro.md Alpha/tasks.md Alpha/retro-tasks.md Alpha/pipelines/retro-work.md Alpha/pipelines/retro-alert.md Alpha/pipelines/retro-coordinate.md Alpha/agents/guida.md Alpha/profiles/developer.md Alpha/profiles/analyst.md" {
+	if strings.Join(c.Creates, " ") != "Alpha/retro.md Alpha/tasks.md Alpha/retro-tasks.md Alpha/pipelines/retro-work.md Alpha/pipelines/retro-alert.md Alpha/pipelines/retro-discuss.md Alpha/pipelines/retro-discuss-alert.md Alpha/pipelines/retro-coordinate.md Alpha/agents/guida.md Alpha/profiles/developer.md Alpha/profiles/analyst.md" {
 		t.Fatalf("creates: %v", c.Creates)
 	}
 	w = f.doAuthRecorder(http.MethodPost, "/api/v1/fleet/teams/Alpha/squadra.md", editBody(t, etag, true, ops...), nil)

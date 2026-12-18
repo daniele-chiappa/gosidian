@@ -28,8 +28,8 @@ const KEY = /(?:\b(?:t|tr)\(\s*'([a-z_][\w-]*(?:\.[\w-]+)+)'|keypath="([a-z_][\w
 
 // Read from disk: imported, the i18n plugin compiles them into functions.
 // The audit's page merges its own catalogue into the web UI's
-// (useExtraCatalog), a board its own, a calendar and a chart theirs:
-// their texts count as the others.
+// (useExtraCatalog), a board its own, a calendar, a chart and a
+// discussion theirs: their texts count as the others.
 const read = (file: string): unknown => JSON.parse(readFileSync(`../internal/i18n/catalogs/${file}.json`, 'utf8'))
 const merged = (a: unknown, b: unknown): unknown => {
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return b ?? a
@@ -39,8 +39,11 @@ const merged = (a: unknown, b: unknown): unknown => {
 }
 const catalog = (lang: string): unknown =>
   merged(
-    merged(merged(merged(read(`ui.${lang}`), read(`audit.${lang}`)), read(`board.${lang}`)), read(`calendar.${lang}`)),
-    read(`chart.${lang}`),
+    merged(
+      merged(merged(merged(read(`ui.${lang}`), read(`audit.${lang}`)), read(`board.${lang}`)), read(`calendar.${lang}`)),
+      read(`chart.${lang}`),
+    ),
+    read(`discussion.${lang}`),
   )
 const enUI = catalog('en')
 const itUI = catalog('it')

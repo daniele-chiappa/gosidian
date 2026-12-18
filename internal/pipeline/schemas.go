@@ -330,6 +330,15 @@ var taskFlowSchemas = []NodeSchema{
 	"action": {"type": "string"}, "close": {"type": "boolean"}, "ask": {"type": "boolean"}, "wait": {"type": "boolean"},
 	"summary": {"type": "string"}, "question": {"type": "string"},
 	"created": {"type": "array", "items": {"type": "object", "properties": {"key": {"type": "string"}, "path": {"type": "string"}, "assignee": {"type": "string"}, "title": {"type": "string"}}}}}}`)},
+	{Type: "discussion.reply", Description: "Runs the agent of the role a discussion's message woke, on what it has not seen of the discussion, and writes its answer as the role's message; NO REPLY writes none (IMP-265)",
+		Input: json.RawMessage(`{"type": "object", "properties": {
+	"discussion": {"type": "string", "format": "path", "description": "The discussion's note; default the trigger's"},
+	"role": {"type": "string", "description": "The role that answers; default the trigger's"},
+	"message": {"type": "string", "description": "The id of the message that woke it; default the trigger's"},
+	"prompt": {"type": "string", "description": "Text added at the end of the agent's prompt"}}}`),
+		Output: json.RawMessage(`{"type": "object", "properties": {
+	"posted": {"type": "boolean"}, "message": {"type": "string", "description": "The id of the message written"},
+	"text": {"type": "string"}, "skipped": {"type": "string"}, "cost": {"type": "number"}}}`)},
 }
 
 // taskSchema is a task as the task nodes give it.

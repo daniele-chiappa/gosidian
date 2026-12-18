@@ -129,6 +129,8 @@ func NewTeamNotes(project, name, run string, roles []string, coordinator string)
 		{Path: project + "/" + name + "-tasks.md", Content: ViewNote(project, teamPath)},
 		{Path: WorkPath(project, name), Content: WorkPipeline(teamPath)},
 		{Path: AlertPath(project, name), Content: AlertPipeline(teamPath)},
+		{Path: DiscussPath(project, name), Content: DiscussPipeline(teamPath)},
+		{Path: DiscussAlertPath(project, name), Content: DiscussAlertPipeline(teamPath)},
 	}
 	if coordinator != "" {
 		notes = append(notes, NewNote{Path: CoordinatePath(project, name), Content: CoordinatePipeline(teamPath)})

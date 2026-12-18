@@ -440,6 +440,9 @@ type StartRequest struct {
 	// id, task and team: the run the task trigger starts for a task it
 	// took for it (IMP-195), with the id it took it with.
 	id, task, team string
+	// notBefore holds the run's steps until then: a discussion's role
+	// woken again within its cooldown (IMP-265).
+	notBefore time.Time
 }
 
 // ErrDisabled: the pipeline's project does not run pipelines.
@@ -472,7 +475,7 @@ func (e *Engine) Start(req StartRequest) (jobs.Run, bool, error) {
 		if p.Spec.Trigger.On != TriggerChat {
 			return jobs.Run{}, false, fmt.Errorf("the pipeline starts on %s, not on chat", p.Spec.Trigger.On)
 		}
-	case TriggerIngest, TriggerSchedule, TriggerCalendar, TriggerIN, TriggerCommit, TriggerRun, TriggerQueue, TriggerTask, TriggerIteration:
+	case TriggerIngest, TriggerSchedule, TriggerCalendar, TriggerIN, TriggerCommit, TriggerRun, TriggerQueue, TriggerTask, TriggerIteration, TriggerDiscussion:
 	default:
 		return jobs.Run{}, false, fmt.Errorf("unknown trigger %q", req.Trigger)
 	}
@@ -524,7 +527,7 @@ func (e *Engine) Start(req StartRequest) (jobs.Run, bool, error) {
 	}
 	steps := make([]jobs.Step, len(p.Spec.Nodes))
 	for i, n := range p.Spec.Nodes {
-		steps[i] = jobs.Step{Name: n.ID, Deps: n.After}
+		steps[i] = jobs.Step{Name: n.ID, Deps: n.After, NotBefore: req.notBefore}
 	}
 	run := jobs.Run{
 		Kind: Kind, Ref: p.Path, Project: p.Project, Trigger: req.Trigger, Input: input, Spec: spec,
@@ -930,7 +933,9 @@ func (e *Engine) decide(run jobs.Run, spec *Spec, name string, byName map[string
 	case skip:
 		return jobs.StepChange{Name: name, Status: jobs.Skipped, Finished: now}, true
 	}
-	return jobs.StepChange{Name: name, Status: jobs.Queued, Resources: e.resources(run, node, sc)}, true
+	// A step created to start later (a discussion's cooldown) keeps its
+	// time when it is queued.
+	return jobs.StepChange{Name: name, Status: jobs.Queued, Resources: e.resources(run, node, sc), NotBefore: byName[name].NotBefore}, true
 }
 
 // resources are what the step of node takes a place in while it runs

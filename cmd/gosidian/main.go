@@ -876,6 +876,7 @@ func main() {
 		CalendarFeedRate: cfg.Calendar.FeedRequestsPerHour,
 		Chat:             mcpServer.Chat(), // nil when [pipelines] is off: /chat answers 404
 		Cards:            mcpServer,        // a person's move of a board's card, by the board's rules (IMP-216)
+		Discussions:      mcpServer,        // a person's message in a discussion, by the agents' rules (IMP-265)
 	})
 	srv.MountAPIv1(apiRouter)
 	srv.SetVaultFileAuthorizer(apiRouter.VaultFileAuthorizer()) // ADR-022: attachments share the API auth

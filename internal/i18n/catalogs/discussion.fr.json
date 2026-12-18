@@ -1,0 +1,58 @@
+{
+  "discussion": {
+    "label": "Discussion",
+    "status": {
+      "open": "Ouverte",
+      "paused": "En pause",
+      "closed": "Fermée"
+    },
+    "pause": "Mettre en pause",
+    "open": "Rouvrir",
+    "close": "Fermer",
+    "level": {
+      "owner": "approbateur",
+      "chair": "président",
+      "member": "participant",
+      "observer": "observateur",
+      "moderator": "modérateur"
+    },
+    "more": "Afficher les messages précédents",
+    "empty": "Aucun message pour l'instant.",
+    "person": "personne",
+    "priority": {
+      "label": "Priorité",
+      "low": "basse",
+      "normal": "normale",
+      "high": "haute"
+    },
+    "by": "Écrit par le jeton {by}",
+    "reply": "Répondre",
+    "in_reply": "En réponse à {author}, {time}",
+    "closed_hint": "La discussion est fermée.",
+    "paused_hint": "La discussion est en pause : seules les personnes écrivent jusqu'à sa réouverture.",
+    "readonly": "Vous lisez cette discussion.",
+    "cancel_reply": "Annuler",
+    "message": "Message",
+    "placeholder": "Écrivez un message ; une mention appelle un rôle. Ctrl+Entrée envoie.",
+    "send": "Envoyer",
+    "you": "Vous écrivez en tant que {name}, {level}.",
+    "load_failed": "La discussion n'a pas pu être lue.",
+    "send_failed": "Le message n'a pas été envoyé.",
+    "status_failed": "Le statut n'a pas changé.",
+    "woke": "Réveillés : {roles}.",
+    "held": "{role} non réveillé : {why}.",
+    "paused_at": "En pause à la limite {limit}.",
+    "listening": "à l'écoute",
+    "away": "pas à l'écoute",
+    "system": "gosidian",
+    "task_created": "Tâche créée : {task}.",
+    "command_failed": "La commande n'a pas abouti : {error}.",
+    "commands": "Sur la première ligne : /task, une mention et un titre donnent une tâche à un rôle ; /decide note une décision ; /close ferme avec un résumé.",
+    "create": {
+      "kind": "Discussion",
+      "team": "Équipe",
+      "team_none": "Aucune : seulement des personnes",
+      "hint": "Le titre est le sujet de la discussion. Avec une équipe, ses rôles y participent et ses agents répondent ; vous la modérez."
+    }
+  }
+}

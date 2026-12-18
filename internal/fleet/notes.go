@@ -291,6 +291,68 @@ func CoordinatePath(project, team string) string {
 	return project + "/pipelines/" + team + "-coordinate.md"
 }
 
+// DiscussPath is the pipeline that answers for the roles of a team in its
+// discussions (IMP-265); DiscussAlertPath the one that tells the team's
+// alert when one of them pauses at a limit.
+func DiscussPath(project, team string) string { return project + "/pipelines/" + team + "-discuss.md" }
+
+func DiscussAlertPath(project, team string) string {
+	return project + "/pipelines/" + team + "-discuss-alert.md"
+}
+
+// DiscussPipeline answers for the roles of team (its note's path) when a
+// message of one of its discussions wakes them.
+func DiscussPipeline(team string) []byte {
+	return []byte(fmt.Sprintf(`---
+title: %[2]s
+description: "Answers for the roles of %[1]s in its discussions: the agent of the role a message wakes reads what it has not seen and writes its message, or nothing (IMP-265)."
+type: pipeline
+---
+
+# %[2]s
+
+A message of a discussion of the team that mentions a role, from someone
+who may wake it, starts this pipeline for the role: its agent reads what it
+has not seen of the discussion and answers, or writes nothing (NO REPLY).
+
+`+"```pipeline"+`
+trigger: {on: discussion, team: "%[1]s"}
+nodes:
+  - id: reply
+    use: discussion.reply
+`+"```"+`
+`, Link(team), strings.TrimSuffix(path.Base(team), ".md")+"-discuss"))
+}
+
+// DiscussAlertPipeline tells the alert of team (its note's path) when one
+// of its discussions pauses at a limit: the agents' turns in a row, its
+// budget of the day.
+func DiscussAlertPipeline(team string) []byte {
+	return []byte(fmt.Sprintf(`---
+title: %[2]s
+description: "Tells the alert of %[1]s when one of its discussions pauses at a limit: the agents' turns in a row, its budget of the day (IMP-265)."
+type: pipeline
+---
+
+# %[2]s
+
+The team's alert hears when a discussion of the team pauses at one of its
+limits. A person opens it again from the web UI.
+
+`+"```pipeline"+`
+trigger: {on: discussion, team: "%[1]s", events: [limit]}
+nodes:
+  - id: tell
+    use: notify.send
+    when: "{{ trigger.tell }}"
+    with:
+      to: "{{ trigger.tell }}"
+      title: "{{ trigger.title }}"
+      text: "{{ trigger.text }}"
+`+"```"+`
+`, Link(team), strings.TrimSuffix(path.Base(team), ".md")+"-discuss-alert"))
+}
+
 // AlertPath is the pipeline that tells the team's alert when the team
 // stops by itself.
 func AlertPath(project, team string) string { return project + "/pipelines/" + team + "-alert.md" }

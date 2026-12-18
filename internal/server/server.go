@@ -310,7 +310,7 @@ func (s *statusRecorder) Unwrap() http.ResponseWriter {
 // (TestRouteFamilies_TheRoutersOwn).
 var apiRouteFamilies = map[string]bool{
 	"admin": true, "attach": true, "attachments": true, "auth-config": true, "calendar": true,
-	"chat": true, "command-palette": true, "cut": true, "events": true, "fleet": true,
+	"chat": true, "command-palette": true, "cut": true, "discussions": true, "events": true, "fleet": true,
 	"folders": true, "fonts": true, "graph": true, "health": true, "i18n": true,
 	"in": true, "insights": true, "layouts": true, "login": true, "logout": true,
 	"marks": true, "me": true, "note-titles": true, "notes": true, "oauth": true,

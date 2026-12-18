@@ -69,22 +69,22 @@
     {
       "name": "Tools, full",
       "metric": "surface.tools_full",
-      "ref": 66
+      "ref": 67
     },
     {
       "name": "Tools, core",
       "metric": "surface.tools_core",
-      "ref": 14
+      "ref": 15
     },
     {
       "name": "tools/list, full (bytes)",
       "metric": "surface.tools_list_bytes_full",
-      "ref": 81754
+      "ref": 83672
     },
     {
       "name": "tools/list, core (bytes)",
       "metric": "surface.tools_list_bytes_core",
-      "ref": 21388
+      "ref": 23207
     },
     {
       "name": "Bootstrap of the project (bytes)",
@@ -1051,6 +1051,29 @@
       ],
       "metrics": [
         "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-12-18",
+      "why": "v2.191.0, IMP-261: memory_move_note's folder parameter, with the descriptions of memory_rename_note and memory_move_note saying the same in fewer words, takes tools/list from 81,754 bytes to 81,750. The guard of main at ca1f8d9e on 2026-12-18, at a load of 2.55: only this number past its limit, better",
+      "from": [
+        "base-2026-12-18-ca1f8d9e.json"
+      ],
+      "metrics": [
+        "surface.tools_list_bytes_full"
+      ]
+    },
+    {
+      "set": "2026-12-18",
+      "why": "IMP-265, the discussions: memory_discussion, one tool more in the full profile and in the core one (the agents a discussion wakes read it), takes the tools from 66 to 67 and from 14 to 15, tools/list from 81,750 bytes to 83,672 and its core from 21,388 to 23,207; the first load does not change (the block and its texts load apart). The guard of the lab's image at 5775532e on 2026-12-18; a cost the user accepted on 2026-12-18",
+      "from": [
+        "base-2026-12-18-5775532e.json"
+      ],
+      "metrics": [
+        "surface.tools_full",
+        "surface.tools_core",
+        "surface.tools_list_bytes_full",
+        "surface.tools_list_bytes_core"
       ]
     }
   ]

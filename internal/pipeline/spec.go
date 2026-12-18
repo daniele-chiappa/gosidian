@@ -64,6 +64,10 @@ const (
 	// TriggerIteration: the server closed an iteration of a board at its
 	// end, with its review (IMP-216 phase 2).
 	TriggerIteration = "iteration"
+	// TriggerDiscussion: a message of a discussion woke a role of its
+	// team, or the discussion reached a limit and paused (IMP-265,
+	// discussiontrigger.go).
+	TriggerDiscussion = "discussion"
 	// TriggerCalendar: a reminder of an event of a calendar note came
 	// (IMP-240's reminders, P1): one run per reminder, in its minute
 	// (calendartrigger.go).
@@ -73,7 +77,7 @@ const (
 // Triggers are the triggers a pipeline declares, in the order of the docs:
 // the web UI's editor offers them (GET /api/v1/pipeline-nodes, IMP-207).
 // TriggerPipeline is no trigger a pipeline declares.
-var Triggers = []string{TriggerManual, TriggerExternal, TriggerChat, TriggerIngest, TriggerSchedule, TriggerCalendar, TriggerIN, TriggerCommit, TriggerRun, TriggerQueue, TriggerTask, TriggerIteration}
+var Triggers = []string{TriggerManual, TriggerExternal, TriggerChat, TriggerIngest, TriggerSchedule, TriggerCalendar, TriggerIN, TriggerCommit, TriggerRun, TriggerQueue, TriggerTask, TriggerDiscussion, TriggerIteration}
 
 // roleName is how a role of a team is named (fleet).
 var roleName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
@@ -142,6 +146,9 @@ type Trigger struct {
 	// note as written (squadra, [[fitness/squadra]]); empty: every team of
 	// the project. Roles are the roles whose tasks it takes; empty: all.
 	// Events are ready, children_done and budget; ready when it names none.
+	// For discussion, the same: the team whose discussions wake it, the
+	// roles it answers for, and the events message and limit (message when
+	// it names none).
 	Team   string   `json:"team,omitempty"`
 	Roles  []string `json:"roles,omitempty"`
 	Events []string `json:"events,omitempty"`
@@ -410,6 +417,30 @@ func Parse(src string, types Types) (*Spec, error) {
 			s.Trigger.Events = []string{EventReady}
 		}
 		s.Trigger.Coordinator = r.Trigger.Coordinator
+	case TriggerDiscussion:
+		s.Trigger.Team = strings.TrimSpace(r.Trigger.Team)
+		if strings.Contains(s.Trigger.Team, "..") || strings.Contains(s.Trigger.Team, "{{") {
+			return nil, fmt.Errorf("trigger discussion: team %q is the team's note, a link to it ([[fitness/squadra]])", s.Trigger.Team)
+		}
+		for _, ro := range r.Trigger.Roles {
+			ro = strings.TrimSpace(ro)
+			if !roleName.MatchString(ro) {
+				return nil, fmt.Errorf("trigger discussion: role %q is a role of the team (lower-case letters, digits and -)", ro)
+			}
+			s.Trigger.Roles = append(s.Trigger.Roles, ro)
+		}
+		for _, ev := range r.Trigger.Events {
+			ev = strings.TrimSpace(ev)
+			if !slices.Contains(discussionEvents, ev) {
+				return nil, fmt.Errorf("trigger discussion: event %q is %s", ev, strings.Join(discussionEvents, " or "))
+			}
+			if !slices.Contains(s.Trigger.Events, ev) {
+				s.Trigger.Events = append(s.Trigger.Events, ev)
+			}
+		}
+		if len(s.Trigger.Events) == 0 {
+			s.Trigger.Events = []string{EventMessage}
+		}
 	case TriggerCalendar:
 		for _, c := range r.Trigger.Calendars {
 			c = strings.TrimSpace(c)
@@ -432,8 +463,11 @@ func Parse(src string, types Types) (*Spec, error) {
 	if s.Trigger.On != TriggerQueue && (strings.TrimSpace(r.Trigger.Resource) != "" || r.Trigger.Queued != 0 || strings.TrimSpace(r.Trigger.Waited) != "") {
 		return nil, fmt.Errorf("trigger %s: resource, queued and waited are for the queue trigger (a queue grown long)", s.Trigger.On)
 	}
-	if s.Trigger.On != TriggerTask && (strings.TrimSpace(r.Trigger.Team) != "" || len(r.Trigger.Roles) > 0 || len(r.Trigger.Events) > 0 || r.Trigger.Coordinator != nil) {
-		return nil, fmt.Errorf("trigger %s: team, roles, events and coordinator are for the task trigger (the tasks of a team of agents)", s.Trigger.On)
+	if s.Trigger.On != TriggerTask && s.Trigger.On != TriggerDiscussion && (strings.TrimSpace(r.Trigger.Team) != "" || len(r.Trigger.Roles) > 0 || len(r.Trigger.Events) > 0) {
+		return nil, fmt.Errorf("trigger %s: team, roles and events are for the task and discussion triggers (a team of agents)", s.Trigger.On)
+	}
+	if s.Trigger.On != TriggerTask && r.Trigger.Coordinator != nil {
+		return nil, fmt.Errorf("trigger %s: coordinator is for the task trigger (the tasks of a team of agents)", s.Trigger.On)
 	}
 	if s.Trigger.On != TriggerCalendar && len(r.Trigger.Calendars) > 0 {
 		return nil, fmt.Errorf("trigger %s: calendars is for the calendar trigger (the reminders of calendar notes)", s.Trigger.On)

@@ -27,6 +27,8 @@ import { useWindowsStore, type OpenSpec } from 'plancia'
 import { base, planciaKey } from '@/composables/planciaKey'
 import { appForType } from '@/composables/pluginApps'
 import { noteFrontmatter } from './noteFrontmatter'
+import { useExtraCatalog } from '@/composables/useExtraCatalog'
+import { useAuthStore } from '@/stores/auth'
 import { errorText } from '@/api/errors'
 import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 import { DIAGRAM_KINDS, READY_IDS, useDiagramLabels } from '@/components/domain/diagramLabels'
@@ -41,13 +43,40 @@ const treeStore = useTreeStore()
 const store = useWindowsStore()
 const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
 
-type Kind = 'markdown' | 'image' | 'diagram' | 'calendar' | 'layout'
+type Kind = 'markdown' | 'image' | 'diagram' | 'calendar' | 'layout' | 'discussion'
 const kind = ref<Kind>('markdown')
 const canLayout = ref(false)
 onMounted(async () => {
   canLayout.value = (await appForType('layout')) !== null
   if (canLayout.value && props.startKind) kind.value = props.startKind
 })
+
+// A discussion (IMP-265): its title is its topic; a team of the project
+// lets its roles take part, none makes it a discussion of people; who
+// creates it moderates it. Its words come with its catalogue.
+const discussionWords = useExtraCatalog('discussion')
+const auth = useAuthStore()
+const discussionTeam = ref('')
+const teamNotes = ref<{ path: string; title: string }[]>([])
+let teamsAsked = false
+watch(kind, async (k) => {
+  if (k !== 'discussion' || teamsAsked) return
+  teamsAsked = true
+  const found = await runQuery({
+    project: project.value || undefined,
+    where: [{ field: 'type', op: 'eq', value: 'team' }],
+    sort: 'path',
+    limit: 200,
+  }).catch(() => null)
+  teamNotes.value = (found?.notes ?? []).map((n) => ({ path: n.path, title: n.title || n.path }))
+})
+function discussionBlock(): string {
+  const lines = ['```discussion']
+  if (discussionTeam.value) lines.push(`team: "[[${discussionTeam.value.replace(/\.md$/, '')}]]"`)
+  if (auth.username) lines.push(`moderators: [${JSON.stringify(auth.username)}]`)
+  lines.push('```')
+  return `${lines.join('\n')}\n`
+}
 
 // What a new page layout starts from (IMP-232): a page of the editor's, or a
 // size in millimetres, or another page layout's styles, parents and page.
@@ -151,6 +180,8 @@ async function submit() {
       content = frontmatter([['type', 'calendar']]) + '```calendar\ncalendar: 1\nevents: []\n```\n'
     } else if (kind.value === 'layout') {
       content = frontmatter([['type', 'layout'], ...layoutStart()])
+    } else if (kind.value === 'discussion') {
+      content = frontmatter([['type', 'discussion']]) + `# ${title.value.trim() || slug.value}\n\n` + discussionBlock()
     } else {
       content = frontmatter()
       mode = 'edit'
@@ -256,6 +287,14 @@ async function submit() {
         @click="kind = 'calendar'"
       >{{ t('note_create.kind_calendar') }}</button>
       <button
+        v-if="discussionWords.ready.value"
+        type="button"
+        class="px-3"
+        data-kind-discussion
+        :class="kind === 'discussion' ? 'bg-accent text-accent-fg' : 'hover:bg-surface-hover'"
+        @click="kind = 'discussion'"
+      >{{ t('discussion.create.kind') }}</button>
+      <button
         v-if="canLayout"
         type="button"
         class="px-3"
@@ -321,6 +360,18 @@ async function submit() {
         </select>
       </label>
 
+      <label v-if="kind === 'discussion'" class="block">
+        <span class="text-sm text-text-muted">{{ t('discussion.create.team') }}</span>
+        <select
+          v-model="discussionTeam"
+          data-discussion-team
+          class="mt-1 h-control py-0 w-full rounded bg-bg-elevated border border-border-input px-3 focus:outline-none focus:ring-2 focus:ring-focus"
+        >
+          <option value="">{{ t('discussion.create.team_none') }}</option>
+          <option v-for="n in teamNotes" :key="n.path" :value="n.path">{{ n.title }} — {{ n.path }}</option>
+        </select>
+        <span class="mt-1 block text-xs text-text-muted">{{ t('discussion.create.hint') }}</span>
+      </label>
       <template v-if="kind === 'layout'">
         <label class="block">
           <span class="text-sm text-text-muted">{{ t('note_create.layout_template') }}</span>

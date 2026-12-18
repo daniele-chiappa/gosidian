@@ -60,6 +60,7 @@ import {
   hasPipeline,
   hasGraph,
   hasChat,
+  hasDiscussion,
   hasCalendar,
   hasAppBlocks,
   blockLanguages,
@@ -81,6 +82,7 @@ import { findFencedBlocks, linkTarget } from './fencedBlocks'
 const PipelineBlock = defineAsyncComponent(() => import('./PipelineBlock.vue'))
 const GraphBlock = defineAsyncComponent(() => import('./GraphBlock.vue'))
 const ChatBlock = defineAsyncComponent(() => import('./ChatBlock.vue'))
+const DiscussionBlock = defineAsyncComponent(() => import('./DiscussionBlock.vue'))
 const CalendarBlock = defineAsyncComponent(() => import('./CalendarBlock.vue'))
 // A block a plugin's app draws inside the note (IMP-263).
 const AppBlock = defineAsyncComponent(() => import('./AppBlock.vue'))
@@ -116,7 +118,7 @@ const sanitized = computed(() => sanitizePreviewHtml(props.html))
 // The apps that draw a block of this note inside it (IMP-263): asked when
 // the note has code of a language no part of the web UI draws, the apps'
 // list kept a minute (pluginApps, loaded then).
-const BUILT_IN = new Set(['diagram', 'pipeline', 'graph', 'chat', 'calendar', 'mermaid'])
+const BUILT_IN = new Set(['diagram', 'pipeline', 'graph', 'chat', 'discussion', 'calendar', 'mermaid'])
 const inlineApps = ref<PluginApp[]>([])
 const appBlocks = computed(() => inlineApps.value.map((a) => a.block!))
 watch(
@@ -149,6 +151,7 @@ const segments = computed(() =>
   hasPipeline(sanitized.value) ||
   hasGraph(sanitized.value) ||
   hasChat(sanitized.value) ||
+  hasDiscussion(sanitized.value) ||
   hasCalendar(sanitized.value) ||
   hasAppBlocks(sanitized.value, appBlocks.value) ||
   (props.diagramsEditable && hasMermaid(sanitized.value))
@@ -353,6 +356,7 @@ function openDiagramLink(l: { target: string; kind: 'note' | 'url' }) {
       />
       <GraphBlock v-else-if="s.kind === 'graph'" :source="s.source" :note-path="notePath" />
       <ChatBlock v-else-if="s.kind === 'chat'" :source="s.source" :note-path="notePath" />
+      <DiscussionBlock v-else-if="s.kind === 'discussion'" :source="s.source" :note-path="notePath" />
       <CalendarBlock
         v-else-if="s.kind === 'calendar'"
         :source="s.source"

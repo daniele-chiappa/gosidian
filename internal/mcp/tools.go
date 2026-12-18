@@ -280,6 +280,7 @@ func (s *Server) registerTools() {
 	s.registerQueryTool()
 	s.registerHandoffTools()
 	s.registerTaskTools()
+	s.registerDiscussionTool()
 	s.registerCompactTool()
 	s.registerSelfStatsTool()
 	s.registerScaffoldTool()

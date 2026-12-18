@@ -11,6 +11,7 @@ export type Segment =
   | PipelineSegment
   | GraphSegment
   | ChatSegment
+  | DiscussionSegment
   | CalendarSegment
   | AppSegment
 
@@ -47,6 +48,14 @@ export interface CalendarSegment {
 /** The ```chat block of a bot's note (IMP-191). */
 export interface ChatSegment {
   kind: 'chat'
+  index: number
+  source: string
+  html: string
+}
+
+/** The ```discussion block of a discussion's note (IMP-265). */
+export interface DiscussionSegment {
+  kind: 'discussion'
   index: number
   source: string
   html: string
@@ -146,6 +155,11 @@ export function hasChat(html: string): boolean {
   return html.includes('language-chat')
 }
 
+/** Whether preview HTML may hold a discussion's block. */
+export function hasDiscussion(html: string): boolean {
+  return html.includes('language-discussion')
+}
+
 /** Whether preview HTML may hold a calendar's block. */
 export function hasCalendar(html: string): boolean {
   return html.includes('language-calendar')
@@ -188,6 +202,7 @@ export function splitViews(html: string, apps: readonly string[] = []): Segment[
   let pipelines = 0
   let graphs = 0
   let chats = 0
+  let discussions = 0
   let calendars = 0
   let appBlocks = 0
   // Whether the last thing kept was a diagram's block: a twin follows it.
@@ -280,6 +295,18 @@ export function splitViews(html: string, apps: readonly string[] = []): Segment[
     if (chatSrc !== null) {
       flush()
       out.push({ kind: 'chat', index: chats++, source: chatSrc, html: (node as HTMLElement).outerHTML })
+      afterDiagram = false
+      continue
+    }
+    const discussionSrc = diagramSource(node, 'discussion')
+    if (discussionSrc !== null) {
+      flush()
+      out.push({
+        kind: 'discussion',
+        index: discussions++,
+        source: discussionSrc,
+        html: (node as HTMLElement).outerHTML,
+      })
       afterDiagram = false
       continue
     }

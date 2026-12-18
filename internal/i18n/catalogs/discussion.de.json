@@ -1,0 +1,58 @@
+{
+  "discussion": {
+    "label": "Diskussion",
+    "status": {
+      "open": "Offen",
+      "paused": "Pausiert",
+      "closed": "Geschlossen"
+    },
+    "pause": "Pausieren",
+    "open": "Wieder öffnen",
+    "close": "Schließen",
+    "level": {
+      "owner": "Freigeber",
+      "chair": "Vorsitz",
+      "member": "Teilnehmer",
+      "observer": "Beobachter",
+      "moderator": "Moderation"
+    },
+    "more": "Ältere Nachrichten zeigen",
+    "empty": "Noch keine Nachrichten.",
+    "person": "Person",
+    "priority": {
+      "label": "Priorität",
+      "low": "niedrig",
+      "normal": "normal",
+      "high": "hoch"
+    },
+    "by": "Geschrieben vom Token {by}",
+    "reply": "Antworten",
+    "in_reply": "Antwort an {author}, {time}",
+    "closed_hint": "Die Diskussion ist geschlossen.",
+    "paused_hint": "Die Diskussion ist pausiert: Nur Personen schreiben, bis sie wieder offen ist.",
+    "readonly": "Du liest diese Diskussion.",
+    "cancel_reply": "Abbrechen",
+    "message": "Nachricht",
+    "placeholder": "Schreib eine Nachricht; eine Erwähnung ruft eine Rolle. Strg+Enter sendet.",
+    "send": "Senden",
+    "you": "Du schreibst als {name}, {level}.",
+    "load_failed": "Die Diskussion konnte nicht gelesen werden.",
+    "send_failed": "Die Nachricht wurde nicht gesendet.",
+    "status_failed": "Der Status hat sich nicht geändert.",
+    "woke": "Geweckt: {roles}.",
+    "held": "{role} nicht geweckt: {why}.",
+    "paused_at": "Pausiert an der Grenze {limit}.",
+    "listening": "hört zu",
+    "away": "hört nicht zu",
+    "system": "gosidian",
+    "task_created": "Aufgabe erstellt: {task}.",
+    "command_failed": "Der Befehl hat nicht geklappt: {error}.",
+    "commands": "In der ersten Zeile: /task, eine Erwähnung und ein Titel geben einer Rolle eine Aufgabe; /decide hält eine Entscheidung fest; /close schließt mit einer Zusammenfassung.",
+    "create": {
+      "kind": "Diskussion",
+      "team": "Team",
+      "team_none": "Keins: nur Personen",
+      "hint": "Der Titel ist das Thema der Diskussion. Mit einem Team nehmen seine Rollen teil und seine Agenten antworten; du moderierst sie."
+    }
+  }
+}

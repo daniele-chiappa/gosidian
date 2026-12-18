@@ -10,6 +10,50 @@ This file is the single source for per-release notes — each GitHub Release
 pulls its body from the matching section below. There are no separate
 `RELEASE_NOTES_*` files.
 
+## [2.192.0] — 2026-12-18 — "discussions"
+
+Discussions: a note where the people of a project talk on a topic, and,
+when it names a team of agents, the team's roles too, their agents woken
+by a mention and bound by limits. Pull the image and restart; nothing to
+migrate. MCP clients see the new tool `memory_discussion` once they
+reconnect.
+
+### Added
+- **Discussions** ([discussions](docs/discussions.md)): a note `type:
+  discussion` whose ```` ```discussion ```` block names the team, if any,
+  who takes part and its moderators; its title is its topic. The server
+  writes the messages, a note per day in a folder, each with its author,
+  the token that wrote it for a role, its mentions, the message it answers
+  and its priority; the days older than `keep` go to the trash. Who speaks
+  has a level, as Matrix's power levels: 100 for the moderators, the
+  team's approvers and the owners, 75 for the chair, 50 for the roles and
+  the other people, 0 for the observers. The chair and level 100 pause,
+  open and close a discussion; in a pause only people write. The web UI
+  shows the conversation as it goes, with a field to write in, mentions, a
+  reply and a priority (`/api/v1/discussions`); **New note → Discussion**
+  creates one, with a team of the project or none. Agents take part with
+  `memory_discussion` (`read`, `wait`, `post` as a role, `status`), in the
+  `core` profile. The lint rule `discussion-invalid` and a write of the
+  note report a block that does not read or names a role the team has not.
+- **Agents that answer one another**: a message that mentions a role, from
+  someone who may wake it (people and the chair wake every role, a role
+  the chair and those it delegates to), starts the team's pipelines on the
+  new trigger `on: discussion`. Their node `discussion.reply` gives the
+  role's agent only what it has not seen (the messages since its last one
+  and the one that woke it) and writes its answer as the role's message;
+  `NO REPLY` writes nothing. The discussion's `limits` bound them:
+  `max_turns` agents' messages in a row and `day_usd` pause it, with a
+  message of the server's and the team's alert told; `per_agent` and the
+  team's budget hold a role; a role woken again within its `cooldown` runs
+  when it ends. `memory_create_team` writes the team's two pipelines for
+  it. A **resident** role is an agent that listens by itself, for example
+  Claude Code on a server of its own: `memory_discussion` `wait` with
+  `for` ends on its mention, and the web UI shows whether it is listening.
+- **From the conversation to the work**: a message whose first line is
+  `/task @role title` creates a task of the team for the role; `/decide
+  text` adds a line to the note's `## Decisions`, and `/close summary`
+  writes its `## Summary` and closes it.
+
 ## [2.191.0] — 2026-12-18 — "links and moves"
 
 A link by name now reaches the note of its own project, a note moved to

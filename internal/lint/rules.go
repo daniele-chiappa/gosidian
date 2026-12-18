@@ -42,6 +42,7 @@ var allRules = []ruleSpec{
 	{name: "chat-invalid", defaultSeverity: SeverityWarning, fn: checkChats},
 	{name: "team-invalid", defaultSeverity: SeverityWarning, fn: checkTeams},
 	{name: "board-invalid", defaultSeverity: SeverityWarning, fn: checkBoards},
+	{name: "discussion-invalid", defaultSeverity: SeverityWarning, fn: checkDiscussions},
 }
 
 // checkDatabaseFields checks the rows of each database note of the project

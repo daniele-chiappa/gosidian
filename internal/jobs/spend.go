@@ -93,3 +93,32 @@ func amount(raw json.RawMessage) (float64, bool) {
 	}
 	return f, true
 }
+
+// IdemSpend sums what the steps of the runs whose idempotency key starts
+// with prefix spent, those that finished at since or later: the runs of a
+// discussion (IMP-265), for its budget of the day.
+func (s *Store) IdemSpend(prefix string, since time.Time) (Spend, error) {
+	var sp Spend
+	if prefix == "" {
+		return sp, nil
+	}
+	// The range on idem_key reads the index runs_idem_key.
+	err := s.db.QueryRow(`SELECT COALESCE(SUM(s.cost_usd), 0), COALESCE(SUM(s.tokens), 0), COUNT(*)
+		FROM runs r JOIN steps s ON s.run_id = r.id
+		WHERE r.idem_key >= ? AND r.idem_key < ? AND (r.finished = 0 OR r.finished >= ?)
+		AND s.finished >= ? AND (s.cost_usd > 0 OR s.tokens > 0)`,
+		prefix, prefix+"\xff", ms(since), ms(since)).Scan(&sp.CostUSD, &sp.Tokens, &sp.Steps)
+	return sp, err
+}
+
+// LastIdem is when the newest run whose idempotency key starts with prefix
+// was created, zero for none: the last time a discussion woke a role.
+func (s *Store) LastIdem(prefix string) (time.Time, error) {
+	var created int64
+	err := s.db.QueryRow(`SELECT COALESCE(MAX(created), 0) FROM runs WHERE idem_key >= ? AND idem_key < ?`,
+		prefix, prefix+"\xff").Scan(&created)
+	if err != nil || created == 0 {
+		return time.Time{}, err
+	}
+	return fromMS(created), nil
+}

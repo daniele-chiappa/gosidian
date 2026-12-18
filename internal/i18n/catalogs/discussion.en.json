@@ -1,0 +1,58 @@
+{
+  "discussion": {
+    "label": "Discussion",
+    "status": {
+      "open": "Open",
+      "paused": "Paused",
+      "closed": "Closed"
+    },
+    "pause": "Pause",
+    "open": "Open again",
+    "close": "Close",
+    "level": {
+      "owner": "approver",
+      "chair": "chair",
+      "member": "participant",
+      "observer": "observer",
+      "moderator": "moderator"
+    },
+    "more": "Show older messages",
+    "empty": "No messages yet.",
+    "person": "person",
+    "priority": {
+      "label": "Priority",
+      "low": "low",
+      "normal": "normal",
+      "high": "high"
+    },
+    "by": "Written by the token {by}",
+    "reply": "Reply",
+    "in_reply": "In reply to {author}, {time}",
+    "closed_hint": "The discussion is closed.",
+    "paused_hint": "The discussion is paused: only people write until it opens again.",
+    "readonly": "You read this discussion.",
+    "cancel_reply": "Cancel",
+    "message": "Message",
+    "placeholder": "Write a message; a mention calls a role. Ctrl+Enter sends.",
+    "send": "Send",
+    "you": "You write as {name}, {level}.",
+    "load_failed": "The discussion could not be read.",
+    "send_failed": "The message was not sent.",
+    "status_failed": "The status did not change.",
+    "woke": "Woken: {roles}.",
+    "held": "{role} not woken: {why}.",
+    "paused_at": "Paused at its limit {limit}.",
+    "listening": "listening",
+    "away": "not listening",
+    "system": "gosidian",
+    "task_created": "Task created: {task}.",
+    "command_failed": "The command did not work: {error}.",
+    "commands": "On the first line: /task, a mention and a title gives a role a task; /decide writes a decision; /close closes with a summary.",
+    "create": {
+      "kind": "Discussion",
+      "team": "Team",
+      "team_none": "None: people only",
+      "hint": "The title is the discussion's topic. With a team, its roles take part and its agents answer; you moderate it."
+    }
+  }
+}

@@ -100,6 +100,7 @@ func NewRegistry() *Registry {
 	r.Register("task.verdict", TypeFunc(taskVerdict))
 	r.Register("task.pr", TypeFunc(taskPR))
 	r.Register("task.plan", TypeFunc(taskPlan))
+	r.Register("discussion.reply", TypeFunc(discussionReply))
 	return r
 }
 
