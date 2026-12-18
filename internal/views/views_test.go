@@ -316,7 +316,7 @@ func TestData_Links(t *testing.T) {
 	if err := idx.Upsert(index.NoteDoc{Path: "p/docs/improvements/IMP-009.md", Title: "Linked", Body: body, ModTime: 1, Size: int64(len(body))}); err != nil {
 		t.Fatal(err)
 	}
-	c := Context{Resolve: func(target string) string {
+	c := Context{Resolve: func(_, target string) string {
 		return map[string]string{"p/plans/plan-a": "p/plans/plan-a.md", "Plan B": "p/plans/plan-b.md"}[target]
 	}}
 	r, err := compute("from: p/docs/improvements\nwhere:\n  - id = IMP-009\ncolumns: [title, plan, related]", c, idx.Query)

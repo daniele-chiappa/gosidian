@@ -384,7 +384,7 @@ func (r *Router) readNote(w http.ResponseWriter, req *http.Request, rel string) 
 	// the inlined body differs from the bare note the etag stamps.
 	if req.URL.Query().Has("inline") {
 		resp := r.toNoteResponse(note)
-		resp.Content = r.inlineImages(resp.Content, resp.Format, p)
+		resp.Content = r.inlineImages(rel, resp.Content, resp.Format, p)
 		resp.Valid = valid
 		WriteJSON(w, http.StatusOK, resp)
 		return

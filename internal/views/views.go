@@ -84,12 +84,13 @@ type Context struct {
 	// CanWrite reports whether the reader may edit the note at path; it
 	// marks the rows of Data. Nil means no row is writable.
 	CanWrite func(path string) bool
-	// Resolve returns the path of the note a wikilink target names, among
+	// Resolve returns the path of the note a wikilink target names in the
+	// note at from (its project's notes come first: index.Resolve), among
 	// those the reader may see, or "". It resolves the links in the field
 	// values of Data and the notes a condition on relations names
 	// (related contains [[p/x]]). Nil leaves them unresolved: such a
 	// condition then works with this only.
-	Resolve func(target string) string
+	Resolve func(from, target string) string
 	// Load returns the raw content of a note the reader may open, for the
 	// embeds a note includes (![[note#Heading]], see ExpandEmbeds). Nil
 	// leaves the embeds as links.
@@ -113,11 +114,19 @@ func (s *Spec) setSortKeys(keys []index.SortKey) {
 // resolveLink resolves a link target of a condition: the note holding the
 // view (this), or a note the reader may see.
 func (c Context) resolveLink(target string) string {
-	if p := c.This["path"]; len(p) > 0 && p[0] != "" && target == p[0] {
-		return p[0]
+	if p := c.note(); p != "" && target == p {
+		return p
 	}
 	if c.Resolve != nil {
-		return c.Resolve(target)
+		return c.Resolve(c.note(), target)
+	}
+	return ""
+}
+
+// note is the path of the note c.This describes, "" without one.
+func (c Context) note() string {
+	if p := c.This["path"]; len(p) > 0 {
+		return p[0]
 	}
 	return ""
 }
@@ -335,11 +344,11 @@ func resolve(vals []string, c Context) ([]string, error) {
 	var out []string
 	for _, v := range vals {
 		if v == "this" {
-			p := c.This["path"]
-			if len(p) == 0 || p[0] == "" {
+			p := c.note()
+			if p == "" {
 				return nil, errors.New("this: the view is not in a saved note")
 			}
-			out = append(out, "[["+p[0]+"]]")
+			out = append(out, "[["+p+"]]")
 			continue
 		}
 		if f, ok := strings.CutPrefix(v, "this."); ok {

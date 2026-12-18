@@ -14,9 +14,9 @@ func (v *Vault) RenameNote(idx *index.Index, from, to string) ([]string, error) 
 	return v.RenameNoteRewriting(idx, from, to, nil)
 }
 
-// MoveNote rewrites the links of every note.
+// MoveNote keeps the note's folder and rewrites the links of every note.
 func (v *Vault) MoveNote(idx *index.Index, from, toProject string) ([]string, error) {
-	return v.MoveNoteRewriting(idx, from, toProject, nil)
+	return v.MoveNoteRewriting(idx, from, toProject, "", nil)
 }
 
 // RenameProject rewrites no reference.

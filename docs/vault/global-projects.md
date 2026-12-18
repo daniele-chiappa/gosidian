@@ -103,7 +103,8 @@ is the read-only, human-gated helper: it reports which `global-private`
 notes a project actually references (via wiki-links) and which other
 projects also use them, so you can decide what is worth generalising.
 Promote a note with `memory_move_note` from `global-private/` to
-`global/` once you have sanitised it.
+`global/` once you have sanitised it: it keeps its folder, so a skill
+lands in `global/skills/`.
 
 ## See also
 

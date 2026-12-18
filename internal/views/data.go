@@ -2,6 +2,7 @@ package views
 
 import (
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gosidian/gosidian/internal/clock"
@@ -131,7 +132,7 @@ func (r *Result) Data(c Context) Data {
 	d.Rows = make([]Row, 0, len(r.Hits))
 	// Each link once for the table: its rows link the same notes again and
 	// again.
-	c.Resolve = Memo(c.Resolve)
+	c.Resolve = memoLinks(c.Resolve)
 	for _, h := range r.Hits {
 		fields := h.FieldValues()
 		if fields == nil {
@@ -149,6 +150,24 @@ func (r *Result) Data(c Context) Data {
 	return d
 }
 
+// memoLinks is Memo for Context.Resolve: each target once per project, the
+// part of from that counts.
+func memoLinks(resolve func(from, target string) string) func(from, target string) string {
+	if resolve == nil {
+		return nil
+	}
+	seen := map[[2]string]string{}
+	return func(from, target string) string {
+		key := [2]string{from[:strings.IndexByte(from, '/')+1], target}
+		p, ok := seen[key]
+		if !ok {
+			p = resolve(from, target)
+			seen[key] = p
+		}
+		return p
+	}
+}
+
 // fieldLinks lists the wikilinks of each field of h, resolved with
 // c.Resolve; nil when no value holds one.
 func fieldLinks(h index.QueryHit, c Context) map[string][]Link {
@@ -162,7 +181,7 @@ func fieldLinks(h index.QueryHit, c Context) map[string][]Link {
 				}
 				link := Link{Text: text}
 				if c.Resolve != nil {
-					link.Path = c.Resolve(l.Target)
+					link.Path = c.Resolve(h.Path, l.Target)
 				}
 				if out == nil {
 					out = map[string][]Link{}

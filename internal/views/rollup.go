@@ -127,7 +127,7 @@ func ComputeRollups(hits []index.QueryHit, fs []dbschema.Field, c Context, q Que
 }
 
 // Memo answers each key once with f, for one request or one table: a
-// schema looked up by folder, a link resolved by target. Nil for a nil f.
+// schema looked up by folder. Nil for a nil f.
 // Not safe for concurrent use.
 func Memo[V any](f func(string) V) func(string) V {
 	if f == nil {
@@ -180,9 +180,9 @@ func RollupValue(f dbschema.Field, c Context, q QueryFunc) (string, error) {
 	// not see: that link matches no note, where it failed the whole view,
 	// every row with it (BUG-114, S4-1).
 	rc := c
-	rc.Resolve = func(target string) string {
+	rc.Resolve = func(from, target string) string {
 		if c.Resolve != nil {
-			if p := c.Resolve(target); p != "" {
+			if p := c.Resolve(from, target); p != "" {
 				return p
 			}
 		}

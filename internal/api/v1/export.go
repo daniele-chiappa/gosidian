@@ -143,7 +143,7 @@ func (r *Router) streamExport(w http.ResponseWriter, req *http.Request, user *Re
 			if err != nil {
 				return err
 			}
-			if out, n := x.rewrite(name, string(data), format); n > 0 {
+			if out, n := x.rewrite(rel, name, string(data), format); n > 0 {
 				data = []byte(out)
 			}
 			return addZipBytes(zw, name, info, data)

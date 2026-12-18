@@ -71,6 +71,32 @@ func TestPreview_ResolvesFileName(t *testing.T) {
 	}
 }
 
+// A link and an embed by name show the note of the project of the note that
+// holds them, not another project's of the same name; so do a view's
+// condition and the links of its rows (BUG-169).
+func TestPreview_OwnProjectFirst(t *testing.T) {
+	f := newNotesFixture(t)
+	f.seedNote(t, "a/squat.md", "---\ntitle: squat\ntags: [a]\n---\n\nThe squat of a.\n")
+	f.seedNote(t, "b/squat.md", "---\ntitle: Back squat\ntags: [b]\n---\n\nThe squat of b.\n")
+	f.seedNote(t, "b/day.md", "---\ntitle: Day\nexercise: \"[[squat]]\"\ntags: [b]\n---\n")
+	const md = `[[squat]]\n\n![[squat]]\n\n` +
+		"```view\\nfrom: b\\nwhere:\\n  - exercise contains [[squat]]\\ncolumns: [title, exercise]\\n```" + `\n`
+	r := f.doAuthRecorder(http.MethodPost, "/api/v1/preview", `{"path":"b/plan.md","markdown":"`+md+`"}`, nil)
+	if r.code != http.StatusOK || !strings.Contains(r.body, "The squat of b.") || strings.Contains(r.body, "The squat of a.") ||
+		strings.Contains(r.body, "a/squat") || !strings.Contains(r.body, `"path":"b/day.md"`) {
+		t.Errorf("preview from b = %d %s", r.code, r.body)
+	}
+	r = f.doAuthRecorder(http.MethodPost, "/api/v1/preview", `{"path":"a/plan.md","markdown":"[[squat]]\n\n![[squat]]\n"}`, nil)
+	if r.code != http.StatusOK || !strings.Contains(r.body, "The squat of a.") || strings.Contains(r.body, "b/squat") {
+		t.Errorf("preview from a = %d %s", r.code, r.body)
+	}
+	// A query names its project: its notes come first there too.
+	r = f.doAuthRecorder(http.MethodPost, "/api/v1/query", `{"project":"b","where":[{"field":"exercise","op":"contains","value":"[[squat]]"}]}`, nil)
+	if r.code != http.StatusOK || !strings.Contains(r.body, "b/day.md") {
+		t.Errorf("query in b = %d %s", r.code, r.body)
+	}
+}
+
 // A database with rows: {type: plan}: its index is not a row (no panel), a
 // new row gets type: plan.
 func TestDatabaseRows_REST(t *testing.T) {

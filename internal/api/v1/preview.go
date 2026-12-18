@@ -103,7 +103,7 @@ func (r *Router) handlePreview(w http.ResponseWriter, req *http.Request) {
 			Today:    time.Now(),
 			Schema:   r.viewSchema(p),
 			CanWrite: r.viewCanWrite(p),
-			Resolve:  previewResolver{r: r, p: p}.Resolve,
+			Resolve:  previewResolver{r: r, p: p}.resolveFrom,
 			Load:     r.viewLoad(p),
 		}
 		md, data = views.RenderNoteData(md, c, r.viewQuery(p))
@@ -148,13 +148,17 @@ type previewResolver struct {
 	r *Router
 	p authz.Principal
 	// note is the path of the note being rendered, when known: its own
-	// project's attachments come first for an `![[image]]`.
+	// project's notes and attachments come first for a name. Only the
+	// project counts: "p/" is enough.
 	note string
 }
 
 // Resolve translates `[[Note Title]]` into a vault path the principal may see,
 // or "" for unknown targets (rendered as a dangling link).
-func (pr previewResolver) Resolve(target string) string {
+func (pr previewResolver) Resolve(target string) string { return pr.resolveFrom(pr.note, target) }
+
+// resolveFrom is Resolve for a link of the note at from.
+func (pr previewResolver) resolveFrom(from, target string) string {
 	r := pr.r
 	if r.deps.Index == nil {
 		return ""
@@ -169,6 +173,15 @@ func (pr previewResolver) Resolve(target string) string {
 			return n.Path
 		}
 	}
+	// The index's own resolution, by title or by file name: [[IMP-124]] for
+	// p/docs/improvements/IMP-124.md, whose title says more. Backlinks, graph
+	// and lint count such a link, so the preview must not show it dangling
+	// (BUG-090), nor show another note than theirs: from's project comes
+	// first (BUG-169). A note the principal may not see leaves the link to
+	// the titles below.
+	if p := r.deps.Index.Resolve(from, target); p != "" && r.canSee(pr.p, p) {
+		return p
+	}
 	// A note inside a folder named target, by its title (the paths were
 	// tried above).
 	if rows, err := r.deps.Index.NotesByPrefix(target); err == nil {
@@ -177,13 +190,6 @@ func (pr previewResolver) Resolve(target string) string {
 				return n.Path
 			}
 		}
-	}
-	// The index's own resolution, by title or by file name: [[IMP-124]] for
-	// p/docs/improvements/IMP-124.md, whose title says more. Backlinks, graph
-	// and lint count such a link, so the preview must not show it dangling
-	// (BUG-090); a note the principal may not see stays dangling.
-	if p := r.deps.Index.Resolve(target); p != "" && r.canSee(pr.p, p) {
-		return p
 	}
 	// Fall back to a title scan via search — bounded result set. Resolve only to
 	// notes the principal may see, so a guest's preview of a public note renders

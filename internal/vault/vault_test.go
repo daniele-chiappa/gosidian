@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -296,6 +297,84 @@ func TestVault_RenameNote_FolderQualified(t *testing.T) {
 	}
 }
 
+// A rename rewrites a link by name only where it reaches the renamed note:
+// a note of b linking a's by path kept its own [[squat]] no longer, which
+// became a link to a's new name (BUG-169). Where another note answers the
+// new name, the link takes the path.
+func TestVault_RenameNote_SameNameInProjects(t *testing.T) {
+	v := newTestVault(t)
+	idx := openIndex(t)
+	write(t, v.Root, "a/squat.md", "# A")
+	write(t, v.Root, "b/squat.md", "# B")
+	write(t, v.Root, "b/lunge.md", "# B")
+	write(t, v.Root, "a/ref.md", "[[squat]] and [[a/squat]].")
+	write(t, v.Root, "b/ref.md", "[[squat]] and [[a/squat]].")
+	write(t, v.Root, "b/split.md", "# Split")
+	write(t, v.Root, "a/split ref.md", "[[split]].")
+	if err := v.ScanInto(idx); err != nil {
+		t.Fatal(err)
+	}
+	renames := []struct{ from, to, ref, want string }{
+		{"a/squat.md", "a/lunge.md", "a/ref.md", "[[lunge]] and [[a/lunge]]."},
+		{"", "", "b/ref.md", "[[squat]] and [[a/lunge]]."},
+		{"b/split.md", "b/ref2.md", "a/split ref.md", "[[ref2]]."},
+		{"b/ref2.md", "b/lunge2.md", "a/split ref.md", "[[lunge2]]."},
+		{"a/lunge.md", "a/deep.md", "a/ref.md", "[[deep]] and [[a/deep]]."},
+		{"b/lunge2.md", "b/new/deep.md", "a/split ref.md", "[[b/new/deep]]."},
+	}
+	for _, r := range renames {
+		if r.from != "" {
+			if _, err := v.RenameNote(idx, r.from, r.to); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ref, err := v.Load(r.ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(ref.Content); got != r.want {
+			t.Errorf("%s -> %s: %s = %q, want %q", r.from, r.to, r.ref, got, r.want)
+		}
+	}
+	outs, err := idx.Outlinks("a/split ref.md")
+	if err != nil || len(outs) != 1 || outs[0].TargetPath != "b/new/deep.md" {
+		t.Errorf("outlinks = %+v (%v)", outs, err)
+	}
+}
+
+// A note moved to another project keeps its links by name on the notes they
+// reached, where the new project has one of the same name (BUG-169).
+func TestVault_MoveNote_KeepsItsLinks(t *testing.T) {
+	v := newTestVault(t)
+	idx := openIndex(t)
+	write(t, v.Root, "a/hot.md", "# A")
+	write(t, v.Root, "a/log.md", "# A")
+	write(t, v.Root, "b/hot.md", "# B")
+	write(t, v.Root, "a/plan.md", "[[hot#Now|state]], [[log]], [[a/hot]], [[plan]], [[gone]], [[#x]] and `[[hot]]`.")
+	if err := v.ScanInto(idx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.MoveNote(idx, "a/plan.md", "b"); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := v.Load("b/plan.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(moved.Content), "[[a/hot#Now|state]], [[log]], [[a/hot]], [[plan]], [[gone]], [[#x]] and `[[hot]]`."; got != want {
+		t.Errorf("moved note = %q, want %q", got, want)
+	}
+	outs, err := idx.Outlinks("b/plan.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range outs {
+		if o.Target == "hot" || strings.HasPrefix(o.TargetPath, "b/hot") {
+			t.Errorf("a link of the moved note reaches %+v", o)
+		}
+	}
+}
+
 // A folder-qualified link to another note with the same name stays: renaming
 // proj/a/Old turned [[proj/b/Old]] into a link to nothing (BUG-115, S5-12).
 // A move to another folder gives the link the new path.
@@ -372,7 +451,10 @@ func TestRewriteWikiLinks(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := string(rewriteWikiLinks([]byte(tc.in), "old", "new", "d/old.md", "d/new.md"))
+			resolve := func(target string) string {
+				return map[string]string{"old": "d/old.md", "d/old": "d/old.md"}[target]
+			}
+			got := string(rewriteWikiLinks([]byte(tc.in), "old", "new", "d/old.md", "d/new.md", "d/", resolve))
 			if got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
@@ -406,6 +488,84 @@ func TestVault_MoveNote(t *testing.T) {
 	}
 	if n, _ := idx.Note("Inbox/task.md"); n != nil {
 		t.Errorf("old path still in index")
+	}
+}
+
+// Where a move puts a note (IMP-261): the folder it had comes along, unless
+// another is named.
+func TestVault_MoveTarget(t *testing.T) {
+	v := newTestVault(t)
+	for _, c := range []struct{ from, project, folder, want string }{
+		{"a/plans/x.md", "b", "", "b/plans/x.md"},
+		{"a/docs/bugs/x.html", " b ", " ", "b/docs/bugs/x.html"},
+		{"a/x.md", "b", "", "b/x.md"},
+		{"x.md", "b", "", "b/x.md"},
+		{"a/plans/x.md", "b", "/", "b/x.md"},
+		{"a/plans/x.md", "b", "docs/done", "b/docs/done/x.md"},
+		{"a/plans/x.md", "b", "/docs//done/", "b/docs/done/x.md"},
+		{"a/plans/x.md", "a", "", "a/plans/x.md"},
+		// The root of the vault: plans/ there would be a project.
+		{"a/plans/x.md", "", "", "x.md"},
+		{"a/plans/x.md", "", "/", "x.md"},
+	} {
+		if got, err := v.MoveTarget(c.from, c.project, c.folder); err != nil || got != c.want {
+			t.Errorf("MoveTarget(%q, %q, %q) = %q, %v, want %q", c.from, c.project, c.folder, got, err, c.want)
+		}
+	}
+	for _, c := range []struct{ from, project, folder, want string }{
+		{"a/../x.md", "b", "", "invalid source"},
+		{"a/x.md", "b/c", "", "invalid project"},
+		{"a/x.md", "..", "", "invalid project"},
+		{"a/x.md", "b", "../c", "invalid folder"},
+		{"a/x.md", "b", "docs/../../c", "invalid folder"},
+		{"a/x.md", "b", ".git", "invalid folder"},
+		{"a/x.md", "", "plans", "invalid folder"},
+	} {
+		if got, err := v.MoveTarget(c.from, c.project, c.folder); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("MoveTarget(%q, %q, %q) = %q, %v, want an error with %q", c.from, c.project, c.folder, got, err, c.want)
+		}
+	}
+}
+
+// The links to a note moved with its folder follow it, by path and by name.
+func TestVault_MoveNote_KeepsItsFolder(t *testing.T) {
+	v := newTestVault(t)
+	idx := openIndex(t)
+	write(t, v.Root, "a/plans/x.md", "# X")
+	write(t, v.Root, "a/ref.md", "[[a/plans/x]] and [[x|the plan]]")
+	write(t, v.Root, "b/README.md", "# B")
+	if err := v.ScanInto(idx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.MoveNote(idx, "a/plans/x.md", "b"); err != nil {
+		t.Fatal(err)
+	}
+	if exists(t, v.Root, "b/x.md") || !exists(t, v.Root, "b/plans/x.md") || exists(t, v.Root, "a/plans") {
+		t.Error("the note is not in b/plans alone")
+	}
+	ref, err := v.Load("a/ref.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(ref.Content), "[[b/plans/x]] and [[x|the plan]]"; got != want {
+		t.Errorf("ref = %q, want %q", got, want)
+	}
+	outs, err := idx.Outlinks("a/ref.md")
+	if err != nil || len(outs) != 2 {
+		t.Fatalf("outlinks = %+v (%v)", outs, err)
+	}
+	for _, o := range outs {
+		if o.TargetPath != "b/plans/x.md" {
+			t.Errorf("%q reaches %q", o.Target, o.TargetPath)
+		}
+	}
+	// A project that is not there is created, unless a new one may not have
+	// its name.
+	if _, err := v.MoveNote(idx, "b/plans/x.md", "con"); err == nil || !strings.Contains(err.Error(), "invalid project") {
+		t.Errorf("move to a project named con: %v", err)
+	}
+	if _, err := v.MoveNote(idx, "b/plans/x.md", "c"); err != nil || !exists(t, v.Root, "c/plans/x.md") {
+		t.Errorf("move to a new project: %v", err)
 	}
 }
 

@@ -122,9 +122,10 @@ func (x *exportFiles) inFolder(name, clean string) bool {
 	return err == nil
 }
 
-// rewrite is a note's content with its references to the vault's files
-// made relative to note (its name in the archive), and how many it changed.
-func (x *exportFiles) rewrite(note, content, format string) (string, int) {
+// rewrite is the content of the note at rel with its references to the
+// vault's files made relative to note (its name in the archive), and how
+// many it changed.
+func (x *exportFiles) rewrite(rel, note, content, format string) (string, int) {
 	n := 0
 	link := func(u string) string {
 		t := x.target(u)
@@ -144,7 +145,7 @@ func (x *exportFiles) rewrite(note, content, format string) (string, int) {
 		})
 		return content, n
 	}
-	res := previewResolver{r: x.r, p: x.p}
+	res := previewResolver{r: x.r, p: x.p, note: rel}
 	content = mdEmbedRe.ReplaceAllStringFunc(content, func(m string) string {
 		sub := mdEmbedRe.FindStringSubmatch(m)
 		target, alias := splitEmbed(sub[1])
@@ -231,7 +232,7 @@ func (r *Router) exportNote(w http.ResponseWriter, req *http.Request, rel string
 	h.Set("Cache-Control", "private, no-store")
 	if ok {
 		x := newExportFiles(r, principalFromContext(req), rel, path.Dir(rel)+"/", "")
-		if out, n := x.rewrite(base, string(content), format); n > 0 && len(x.order) > 0 {
+		if out, n := x.rewrite(rel, base, string(content), format); n > 0 && len(x.order) > 0 {
 			name := strings.TrimSuffix(base, path.Ext(base)) + ".zip"
 			h.Set("Content-Type", "application/zip")
 			h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))

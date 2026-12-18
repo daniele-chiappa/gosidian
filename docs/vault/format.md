@@ -76,6 +76,15 @@ backlinks, with the key it was written under, in the graph and in lint,
 and a rename rewrites it like a link in the body. A link resolves by path,
 by title or by file name alike in the index and in the web UI.
 
+A name may be in several projects (`README`, `log`). A link by title or by
+file name reaches the note of its own project first, by either, and only
+then another project's, the first by path: `[[squat]]` in a note of `gym`
+is `gym/squat.md`, whatever `archive/squat.md` is titled. A whole path
+comes before any name, so `[[archive/squat]]` reaches the other one, and
+`[[README]]` a `README.md` at the root of the vault, if there is one. A
+condition of `memory_query` with a `project` reads its links as a note of
+that project does.
+
 Full-text search reads a link as the words a reader sees: its alias, or
 else the linked note's file name and heading (`[[plans/2026-x|the plan]]`
 is searchable as "the plan", `[[docs/bugs#BUG-065]]` as "bugs BUG-065").

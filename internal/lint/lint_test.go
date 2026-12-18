@@ -474,17 +474,28 @@ func TestLint_StatusIncoherent_StatusFromTag(t *testing.T) {
 }
 
 // TestLint_StatusIncoherent_HintWhenBasenameIsTaken: the fix hint names the
-// bare [[basename]] only when it reaches the plan; with the same basename
-// in another project it names the vault path.
+// bare [[basename]] only when it reaches the plan; with another note of the
+// project by that title it names the vault path. The same basename in
+// another project is no matter: hot.md's link reaches its own (BUG-169).
 func TestLint_StatusIncoherent_HintWhenBasenameIsTaken(t *testing.T) {
 	l, v, idx := newTestLinter(t)
 	plan := "---\ntitle: r\ntype: plan\nstatus: in-progress\ntags: [type:plan]\n---\n\n# r\n"
 	seed(t, v, idx, "aaa/plans/roadmap.md", plan)
 	seed(t, v, idx, "proj/plans/roadmap.md", plan)
-	seed(t, v, idx, "proj/hot.md", "---\ntitle: hot\ntags: [proj, type:index]\n---\n\n## Active plans\n\n- [[roadmap]]\n")
+	const hot = "---\ntitle: hot\ntags: [proj, type:index]\n---\n\n## Active plans\n\n- [[roadmap]]\n"
+	seed(t, v, idx, "proj/hot.md", hot)
 
 	issues, err := l.Run(context.Background(), "proj", []string{"status-incoherent"}, "")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if len(issues) != 0 {
+		t.Fatalf("hot.md links the plan, got %+v", issues)
+	}
+
+	seed(t, v, idx, "proj/notes/road.md", "---\ntitle: roadmap\ntags: [proj]\n---\n\n# r\n")
+	seed(t, v, idx, "proj/hot.md", hot)
+	if issues, err = l.Run(context.Background(), "proj", []string{"status-incoherent"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(issues) != 1 || !strings.Contains(issues[0].FixHint, "[[proj/plans/roadmap]]") {

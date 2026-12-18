@@ -1033,7 +1033,7 @@ func checkStatusIncoherent(ctx context.Context, l *Linter, project string) ([]Is
 		// Hint the bare name only when it reaches this plan: another note
 		// can answer it first (a title, or the same basename elsewhere).
 		link := basenameNoExt(p.Path)
-		if l.index.Resolve(link) != p.Path {
+		if l.index.Resolve(hotPath, link) != p.Path {
 			link = strings.TrimSuffix(p.Path, filepath.Ext(p.Path))
 		}
 		issues = append(issues, Issue{

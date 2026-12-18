@@ -61,7 +61,7 @@ func TestMCP_RunTokenWritePaths(t *testing.T) {
 	refused("rename out of the folder", res)
 	res, _ = s.handleRenameNote(ctx, call(map[string]any{"from": "p/notes.md", "to": "p/kb/notes.md"}))
 	refused("rename into the folder", res)
-	res, _ = s.handleMoveNote(ctx, call(map[string]any{"path": "p/kb/b.md", "project": "p"}))
+	res, _ = s.handleMoveNote(ctx, call(map[string]any{"path": "p/kb/b.md", "project": "p", "folder": "/"}))
 	refused("move out of the folder", res)
 	res, _ = s.handleDelete(ctx, call(map[string]any{"path": "p/notes.md"}))
 	refused("delete outside", res)

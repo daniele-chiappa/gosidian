@@ -58,7 +58,7 @@ func boardIndex(t *testing.T) (*index.Index, Context) {
 		Schema: func(folder string) *dbschema.Schema {
 			return map[bool]*dbschema.Schema{true: schema}[folder == "p/tasks"]
 		},
-		Resolve: func(target string) string {
+		Resolve: func(_, target string) string {
 			if _, err := idx.Note(target + ".md"); err == nil {
 				return target + ".md"
 			}

@@ -1094,6 +1094,11 @@ var wikiLinkRegex = regexp.MustCompile(`\[\[([^\]]+)\]\]`)
 // caller to report or test). Wiki-link rewriting is best-effort:
 // basename-based matching covers the common case; fully-qualified targets
 // like [[folder/OldBase]] are caught when they end with the old basename.
+// A link by name is rewritten where it reaches the note, not where it is
+// another's of the same name, and takes the new path in place of the new
+// name where another note answers that (BUG-169). A note that changes
+// project keeps the links of its own that the new project would answer with
+// a note of its own: they take the path of the note they reached.
 func (v *Vault) RenameNoteRewriting(idx *index.Index, from, to string, rewrite func(path string) bool) ([]string, error) {
 	fromRel, err := v.Rel(from)
 	if err != nil {
@@ -1161,7 +1166,9 @@ func (v *Vault) RenameNoteRewriting(idx *index.Index, from, to string, rewrite f
 		if err != nil {
 			continue
 		}
-		newBody := rewriteWikiLinks(note.Content, oldBase, newBase, fromRel, toRel)
+		// The index still has the note under its old path.
+		resolve := func(target string) string { return idx.Resolve(b.Path, target) }
+		newBody := rewriteWikiLinks(note.Content, oldBase, newBase, fromRel, toRel, ownFolder(b.Path), resolve)
 		if !bytes.Equal(newBody, note.Content) {
 			if err := v.Save(b.Path, newBody); err != nil {
 				return rewritten, fmt.Errorf("rewrite %s: %w", b.Path, err)
@@ -1171,6 +1178,12 @@ func (v *Vault) RenameNoteRewriting(idx *index.Index, from, to string, rewrite f
 				_ = idx.Upsert(toIndexNote(updated))
 			}
 			rewritten = append(rewritten, b.Path)
+		}
+	}
+
+	if ownFolder(fromRel) != ownFolder(toRel) {
+		if err := v.keepLinks(idx, fromRel, toRel); err != nil {
+			return rewritten, fmt.Errorf("rewrite %s: %w", toRel, err)
 		}
 	}
 
@@ -1186,17 +1199,87 @@ func (v *Vault) RenameNoteRewriting(idx *index.Index, from, to string, rewrite f
 	return rewritten, nil
 }
 
+// ownFolder is the folder of the project of the note at rel, with its
+// slash, "" at the root of the vault.
+func ownFolder(rel string) string { return rel[:strings.IndexByte(rel, '/')+1] }
+
+// keepLinks rewrites the note moved to toRel from another project, so its
+// links by name go on reaching the notes they reached: a name the new
+// project has too takes the path of the note it named (BUG-169).
+func (v *Vault) keepLinks(idx *index.Index, fromRel, toRel string) error {
+	note, err := v.Load(toRel)
+	if err != nil {
+		return nil // as a referrer that cannot be read
+	}
+	body := replaceWikiLinks(note.Content, func(base string) string {
+		was := idx.Resolve(fromRel, base)
+		if was == "" || was == fromRel || idx.Resolve(toRel, base) == was {
+			return ""
+		}
+		return stripNoteExt(was)
+	})
+	if bytes.Equal(body, note.Content) {
+		return nil
+	}
+	return v.Save(toRel, body)
+}
+
 // rewriteWikiLinks returns a new body with every wiki-link pointing at
-// oldBase (or at the old full path) rewritten to newBase. Alias text, a
-// #heading or #^block fragment and a `\|` alias separator (the escape a
-// markdown table cell needs) are preserved. Links inside code fences and
-// inline code are left alone: the index does not count them as links
-// either. Targets outside the match set are left untouched.
-func rewriteWikiLinks(body []byte, oldBase, newBase, oldRel, newRel string) []byte {
+// oldBase (or at the old full path) rewritten to newBase. resolve is the
+// index's resolution for the note of the body, whose project's folder is
+// own, with the renamed note still under its old path: a link by name that
+// reaches another note stays, and one whose new name another note would
+// answer takes the new path. Targets outside the match set are left
+// untouched.
+func rewriteWikiLinks(body []byte, oldBase, newBase, oldRel, newRel, own string, resolve func(target string) string) []byte {
 	oldRelNoExt := stripNoteExt(oldRel)
 	newRelNoExt := stripNoteExt(newRel)
-	code := codeSpans(body)
+	// byName is the link by name to the renamed note, or its path when the
+	// name is not its own: the project's notes come before the others', and
+	// a path before any name.
+	byName := func(name string) string {
+		other := resolve(name)
+		if other == "" || other == oldRel {
+			return name
+		}
+		if strings.HasPrefix(newRel, own) && !strings.HasPrefix(other, own) && !strings.EqualFold(stripNoteExt(other), name) {
+			return name
+		}
+		return newRelNoExt
+	}
+	return replaceWikiLinks(body, func(base string) string {
+		switch {
+		case strings.EqualFold(base, oldRel), strings.EqualFold(base, oldRelNoExt):
+			return newRelNoExt
+		case strings.EqualFold(base, oldBase):
+			if resolve(base) == oldRel {
+				return byName(newBase)
+			}
+		case strings.HasSuffix(strings.ToLower(oldRelNoExt), "/"+strings.ToLower(base)):
+			// Folder-qualified target like [[sub/OldBase]] that names the
+			// renamed note: renaming proj/a/Old also turned [[proj/b/Old]],
+			// another note, into a link to nothing (BUG-115, S5-12). Moved
+			// to another folder, it takes the new path.
+			if resolve(base) != oldRel {
+				return ""
+			}
+			if path.Dir(oldRel) == path.Dir(newRel) {
+				return byName(base[:len(base)-len(oldBase)] + newBase)
+			}
+			return newRelNoExt
+		}
+		return ""
+	})
+}
 
+// replaceWikiLinks returns body with the target of each wiki-link replaced
+// by what replace gives for it (its part before the heading), "" to leave
+// the link as it is. Alias text, a #heading or #^block fragment and a `\|`
+// alias separator (the escape a markdown table cell needs) are preserved.
+// Links inside code fences and inline code are left alone: the index does
+// not count them as links either.
+func replaceWikiLinks(body []byte, replace func(base string) string) []byte {
+	code := codeSpans(body)
 	var out bytes.Buffer
 	last, c := 0, 0
 	for _, m := range wikiLinkRegex.FindAllSubmatchIndex(body, -1) {
@@ -1212,24 +1295,10 @@ func rewriteWikiLinks(body []byte, oldBase, newBase, oldRel, newRel string) []by
 		if i := strings.IndexByte(target, '#'); i >= 0 {
 			base, frag = target[:i], target[i:]
 		}
-
-		replacement := ""
-		switch {
-		case strings.EqualFold(base, oldBase):
-			replacement = newBase
-		case strings.EqualFold(base, oldRel), strings.EqualFold(base, oldRelNoExt):
-			replacement = newRelNoExt
-		case strings.HasSuffix(strings.ToLower(oldRelNoExt), "/"+strings.ToLower(base)):
-			// Folder-qualified target like [[sub/OldBase]] that names the
-			// renamed note: renaming proj/a/Old also turned [[proj/b/Old]],
-			// another note, into a link to nothing (BUG-115, S5-12). Moved
-			// to another folder, it takes the new path.
-			if path.Dir(oldRel) == path.Dir(newRel) {
-				replacement = base[:len(base)-len(oldBase)] + newBase
-			} else {
-				replacement = newRelNoExt
-			}
+		if base == "" {
+			continue // a heading of the note itself
 		}
+		replacement := replace(base)
 		if replacement == "" {
 			continue
 		}
@@ -1301,30 +1370,55 @@ func codeSpans(body []byte) [][2]int {
 	return spans
 }
 
-// MoveNoteRewriting moves a note from its current location to the given
-// target project: it computes the new vault-relative path
-// (<toProject>/<basename>) and delegates to RenameNoteRewriting, with
-// rewrite, which keeps the wiki-link rewrite and the reindex in one place.
-// An empty toProject moves the note to the vault root.
-func (v *Vault) MoveNoteRewriting(idx *index.Index, from, toProject string, rewrite func(path string) bool) ([]string, error) {
+// MoveTarget is the vault-relative path a move gives the note from in
+// toProject: its folder there is the one it had in its own project, or
+// folder when that is not empty ("/" is the project's root). An empty
+// toProject is the vault's root, where a note has no folder: one would be a
+// project. It looks at the names only, not at the disk.
+func (v *Vault) MoveTarget(from, toProject, folder string) (string, error) {
 	fromRel, err := v.Rel(from)
 	if err != nil {
-		return nil, fmt.Errorf("invalid source: %w", err)
+		return "", fmt.Errorf("invalid source: %w", err)
 	}
-	base := filepath.Base(fromRel)
-	target := base
-	if toProject = strings.TrimSpace(toProject); toProject != "" {
-		check := v.CheckProject
-		if st, err := os.Stat(filepath.Join(v.Root, toProject)); err == nil && st.IsDir() {
-			check = v.CheckExistingProject
+	dir, base := path.Split(fromRel)
+	toProject, folder = strings.TrimSpace(toProject), strings.TrimSpace(folder)
+	if toProject == "" {
+		if strings.Trim(folder, "/") != "" {
+			return "", errors.New("invalid folder: a note at the vault's root has none, name a project")
 		}
-		clean, err := check(toProject)
-		if err != nil {
-			return nil, fmt.Errorf("invalid project: %w", err)
-		}
-		target = clean + "/" + base
+		return base, nil
 	}
-	return v.RenameNoteRewriting(idx, fromRel, target, rewrite)
+	clean, err := v.CheckExistingProject(toProject)
+	if err != nil {
+		return "", fmt.Errorf("invalid project: %w", err)
+	}
+	if folder == "" {
+		_, folder, _ = strings.Cut(dir, "/")
+	}
+	target, err := v.Rel(clean + "/" + folder + "/" + base)
+	if err != nil {
+		return "", fmt.Errorf("invalid folder: %w", err)
+	}
+	return target, nil
+}
+
+// MoveNoteRewriting moves a note to another project, where MoveTarget puts
+// it, and delegates to RenameNoteRewriting, with rewrite, which keeps the
+// wiki-link rewrite and the reindex in one place. A project that is not there
+// is created, when its name may be a new one's.
+func (v *Vault) MoveNoteRewriting(idx *index.Index, from, toProject, folder string, rewrite func(path string) bool) ([]string, error) {
+	target, err := v.MoveTarget(from, toProject, folder)
+	if err != nil {
+		return nil, err
+	}
+	if project, _, ok := strings.Cut(target, "/"); ok {
+		if st, err := os.Stat(filepath.Join(v.Root, project)); err != nil || !st.IsDir() {
+			if _, err := v.CheckProject(project); err != nil {
+				return nil, fmt.Errorf("invalid project: %w", err)
+			}
+		}
+	}
+	return v.RenameNoteRewriting(idx, from, target, rewrite)
 }
 
 func toIndexNote(n *Note) index.NoteDoc {

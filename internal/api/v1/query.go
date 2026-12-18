@@ -73,8 +73,9 @@ func (r *Router) handleQuery(w http.ResponseWriter, req *http.Request) {
 		where = append(where, index.FieldCond{Field: c.Field, Op: c.Op, Values: values})
 	}
 	// Conditions on relations match through the links table (IMP-127
-	// iteration 2), the notes they name resolved for the reader.
-	where, err := index.ResolveLinkConds(where, previewResolver{r: r, p: principalFromContext(req)}.Resolve)
+	// iteration 2), the notes they name resolved for the reader, those of
+	// the project asked for first.
+	where, err := index.ResolveLinkConds(where, previewResolver{r: r, p: principalFromContext(req), note: strings.TrimSpace(body.Project) + "/"}.Resolve)
 	if err != nil {
 		WriteError(w, http.StatusBadRequest, CodeValidationFormat, err.Error())
 		return
@@ -116,7 +117,7 @@ func (r *Router) handleQuery(w http.ResponseWriter, req *http.Request) {
 		WriteError(w, http.StatusBadRequest, CodeValidationFormat, err.Error())
 		return
 	}
-	vc := views.Context{Schema: schemaOf, Resolve: previewResolver{r: r, p: p}.Resolve}
+	vc := views.Context{Schema: schemaOf, Resolve: previewResolver{r: r, p: p}.resolveFrom}
 	hits, total, err := views.RollupQuery(opts, schema, vc, r.deps.Index.Query, r.viewQuery(p))
 	if errors.Is(err, index.ErrBadQuery) {
 		WriteError(w, http.StatusBadRequest, CodeValidationFormat, err.Error())

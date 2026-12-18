@@ -78,7 +78,9 @@ for the full behaviour.
 
 The top-level folder structure is a configuration choice, not a
 limitation of the tool. Refactor freely: `memory_move_note` and
-`memory_rename_project` keep wiki-links from breaking, and a project
+`memory_rename_project` keep wiki-links from breaking (a note moved keeps
+its own links on the notes they reached: a name the new project has too
+[would reach its note](format.md), so the link takes the path), and a project
 renamed keeps the links to its attachments and its image and table notes
 too, in the notes the token may write. Views and databases name a
 project in their `from:` as text: update those by hand.

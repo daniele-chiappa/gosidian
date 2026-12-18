@@ -7,6 +7,13 @@ one, newest first, and do what each one says. MCP clients keep the tool list
 they read when they connected, so reconnect them after an upgrade to see new
 tools and arguments. The full notes of every release are in `CHANGELOG.md`.
 
+## 2.191.0 — A note moved keeps its folder
+
+- `memory_move_note` puts the note in the folder it had, where it put it
+  at the project's root: `a/plans/x.md` moved to `b` is `b/plans/x.md`.
+  An agent or a script that counted on the root passes `folder: "/"`. A
+  move that would leave the note where it is answers an error.
+
 ## 2.185.0 — A save kept through a power cut, a frontmatter after a byte order mark
 
 - The first start re-indexes the whole vault, once: a frontmatter after a

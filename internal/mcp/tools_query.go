@@ -71,8 +71,10 @@ func (s *Server) handleQuery(ctx context.Context, req mcp.CallToolRequest) (*mcp
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		// Conditions on relations match through the links table, the
-		// notes they name resolved within the token's scope.
-		if where, err = index.ResolveLinkConds(where, s.viewResolve(tok)); err != nil {
+		// notes they name resolved within the token's scope, those of the
+		// project asked for first.
+		from, resolve := strings.TrimSpace(req.GetString("project", ""))+"/", s.viewResolve(tok)
+		if where, err = index.ResolveLinkConds(where, func(target string) string { return resolve(from, target) }); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 	}

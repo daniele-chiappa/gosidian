@@ -374,7 +374,7 @@ func (r *Router) readRowFields(w http.ResponseWriter, req *http.Request, rel str
 	}
 	// The rollups of the row are computed with the reader's scope (IMP-127
 	// iteration 3), and shown read-only.
-	vc := views.Context{Schema: r.viewSchema(p), CanWrite: r.viewCanWrite(p), Resolve: previewResolver{r: r, p: p}.Resolve}
+	vc := views.Context{Schema: r.viewSchema(p), CanWrite: r.viewCanWrite(p), Resolve: previewResolver{r: r, p: p}.resolveFrom}
 	hits, total, err := views.RollupQuery(index.QueryOptions{
 		Folders: []string{schema.Source}, Paths: []string{rel}, Fields: names, Limit: 1,
 	}, schema, vc, r.deps.Index.Query, r.viewQuery(p))
@@ -465,13 +465,13 @@ func (r *Router) readRowViews(w http.ResponseWriter, req *http.Request, rel stri
 		Today:    time.Now(),
 		Schema:   r.viewSchema(p),
 		CanWrite: r.viewCanWrite(p),
-		Resolve:  previewResolver{r: r, p: p}.Resolve,
+		Resolve:  previewResolver{r: r, p: p}.resolveFrom,
 	}
 	resp.Database = schema.Path
 	for _, d := range views.RowViewsData(views.ComputeRowViews(schema.RowViews, c, r.viewQuery(p)), c) {
 		item := rowViewItem{Title: d.Title, View: d.View}
 		if r.deps.Renderer != nil {
-			if html, err := r.deps.Renderer.Render([]byte(d.Markdown), previewResolver{r: r, p: p}); err == nil {
+			if html, err := r.deps.Renderer.Render([]byte(d.Markdown), previewResolver{r: r, p: p, note: rel}); err == nil {
 				item.HTML = html
 			}
 		}

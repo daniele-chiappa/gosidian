@@ -60,7 +60,7 @@ func TestRelations_BacklinksAndOutlinks(t *testing.T) {
 
 func TestRelations_LinkConds(t *testing.T) {
 	idx := seedRelations(t)
-	resolve := idx.Resolve
+	resolve := func(target string) string { return idx.Resolve("", target) }
 	q := func(where ...FieldCond) []string {
 		t.Helper()
 		where, err := ResolveLinkConds(where, resolve)

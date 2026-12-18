@@ -75,7 +75,7 @@ func (r *Router) readCanvas(w http.ResponseWriter, req *http.Request, rel string
 		WriteJSON(w, http.StatusOK, resp)
 		return
 	}
-	pr := previewResolver{r: r, p: principalFromContext(req)}
+	pr := previewResolver{r: r, p: principalFromContext(req), note: c.Path}
 	resp.Content = string(canvas.Markdown(c.Path, cv, func(file string) string {
 		if p := r.canvasNote(pr, file); p != "" {
 			return "[[" + strings.TrimSuffix(p, ".md") + "]]"

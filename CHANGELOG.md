@@ -10,6 +10,58 @@ This file is the single source for per-release notes — each GitHub Release
 pulls its body from the matching section below. There are no separate
 `RELEASE_NOTES_*` files.
 
+## [2.191.0] — 2026-12-18 — "links and moves"
+
+A link by name now reaches the note of its own project, a note moved to
+another project keeps its folder, and the presets run plugins built again
+with BusyBox's and shadow's security fixes. The first start resolves the
+links again, with nothing to index again; an agent or a script that moves
+notes reads [upgrading](docs/upgrading.md) first. This release covers
+2.190.4 too, which was not published on its own.
+
+### Security
+- **The presets on the plugins of 18 December**
+  ([deployment](docs/deployment.md#presets)): docling 0.5.11, images
+  0.2.9, chat 0.5.9, database 0.6.9, storage 0.2.11, pi 0.4.9, exec
+  0.1.12, preview 0.1.9 and notify 0.3.2 are their images built again
+  with BusyBox 1.37.0-r35 (CVE-2026-124747, high: `wget` resuming a
+  download from an FTP server, which no plugin runs) and, in docling,
+  shadow 1:4.17.5 (CVE-2026-150246, high: `usermod`, which the image never
+  runs). The plugins' code is the same, and their manifests change in
+  version and SHA only: the rag preset accepts docling's, images' and
+  chat's new ones by itself, as before, and the others wait for
+  `gosidian plugin accept --pending`. gosidian's own image already has
+  BusyBox 1.37.0-r35.
+
+### Changed
+- **A note moved to another project keeps its folder**:
+  `memory_move_note` put it at the project's root, and a plan in `plans/`
+  took a `memory_rename_note` to go back there, its links rewritten twice.
+  `a/plans/x.md` moved to `b` is now `b/plans/x.md`; the new `folder`
+  names another folder of the project, `/` its root. At the vault's root a
+  note has no folder, as before. A move that would leave the note where it
+  is says so, instead of recording a rename
+  ([tools](docs/mcp/tools.md), [upgrading](docs/upgrading.md)).
+
+### Fixed
+- **A link by name reaches the note of its own project**: with a `squat`
+  in two projects, `[[squat]]` and `![[squat]]` went to the first of the
+  two in the index, whichever project the link was in: the page showed
+  and embedded another project's note, and backlinks, graph, lint and the
+  conditions of views counted it. `README`, `hot` or `log` are in every
+  project. The project's notes now come first, by title or by file name,
+  then the others', by path; a whole path reaches what it did
+  ([format](docs/vault/format.md)). A note written later takes the links
+  of its project at once, without a restart. The links are resolved again
+  at the first start, with nothing to index again: on a test vault of
+  30,776 notes, 1,056 links of 77,327 change note, each to its own
+  project's.
+- **A rename leaves alone the links to another note of the same name**: a
+  note that linked the renamed one by its path, and its own project's note
+  of that name as `[[squat]]`, had both rewritten. A link by name whose new
+  name another note answers now takes the path, and so do the links of a
+  note moved to a project that has notes of those names.
+
 ## [2.190.3] — 2026-12-17 — "dependency fixes"
 
 Security updates of what gosidian is built with and of two plugins of the

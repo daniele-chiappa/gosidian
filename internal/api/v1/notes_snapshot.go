@@ -59,7 +59,7 @@ func (r *Router) createSnapshot(w http.ResponseWriter, req *http.Request, rel st
 			This:    views.ThisOf(rel, note.Content),
 			Today:   now,
 			Schema:  r.viewSchema(p),
-			Resolve: previewResolver{r: r, p: p}.Resolve,
+			Resolve: previewResolver{r: r, p: p}.resolveFrom,
 			Load:    r.viewLoad(p),
 		}
 		frozen, st = views.Freeze(note.Content, c, r.viewQuery(p))

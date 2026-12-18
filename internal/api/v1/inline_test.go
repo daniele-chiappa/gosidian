@@ -40,7 +40,7 @@ func TestInlineImages(t *testing.T) {
 	p := authz.Principal{Role: webauth.RoleOwner}
 
 	md := "![[x.png]]\n\nlink [[note]] and ![alt](/vault-files/attachments/x.png)\n"
-	out := r.inlineImages(md, "markdown", p)
+	out := r.inlineImages("", md, "markdown", p)
 	if n := strings.Count(out, "data:image/png;base64,"); n != 2 {
 		t.Errorf("markdown: want 2 inlined images, got %d:\n%s", n, out)
 	}
@@ -52,13 +52,13 @@ func TestInlineImages(t *testing.T) {
 	}
 
 	html := `<p><img src="/vault-files/attachments/x.png" alt="a"></p>`
-	outH := r.inlineImages(html, "html", p)
+	outH := r.inlineImages("", html, "html", p)
 	if !strings.Contains(outH, "data:image/png;base64,") || strings.Contains(outH, "/vault-files/") {
 		t.Errorf("html image not inlined:\n%s", outH)
 	}
 
 	// Unresolvable reference is left untouched (no broken data: URI).
-	if got := r.inlineImages("![[nope.png]]", "markdown", p); got != "![[nope.png]]" {
+	if got := r.inlineImages("", "![[nope.png]]", "markdown", p); got != "![[nope.png]]" {
 		t.Errorf("unresolvable embed should be untouched, got %q", got)
 	}
 }
@@ -107,7 +107,7 @@ func TestInlineImages_RefusesNonImageAndOutsideAttachments(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			out := r.inlineImages(tc.content, tc.format, p)
+			out := r.inlineImages("", tc.content, tc.format, p)
 			if out != tc.content {
 				t.Errorf("reference must be left untouched, got:\n%s", out)
 			}
@@ -145,7 +145,7 @@ func TestInlineImages_DeniesUnauthorizedPrincipal(t *testing.T) {
 	// which a guest may not read, so canSee denies.
 	guest := authz.Principal{Role: webauth.RoleGuest}
 	md := "![alt](/vault-files/attachments/x.png)"
-	if out := r.inlineImages(md, "markdown", guest); out != md {
+	if out := r.inlineImages("", md, "markdown", guest); out != md {
 		t.Errorf("guest must not inline, got:\n%s", out)
 	}
 }

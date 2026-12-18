@@ -287,11 +287,15 @@ from the version button in the web UI, as `valid_version` does.
 - `memory_delete(path)` — with the server's trash on, the note goes to
   the trash (`trash_id` in the result) and is restored from the web UI's
   trash, as one deleted there; without it, it is removed
-- `memory_rename_note(from, to)`, `memory_move_note(from, to_project)` —
+- `memory_rename_note(from, to)`, `memory_move_note(path, project, folder?)` —
   the links to the note are rewritten in the notes the token may write
   (`rewritten`), each recorded as an update in its name; the notes of
   projects it may not write keep the old link, and are only counted
-  (`not_rewritten`, with a notice)
+  (`not_rewritten`, with a notice). A link by name to another note of the
+  same name stays as it is. A note moved keeps its folder
+  (`a/plans/x.md` goes to `b/plans/x.md`); `folder` names another one in
+  the project, `/` its root. Moved to the vault's root (`project: ""`),
+  it loses the folder, which there would be a project
 - `memory_ask(project, question, urgency?, context?)` — append a
   structured `### OQ-NNN` block to `<project>/docs/open-questions.md`
   without formatting it by hand

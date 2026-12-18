@@ -155,7 +155,7 @@ func TestTranslateBase_Filters(t *testing.T) {
 		if c.warn == "" && joined != "" || !strings.Contains(joined, c.warn) {
 			t.Errorf("%s: warnings %q, want %q", c.filters, v.Warnings, c.warn)
 		}
-		resolveAny := func(string) string { return "p/some-note.md" }
+		resolveAny := func(_, _ string) string { return "p/some-note.md" }
 		if _, err := Parse(v.Spec, Context{This: ThisFields("p/x.base", nil), Resolve: resolveAny}); err != nil {
 			t.Errorf("%s: does not parse: %v\n%s", c.filters, err, v.Spec)
 		}

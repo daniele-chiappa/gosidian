@@ -226,15 +226,16 @@ func (s *Server) registerTools() {
 	), s.handleDelete)
 
 	s.impl.AddTool(mcp.NewTool("memory_rename_note",
-		mcp.WithDescription("Rename a note. Updates the index and rewrites wiki-links in the other notes that referenced the old name and that the token may write (rewritten); notes in projects it may not write keep the old link, and are only counted (not_rewritten). Both the source and destination paths must be inside the token's scope."),
+		mcp.WithDescription("Rename a note, rewriting the wiki-links to it in the notes the token may write (rewritten); notes in projects it may not write keep the old link, and are only counted (not_rewritten). Both paths must be inside the token's scope."),
 		mcp.WithString("from", mcp.Required(), mcp.Description("Current vault-relative path of the note.")),
 		mcp.WithString("to", mcp.Required(), mcp.Description("New vault-relative path. The .md extension is added if missing.")),
 	), s.handleRenameNote)
 
 	s.impl.AddTool(mcp.NewTool("memory_move_note",
-		mcp.WithDescription("Move a note to a different project, rewriting wiki-links as memory_rename_note does. Both the current and target locations must be inside the token's scope."),
+		mcp.WithDescription("Move a note to another project, in the same folder, rewriting wiki-links as memory_rename_note does. Both paths must be inside the token's scope."),
 		mcp.WithString("path", mcp.Required(), mcp.Description("Current vault-relative path of the note.")),
-		mcp.WithString("project", mcp.Required(), mcp.Description("Destination project name. Empty string moves the note to the vault root.")),
+		mcp.WithString("project", mcp.Required(), mcp.Description("Destination project. Empty string: the vault root, without the folder.")),
+		mcp.WithString("folder", mcp.Description("Another folder in the project; '/' is its root.")),
 	), s.handleMoveNote)
 
 	s.impl.AddTool(mcp.NewTool("memory_create_project",
@@ -1285,9 +1286,7 @@ func (s *Server) handleMoveNote(ctx context.Context, req mcp.CallToolRequest) (*
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	// Trimmed as MoveNoteRewriting trims it: the move, its authorization,
-	// lock, audit and event name the same path.
-	project := strings.TrimSpace(req.GetString("project", ""))
+	project, folder := req.GetString("project", ""), req.GetString("folder", "")
 	fromRel, err := s.vault.Rel(from)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("invalid path", err), nil
@@ -1295,11 +1294,13 @@ func (s *Server) handleMoveNote(ctx context.Context, req mcp.CallToolRequest) (*
 	if _, errRes := s.authorizeWrite(ctx, fromRel); errRes != nil {
 		return errRes, nil
 	}
-	// Compute destination and check scope on the target side as well.
-	base := fromRel[strings.LastIndexByte(fromRel, '/')+1:]
-	dest := base
-	if project != "" {
-		dest = project + "/" + base
+	// The move, its authorization, lock, audit and event name the same path.
+	dest, err := s.vault.MoveTarget(fromRel, project, folder)
+	if err != nil {
+		return mcp.NewToolResultErrorFromErr("move failed", err), nil
+	}
+	if dest == fromRel {
+		return mcp.NewToolResultErrorf("%q is there already: name another project, or a folder", fromRel), nil
 	}
 	tok, errRes := s.authorizeWrite(ctx, dest)
 	if errRes != nil {
@@ -1313,7 +1314,7 @@ func (s *Server) handleMoveNote(ctx context.Context, req mcp.CallToolRequest) (*
 	mine, others := s.referrers(tok, fromRel)
 	var rewritten []string
 	err = s.underLock(append([]string{fromRel, dest}, mine...), func() (err error) {
-		if rewritten, err = s.vault.MoveNoteRewriting(s.index, fromRel, project, inSet(mine)); err != nil {
+		if rewritten, err = s.vault.MoveNoteRewriting(s.index, fromRel, project, folder, inSet(mine)); err != nil {
 			return err
 		}
 		s.auditWrite(ctx, audit.ActionRename, fromRel, dest, 0)

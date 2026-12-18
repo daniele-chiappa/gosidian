@@ -25,7 +25,7 @@ var (
 // Markdown `![[X]]` and `![](/vault-files/Y)` become `![](data:...)`; HTML
 // `<img src="/vault-files/Z">` becomes `src="data:..."`. Unresolvable refs are
 // left untouched.
-func (r *Router) inlineImages(content, format string, p authz.Principal) string {
+func (r *Router) inlineImages(note, content, format string, p authz.Principal) string {
 	if r.deps.Vault == nil {
 		return content
 	}
@@ -40,7 +40,7 @@ func (r *Router) inlineImages(content, format string, p authz.Principal) string 
 	}
 	// Markdown: resolve ![[embed]] first (needs vault/index resolution), then
 	// plain ![](/vault-files/...) URLs.
-	res := previewResolver{r: r, p: p}
+	res := previewResolver{r: r, p: p, note: note}
 	content = mdEmbedRe.ReplaceAllStringFunc(content, func(m string) string {
 		sub := mdEmbedRe.FindStringSubmatch(m)
 		target, alias := splitEmbed(sub[1])

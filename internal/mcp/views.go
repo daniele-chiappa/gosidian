@@ -107,12 +107,12 @@ func (s *Server) embedsHint(tok *auth.Token, rel string, content []byte, how str
 	return fmt.Sprintf("%d embed(s) here (![[note#Heading]]), not included: %s to see the text they include, its views computed for this note", n, how)
 }
 
-// viewResolve resolves a link target of a view to a note the token may
-// read, "" otherwise.
-func (s *Server) viewResolve(tok *auth.Token) func(target string) string {
+// viewResolve resolves a link target of a view, as the note at from links
+// it, to a note the token may read, "" otherwise.
+func (s *Server) viewResolve(tok *auth.Token) func(from, target string) string {
 	filter, hidden := buildProjectsFilter(nil, tok.ProjectList()), s.hiddenPaths()
-	return func(target string) string {
-		p := s.index.Resolve(target)
+	return func(from, target string) string {
+		p := s.index.Resolve(from, target)
 		if p == "" || !tok.AllowsPath(p) || !filter.matches(p) || hidden(p) {
 			return ""
 		}

@@ -105,7 +105,7 @@ func (r *Router) calendarRows(p authz.Principal, rel string, content []byte) cal
 		Today:    time.Now(),
 		Schema:   r.viewSchema(p),
 		CanWrite: r.viewCanWrite(p),
-		Resolve:  previewResolver{r: r, p: p}.Resolve,
+		Resolve:  previewResolver{r: r, p: p}.resolveFrom,
 	}
 	return views.CalendarRows(c, r.viewQuery(p))
 }

@@ -102,7 +102,7 @@ func BenchmarkUpsert_UnresolvedLinks(b *testing.B) {
 // which made the cost of a write grow with the vault (BUG-121).
 func TestResolveQueriesUseIndexes(t *testing.T) {
 	idx := openTest(t)
-	scan := regexp.MustCompile(`\bSCAN (notes|links)\b`)
+	scan := regexp.MustCompile(`\bSCAN (notes|links|n|l)\b`)
 	keys := noteKeys("p/wiki/a0001_img/001.md", "001", "An image of the article")
 	inboundArgs := make([]any, len(keys))
 	for k, key := range keys {
@@ -113,9 +113,9 @@ func TestResolveQueriesUseIndexes(t *testing.T) {
 		args             []any
 	}{
 		{"path", qNoteByPath, "sqlite_autoindex_notes_1", []any{"p/a.md"}},
-		{"title", qNoteByTitle, "notes_title_lower", []any{"a"}},
-		{"name", qNoteByName, "notes_name", []any{"a.md", "%/a.md", "a.md"}},
-		{"inbound", inboundQuery(len(keys)), "links_target_key", inboundArgs},
+		{"title", qNoteByTitle, "notes_title_lower", []any{"a", "p/", "p/"}},
+		{"name", qNoteByName, "notes_name", []any{"a.md", "%/a.md", "a.md", "p/", "p/"}},
+		{"inbound", inboundQuery(len(keys)), "links_target_key", append(inboundArgs, "p/", "p/", "p/", "p/")},
 	} {
 		rows, err := idx.db.Query(`EXPLAIN QUERY PLAN `+q.sql, q.args...)
 		if err != nil {
@@ -169,7 +169,7 @@ func TestNoteKeys_CoverEveryTargetThatResolves(t *testing.T) {
 	}
 	resolved := 0
 	for _, target := range targets {
-		p := idx.Resolve(target)
+		p := idx.Resolve("", target)
 		if p == "" {
 			continue
 		}
@@ -237,7 +237,7 @@ func TestOpen_MigratesV5Index(t *testing.T) {
 	if s := stampOf(t, idx, "p/kept.md"); s.Hash != "" {
 		t.Errorf("migrated note has a hash: %+v", s)
 	}
-	if p := idx.Resolve("KEPT"); p != "p/kept.md" {
+	if p := idx.Resolve("", "KEPT"); p != "p/kept.md" {
 		t.Errorf("[[KEPT]] resolves to %q after the migration, want p/kept.md", p)
 	}
 	upsert(t, idx, "p/later.md", "later", "# l")
@@ -263,7 +263,7 @@ func TestOpen_FillsKeysOfRowsWrittenWithout(t *testing.T) {
 		t.Fatal(err)
 	}
 	idx = reopen(t, idx, path)
-	if p := idx.Resolve("OLD"); p != "p/old.md" {
+	if p := idx.Resolve("", "OLD"); p != "p/old.md" {
 		t.Errorf("[[OLD]] resolves to %q, want p/old.md", p)
 	}
 	upsert(t, idx, "p/later.md", "later", "# l")

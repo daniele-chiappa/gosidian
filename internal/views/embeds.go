@@ -70,7 +70,7 @@ func findEmbeds(lines []string, self string, c Context) []*embedLine {
 		if target == "" || c.Resolve == nil {
 			continue
 		}
-		p := c.Resolve(target)
+		p := c.Resolve(self, target)
 		if p == "" || !strings.EqualFold(path.Ext(p), ".md") || p == self {
 			continue
 		}
@@ -91,10 +91,7 @@ func ExpandEmbeds(body []byte, agent bool, c Context) ([]byte, string) {
 		return body, ""
 	}
 	body = persistedEmbedRe.ReplaceAll(body, []byte("\n"))
-	self := ""
-	if p := c.This["path"]; len(p) > 0 {
-		self = p[0]
-	}
+	self := c.note()
 	lines := strings.Split(string(body), "\n")
 	embeds := findEmbeds(lines, self, c)
 	h := sha256.New()
@@ -212,10 +209,7 @@ func CountEmbeds(body []byte, c Context) int {
 	if c.Load == nil || !bytes.Contains(body, []byte("![[")) {
 		return 0
 	}
-	self := ""
-	if p := c.This["path"]; len(p) > 0 {
-		self = p[0]
-	}
+	self := c.note()
 	n := 0
 	for _, e := range findEmbeds(strings.Split(string(body), "\n"), self, c) {
 		if e != nil {

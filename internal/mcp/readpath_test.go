@@ -292,6 +292,59 @@ func TestMoveNote_ProjectTrimmed(t *testing.T) {
 	}
 }
 
+// A move keeps the note's folder (IMP-261): a plan moved landed at the
+// project's root, and took a rename to go back in plans/. folder names
+// another, inside the project only, whatever the token writes.
+func TestMoveNote_Folder(t *testing.T) {
+	s, _, dir := newTestServer(t)
+	createAll(t, s, map[string]string{"a/plans/x.md": "# X\n", "b/y.md": "# Y\n"})
+	move := func(args map[string]any) *mcplib.CallToolResult {
+		t.Helper()
+		res, err := s.handleMoveNote(context.Background(), call(args))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	from := "a/plans/x.md"
+	for _, c := range []struct {
+		args map[string]any
+		want string
+	}{
+		{map[string]any{"project": "b"}, "b/plans/x.md"},
+		{map[string]any{"project": "b", "folder": "docs/done"}, "b/docs/done/x.md"},
+		{map[string]any{"project": "a", "folder": "/"}, "a/x.md"},
+		{map[string]any{"project": "b", "folder": ""}, "b/x.md"},
+		{map[string]any{"project": "b", "folder": "plans"}, "b/plans/x.md"},
+		{map[string]any{"project": ""}, "x.md"},
+	} {
+		c.args["path"] = from
+		var got struct {
+			To string `json:"to"`
+		}
+		decodeResult(t, move(c.args), &got)
+		if got.To != c.want {
+			t.Fatalf("%v: to = %q, want %q", c.args, got.To, c.want)
+		}
+		if _, err := os.Stat(filepath.Join(dir, c.want)); err != nil {
+			t.Fatalf("%v: %v", c.args, err)
+		}
+		from = c.want
+	}
+	for want, args := range map[string]map[string]any{
+		"there already":  {"path": "b/y.md", "project": "b"},
+		"invalid folder": {"path": "b/y.md", "project": "b", "folder": "../a"},
+		"name a project": {"path": "b/y.md", "project": "", "folder": "plans"},
+	} {
+		if msg := expectError(t, move(args)); !strings.Contains(msg, want) {
+			t.Errorf("%v: %q, want %q", args, msg, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "b", "y.md")); err != nil {
+		t.Errorf("a refused move took the note: %v", err)
+	}
+}
+
 // A note at the vault's root is in no project, even for a flags file that
 // names the empty project.
 func TestInProjects_RootIsInNone(t *testing.T) {

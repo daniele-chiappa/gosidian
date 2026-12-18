@@ -539,6 +539,9 @@ func noteKeys(p string, titles ...string) []string {
 // whose target contained the note's name, a scan whose matches grew with
 // the vault (every 001.md retried every link with 001 in it), made writing
 // thousands of notes with links that never resolve quadratic (BUG-121).
+//
+// The links of the note's own project that another project's note answered
+// resolve again too: the note comes first for them (BUG-169).
 func resolveInbound(tx prepTx, notePath string, titles ...string) error {
 	keys := noteKeys(notePath, titles...)
 	// A note always has its path as a key, but an empty IN () would fail
@@ -546,43 +549,49 @@ func resolveInbound(tx prepTx, notePath string, titles ...string) error {
 	if len(keys) == 0 {
 		return nil
 	}
-	args := make([]any, len(keys))
+	args := make([]any, len(keys), len(keys)+4)
 	for k, key := range keys {
 		args[k] = key
 	}
-	_, _, err := reresolveLinks(tx, inboundQuery(len(keys)), args...)
+	own := ownFolder(notePath)
+	_, _, err := reresolveLinks(tx, inboundQuery(len(keys)), append(args, own, own, own, own)...)
 	return err
 }
 
-// inboundQuery selects, for reresolveLinks, the unresolved links whose
-// target_key is one of n keys. The test on target_path is written so that
-// no index serves it: with a few keys the planner went for links_target_path
-// instead, and read every unresolved link of the vault.
+// inboundQuery selects, for reresolveLinks, the links whose target_key is
+// one of n keys and that are unresolved, or go from the folder given (four
+// times, after the keys; "" for none) to a note outside it. The test on
+// target_path is written so that no index serves it: with a few keys the
+// planner went for links_target_path instead, and read every unresolved
+// link of the vault. CROSS JOIN keeps the links first.
 func inboundQuery(n int) string {
-	return `SELECT rowid, target, COALESCE(target_path, '') FROM links
-		WHERE target_key IN (` + placeholders(n) + `)
-		AND COALESCE(target_path, '') = ''`
+	return `SELECT l.rowid, l.target, COALESCE(l.target_path, ''), n.path
+		FROM links l CROSS JOIN notes n ON n.id = l.src_id
+		WHERE l.target_key IN (` + placeholders(n) + `)
+		AND (COALESCE(l.target_path, '') = ''
+			OR (substr(l.target_path, 1, length(?)) <> ? AND substr(n.path, 1, length(?)) = ?))`
 }
 
 // reresolveLinks runs resolveTarget again, through tx, on the links the
-// query selects (rowid, target, and target_path, empty for none) and stores
-// the result, NULL when the target reaches no note, where it differs from
-// what the link had: an unresolved link that stays so costs no write. Each
-// target is resolved once: the notes do not change inside tx. It returns
-// how many links the query gave, and the last one's rowid.
+// query selects (rowid, target, target_path, empty for none, and the path
+// of the note that holds the link) and stores the result, NULL when the
+// target reaches no note, where it differs from what the link had: an
+// unresolved link that stays so costs no write. Each target is resolved
+// once per project: the notes do not change inside tx. It returns how many
+// links the query gave, and the last one's rowid.
 func reresolveLinks(tx prepTx, query string, args ...any) (int, int64, error) {
 	rows, err := tx.Query(query, args...)
 	if err != nil {
 		return 0, 0, err
 	}
 	type link struct {
-		rowid       int64
-		target, was string
+		rowid             int64
+		target, was, from string
 	}
 	var links []link
 	for rows.Next() {
 		var l link
-		if err := rows.Scan(&l.rowid, &l.target, &l.was); err != nil {
+		if err := rows.Scan(&l.rowid, &l.target, &l.was, &l.from); err != nil {
 			rows.Close()
 			return 0, 0, err
 		}
@@ -592,12 +601,13 @@ func reresolveLinks(tx prepTx, query string, args ...any) (int, int64, error) {
 	if err := rows.Err(); err != nil {
 		return 0, 0, err
 	}
-	resolved := map[string]string{}
+	resolved := map[[2]string]string{}
 	for _, l := range links {
-		now, ok := resolved[l.target]
+		key := [2]string{ownFolder(l.from), l.target}
+		now, ok := resolved[key]
 		if !ok {
-			now = resolveTarget(tx, l.target)
-			resolved[l.target] = now
+			now = resolveTarget(tx, l.from, l.target)
+			resolved[key] = now
 		}
 		if now == l.was {
 			continue
@@ -745,7 +755,7 @@ func upsertTx(tx prepTx, e Extracted, resolve bool) error {
 		if resolve {
 			// Read through tx: it sees this note's new row, so a link to
 			// the note itself (by path, title or basename) resolves too.
-			targetPath = nullable(resolveTarget(tx, l.Target))
+			targetPath = nullable(resolveTarget(tx, n.Path, l.Target))
 		}
 		if _, err := tx.Exec(`INSERT INTO links(src_id, target, target_key, target_path, alias, field) VALUES(?,?,?,?,?,?)`,
 			id, l.Target, targetKey(l.Target), targetPath, l.Alias, nullable(l.Field)); err != nil {
@@ -811,17 +821,24 @@ func (i *Index) Delete(path string) error {
 	// note may answer them, as the note's new path does in a rename, which
 	// indexes the new path before deleting the old one. Clearing them left
 	// them unresolved until the next boot (BUG-081).
-	if _, _, err := reresolveLinks(tx, `SELECT rowid, target, target_path FROM links WHERE target_path = ?`, path); err != nil {
+	if _, _, err := reresolveLinks(tx, `SELECT l.rowid, l.target, l.target_path, n.path
+		FROM links l CROSS JOIN notes n ON n.id = l.src_id WHERE l.target_path = ?`, path); err != nil {
 		return err
 	}
 	return sqlTx.Commit()
 }
 
-// Resolve returns the note path the index links target to, or "" when the
-// target reaches no note: the resolution of the links table.
-func (i *Index) Resolve(target string) string {
-	return resolveTarget(prepDB{i.stmts}, target)
+// Resolve returns the note path the index links target to from the note at
+// from, or "" when the target reaches no note: the resolution of the links
+// table. Of from only the project counts: "p/_" resolves as a note of p
+// would, "" as one of no project.
+func (i *Index) Resolve(from, target string) string {
+	return resolveTarget(prepDB{i.stmts}, from, target)
 }
+
+// ownFolder is the folder of the project of the note at p, with its slash:
+// "a/" for a/b/c.md, "" for a note at the root of the vault.
+func ownFolder(p string) string { return p[:strings.IndexByte(p, '/')+1] }
 
 // rowQuerier is what resolveTarget reads through: the database, or the
 // transaction of an Upsert, which sees the note being written.
@@ -833,16 +850,24 @@ type rowQuerier interface {
 // index (TestResolveQueriesUseIndexes): they run for the links of every
 // write, and a scan of notes there made each write cost more as the vault
 // grew (BUG-121). notes_title_lower serves the title, notes_name the file
-// name, which the basename match needs before its LIKE.
+// name, which the basename match needs before its LIKE. Of the notes that
+// match, the first by path, those in the folder given last (twice) before
+// the others: every note is in "".
 const (
 	qNoteByPath  = `SELECT path FROM notes WHERE path = ?`
-	qNoteByTitle = `SELECT path FROM notes WHERE lower(title) = lower(?) LIMIT 1`
-	qNoteByName  = `SELECT path FROM notes WHERE name = ? AND (lower(path) LIKE ? ESCAPE '\' OR lower(path) = ?) ORDER BY path LIMIT 1`
+	qNoteByTitle = `SELECT path FROM notes WHERE lower(title) = lower(?)
+		ORDER BY substr(path, 1, length(?)) = ? DESC, path LIMIT 1`
+	qNoteByName = `SELECT path FROM notes WHERE name = ? AND (lower(path) LIKE ? ESCAPE '\' OR lower(path) = ?)
+		ORDER BY substr(path, 1, length(?)) = ? DESC, path LIMIT 1`
 )
 
-// resolveTarget maps a [[wiki-link]] target to a note path.
-// Matches by exact path, title (case-insensitive), or basename (case-insensitive).
-func resolveTarget(q rowQuerier, target string) string {
+// resolveTarget maps the target of a [[wiki-link]] in the note at from to a
+// note path. Matches by exact path, title (case-insensitive), or basename
+// (case-insensitive). A title or a basename reaches the notes of from's
+// project first, by either, then the other projects' (BUG-169): names such
+// as README or log are in every project, and the link went to the first of
+// them all.
+func resolveTarget(q rowQuerier, from, target string) string {
 	// [[note#heading]] links to a heading INSIDE the note (Obsidian
 	// semantics): resolve the path part, the fragment is presentation-level.
 	// Without this strip every fragment link stayed unresolved — invisible to
@@ -866,9 +891,14 @@ func resolveTarget(q rowQuerier, target string) string {
 		}
 	}
 	// 2. title match
+	own := ownFolder(from)
+	var elsewhere string // the first match in another project
 	var got string
-	if err := q.QueryRow(qNoteByTitle, t).Scan(&got); err == nil {
-		return got
+	if err := q.QueryRow(qNoteByTitle, t, own, own).Scan(&got); err == nil {
+		if strings.HasPrefix(got, own) {
+			return got
+		}
+		elsewhere = got
 	}
 	// 3. basename match across note extensions (.md before .html). "_" and
 	// "%" are literal characters in a link target, so they are escaped for
@@ -880,11 +910,16 @@ func resolveTarget(q rowQuerier, target string) string {
 	likeT := likeEscaper.Replace(lowerT)
 	lastT := lowerT[strings.LastIndexByte(lowerT, '/')+1:]
 	for _, e := range noteExts {
-		if err := q.QueryRow(qNoteByName, lastT+e, "%/"+likeT+e, lowerT+e).Scan(&got); err == nil {
-			return got
+		if err := q.QueryRow(qNoteByName, lastT+e, "%/"+likeT+e, lowerT+e, own, own).Scan(&got); err == nil {
+			if strings.HasPrefix(got, own) {
+				return got
+			}
+			if elsewhere == "" {
+				elsewhere = got
+			}
 		}
 	}
-	return ""
+	return elsewhere
 }
 
 func nullable(s string) any {
@@ -926,7 +961,8 @@ func (i *Index) resolveLinksAfter(after int64) (int, int64, error) {
 	}
 	defer sqlTx.Rollback()
 	n, last, err := reresolveLinks(newPrepTx(sqlTx, i.stmts),
-		`SELECT rowid, target, COALESCE(target_path, '') FROM links WHERE rowid > ? ORDER BY rowid LIMIT ?`, after, resolveChunk)
+		`SELECT l.rowid, l.target, COALESCE(l.target_path, ''), n.path
+		FROM links l CROSS JOIN notes n ON n.id = l.src_id WHERE l.rowid > ? ORDER BY l.rowid LIMIT ?`, after, resolveChunk)
 	if err != nil {
 		return 0, 0, err
 	}

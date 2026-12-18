@@ -40,10 +40,7 @@ type BoardState struct {
 
 // computeBoard computes the board block src of the note in c.
 func computeBoard(src string, c Context, q QueryFunc) (*Result, error) {
-	note := ""
-	if p := c.This["path"]; len(p) > 0 {
-		note = p[0]
-	}
+	note := c.note()
 	project, _, ok := strings.Cut(note, "/")
 	if !ok {
 		return nil, fmt.Errorf("board: the block of %q is in no project", note)
