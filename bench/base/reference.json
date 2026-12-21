@@ -79,12 +79,12 @@
     {
       "name": "tools/list, full (bytes)",
       "metric": "surface.tools_list_bytes_full",
-      "ref": 83672
+      "ref": 83743
     },
     {
       "name": "tools/list, core (bytes)",
       "metric": "surface.tools_list_bytes_core",
-      "ref": 23207
+      "ref": 23278
     },
     {
       "name": "Bootstrap of the project (bytes)",
@@ -242,7 +242,7 @@
     {
       "name": "Web UI, first load (bytes sent)",
       "metric": "spa.bytes",
-      "ref": 129257,
+      "ref": 129260,
       "target": 200000
     },
     {
@@ -1072,6 +1072,27 @@
       "metrics": [
         "surface.tools_full",
         "surface.tools_core",
+        "surface.tools_list_bytes_full",
+        "surface.tools_list_bytes_core"
+      ]
+    },
+    {
+      "set": "2026-12-19",
+      "why": "v2.194.0: the first load from 129,257 bytes sent to 129,260 with no code of its own changed: index.css the same, index.js the same but the content hashes in the names of the chunks it loads apart, which compress a few bytes more or less from a build to the next (v2.193.0 measured 129,250). The guard of main at df139a09 on 2026-12-19, at a load of 2.66: only this number past its limit",
+      "from": [
+        "base-2026-12-19-df139a09.json"
+      ],
+      "metrics": [
+        "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-12-19",
+      "why": "IMP-265, a token speaks as its account in a discussion: memory_discussion's description, and those of its as and for, say so, taking tools/list from 83,672 bytes to 83,743 and its core from 23,207 to 23,278. The guard of the lab's image at 616c8eb2 on 2026-12-19 (its times, worse everywhere at a busy hour, are not moved); a cost the user accepted on 2026-12-19",
+      "from": [
+        "base-2026-12-19-616c8eb2.json"
+      ],
+      "metrics": [
         "surface.tools_list_bytes_full",
         "surface.tools_list_bytes_core"
       ]

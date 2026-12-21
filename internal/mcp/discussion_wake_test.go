@@ -2,14 +2,18 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gosidian/gosidian/internal/authz"
 	"github.com/gosidian/gosidian/internal/discussion"
 	"github.com/gosidian/gosidian/internal/pipeline"
+	"github.com/gosidian/gosidian/internal/projects"
 	"github.com/gosidian/gosidian/internal/server/events"
+	"github.com/gosidian/gosidian/internal/webauth"
 )
 
 const wakeTeam = "---\ntitle: squadra\ntype: team\n---\n\n```team\ncoordinator: capo\napprovers: [alice]\nroles:\n" +
@@ -45,8 +49,15 @@ func (f *fakeAgent) promptsOf(role string) []string {
 
 func wakeServer(t *testing.T, block string, answer func(role string) string) (*Server, *fakeAgent) {
 	t.Helper()
-	s, e := pipelineServer(t)
 	agent := &fakeAgent{prompts: map[string][]string{}, answer: answer}
+	return wakeServerWith(t, block, agent), agent
+}
+
+// wakeServerWith is a project with the team, its pipeline and the
+// discussion p/rag.md, whose roles' executor is agent.
+func wakeServerWith(t *testing.T, block string, agent pipeline.Type) *Server {
+	t.Helper()
+	s, e := pipelineServer(t)
 	e.Types().Register("fake.run", agent)
 	ctx := context.Background()
 	for path, content := range map[string]string{
@@ -58,7 +69,7 @@ func wakeServer(t *testing.T, block string, answer func(role string) string) (*S
 			t.Fatalf("create %s: %v %+v", path, err, res)
 		}
 	}
-	return s, agent
+	return s
 }
 
 func waitDiscussionFor(t *testing.T, s *Server, ok func(discussion.Page) bool) discussion.Page {
@@ -269,4 +280,155 @@ func readNote(t *testing.T, s *Server, rel string) string {
 		t.Fatal(err)
 	}
 	return string(n.Content)
+}
+
+// sessionAgent keeps sessions, as agent-run/1 says: it takes the setting
+// session, and gives back the session it kept.
+type sessionAgent struct {
+	mu  sync.Mutex
+	got []string
+	n   int
+}
+
+func (a *sessionAgent) Takes(path ...string) bool { return len(path) == 1 && path[0] == "session" }
+
+func (a *sessionAgent) Run(_ context.Context, _ *pipeline.Env, with map[string]any) (any, error) {
+	prompt, _ := with["prompt"].(string)
+	_, after, _ := strings.Cut(prompt, `You are the role "`)
+	role, _, _ := strings.Cut(after, `"`)
+	given, _ := with["session"].(string)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.got = append(a.got, role+"="+given)
+	id := given
+	if given == "new" {
+		a.n++
+		id = fmt.Sprintf("s-%s-%d", role, a.n)
+	}
+	return map[string]any{"text": "Ok da " + role + ".", "session": map[string]any{"id": id, "resumed": given != "new", "kept": true}}, nil
+}
+
+func (a *sessionAgent) calls() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.got...)
+}
+
+// An executor that keeps sessions resumes, for each role, the session of
+// its last answer in the discussion; a role's first answer starts one.
+func TestDiscussion_SessionResumed(t *testing.T) {
+	agent := &sessionAgent{}
+	s := wakeServerWith(t, "limits: {cooldown: 0s}\n", agent)
+	ctx := context.Background()
+	n := 0
+	post := func(text string) {
+		t.Helper()
+		if _, _, err := s.DiscussionPost(ctx, "bob", false, "p/rag.md", text, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		n += 2
+		waitDiscussionFor(t, s, func(p discussion.Page) bool { return len(p.Messages) >= n })
+	}
+	post("@dev ciao")
+	post("@capo e tu?")
+	post("@dev ancora")
+	post("@dev e poi?")
+	if got := strings.Join(agent.calls(), " "); got != "dev=new capo=new dev=s-dev-1 dev=s-dev-1" {
+		t.Errorf("the sessions given: %s", got)
+	}
+}
+
+// tellNode records what the pipelines of a mention are given.
+type tellNode struct {
+	mu   sync.Mutex
+	seen []map[string]any
+}
+
+func (n *tellNode) Run(_ context.Context, env *pipeline.Env, _ map[string]any) (any, error) {
+	trig, _ := env.Scope["trigger"].(map[string]any)
+	n.mu.Lock()
+	n.seen = append(n.seen, trig)
+	n.mu.Unlock()
+	return map[string]any{"ok": true}, nil
+}
+
+func (n *tellNode) told() []map[string]any {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]map[string]any(nil), n.seen...)
+}
+
+// A message may mention any account that reads the project, and the
+// project's pipelines on mention tell the people it mentions: not its
+// author, not a role, not an account that does not read the project, and
+// not who has the discussion open in sight.
+func TestDiscussion_MentionTells(t *testing.T) {
+	s, _ := wakeServer(t, "limits: {cooldown: 0s}\n", func(role string) string { return "Fatto, @carol." })
+	if err := s.projects.Set("p", projects.Flags{UsePipelines: true, Visibility: projects.VisibilityPrivate}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.projects.SetMember("p", "u-carol", "read"); err != nil {
+		t.Fatal(err)
+	}
+	s.SetAccounts(func() []Account {
+		return []Account{
+			{Name: "alice", Principal: authz.Principal{UserID: "u-alice", Role: webauth.RoleOwner}},
+			{Name: "bob", Principal: authz.Principal{UserID: "u-bob", Role: webauth.RoleOwner}},
+			{Name: "carol", Principal: authz.Principal{UserID: "u-carol", Role: webauth.RoleMember}},
+			{Name: "dave", Principal: authz.Principal{UserID: "u-dave", Role: webauth.RoleMember}},
+		}
+	})
+	tell := &tellNode{}
+	s.pipelines.Types().Register("fake.tell", tell)
+	ctx := context.Background()
+	if res, err := s.handleCreate(ctx, call(map[string]any{"path": "p/pipelines/mentions.md",
+		"content": "---\ntitle: Mentions\ntype: pipeline\n---\n\n```pipeline\ntrigger: {on: discussion, events: [mention]}\nnodes:\n  - {id: tell, use: fake.tell}\n```\n"})); err != nil || res.IsError {
+		t.Fatalf("create: %v %+v", err, res)
+	}
+	page, err := s.DiscussionRead(ctx, "bob", true, "p/rag.md", "", 0)
+	if err != nil || strings.Join(page.Members, ",") != "alice,bob,carol" {
+		t.Fatalf("the members the web UI may mention: %v %v", page.Members, err)
+	}
+	m, wake, err := s.DiscussionPost(ctx, "bob", true, "p/rag.md", "Ciao @carol e @dave, e anche @bob.", "", "high")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(m.To, ",") != "carol,bob" || strings.Join(wake.(DiscussionWake).Told, ",") != "carol" {
+		t.Fatalf("to %v, told %+v", m.To, wake)
+	}
+	waitFor := func(n int) []map[string]any {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if got := tell.told(); len(got) >= n {
+				return got
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("the mention pipeline ran %d times, not %d", len(tell.told()), n)
+		return nil
+	}
+	got := waitFor(1)[0]
+	if got["event"] != "mention" || fmt.Sprint(got["tell"]) != "[carol]" || got["title"] != "bob mentioned you: Il RAG in due" ||
+		got["text"] != "Ciao @carol e @dave, e anche @bob." || got["priority"] != "high" || got["discussion"] != "p/rag.md" {
+		t.Errorf("the mention's input: %+v", got)
+	}
+	// An agent's answer that mentions carol tells her too.
+	if _, wake, _ := s.DiscussionPost(ctx, "bob", true, "p/rag.md", "@dev rispondi a carol.", "", ""); len(wake.(DiscussionWake).Told) != 0 {
+		t.Errorf("a message that mentions only a role tells nobody: %+v", wake)
+	}
+	got = waitFor(2)[1]
+	if fmt.Sprint(got["tell"]) != "[carol]" || got["title"] != "dev mentioned you: Il RAG in due" || got["priority"] != "normal" {
+		t.Errorf("the agent's mention: %+v", got)
+	}
+	// carol has it open in sight: no notice.
+	if err := s.DiscussionSeen(ctx, "carol", "p/rag.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, wake, _ := s.DiscussionPost(ctx, "bob", true, "p/rag.md", "@carol ci sei?", "", ""); len(wake.(DiscussionWake).Told) != 0 {
+		t.Errorf("carol is looking: %+v", wake)
+	}
+	if err := s.DiscussionSeen(ctx, "carol", "p/none.md"); err == nil {
+		t.Error("seen: a note that is no discussion")
+	}
 }

@@ -2,7 +2,9 @@ package jobs
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"math"
 	"time"
 )
@@ -109,6 +111,27 @@ func (s *Store) IdemSpend(prefix string, since time.Time) (Spend, error) {
 		AND s.finished >= ? AND (s.cost_usd > 0 OR s.tokens > 0)`,
 		prefix, prefix+"\xff", ms(since), ms(since)).Scan(&sp.CostUSD, &sp.Tokens, &sp.Steps)
 	return sp, err
+}
+
+// LastIdemSession is the session the newest step of the runs whose
+// idempotency key starts with prefix kept (its output's session, as
+// agent-run/1 gives it, with kept true), "" for none: the session of a
+// role's last answer in a discussion, which its next one resumes.
+func (s *Store) LastIdemSession(prefix string) (string, error) {
+	if prefix == "" {
+		return "", nil
+	}
+	var id sql.NullString
+	err := s.db.QueryRow(`SELECT json_extract(s.output, '$.session.id')
+		FROM runs r JOIN steps s ON s.run_id = r.id
+		WHERE r.idem_key >= ? AND r.idem_key < ? AND s.status = ?
+		AND CASE WHEN json_valid(s.output) THEN json_extract(s.output, '$.session.kept') = 1 ELSE 0 END
+		ORDER BY s.finished DESC LIMIT 1`,
+		prefix, prefix+"\xff", string(Done)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id.String, err
 }
 
 // LastIdem is when the newest run whose idempotency key starts with prefix

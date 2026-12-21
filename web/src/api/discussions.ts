@@ -35,6 +35,8 @@ export interface DiscussionPage {
   /** The accounts at level 100 the discussion names, and those that wrote in it lately. */
   moderators?: string[]
   people?: string[]
+  /** The accounts that read the project: a message may mention them too, and tells them. */
+  members?: string[]
   wake: string
   resident?: string[]
   /** When each resident role last waited on the discussion. */
@@ -43,6 +45,8 @@ export interface DiscussionPage {
   next?: string
   more?: boolean
   you?: DiscussionAuthor
+  /** Each message's Markdown as HTML, by its id, as the server renders a note's: sanitize it before showing it. */
+  html?: Record<string, string>
 }
 
 export async function fetchDiscussion(
@@ -62,6 +66,8 @@ export interface DiscussionWake {
   woke?: string[]
   held?: Record<string, string>
   paused?: string
+  /** The people the message mentions whom the project's pipelines tell on the phone. */
+  told?: string[]
   /** What the message's command did: the task it created, or why it failed. */
   command?: { kind: string; task?: string; error?: string }
 }
@@ -70,17 +76,23 @@ export async function postDiscussion(
   path: string,
   text: string,
   opts: { replyTo?: string; priority?: string } = {},
-): Promise<{ message: DiscussionMessage; wake?: DiscussionWake }> {
-  const { data } = await client.post<{ message: DiscussionMessage; wake?: DiscussionWake }>(
-    '/discussions',
-    {
-      path,
-      text,
-      reply_to: opts.replyTo ?? '',
-      priority: opts.priority ?? '',
-    },
-  )
+): Promise<{ message: DiscussionMessage; wake?: DiscussionWake; html?: Record<string, string> }> {
+  const { data } = await client.post<{
+    message: DiscussionMessage
+    wake?: DiscussionWake
+    html?: Record<string, string>
+  }>('/discussions', {
+    path,
+    text,
+    reply_to: opts.replyTo ?? '',
+    priority: opts.priority ?? '',
+  })
   return data
+}
+
+/** Says the discussion is open in sight: a mention does not tell the person on the phone for a while. */
+export async function markDiscussionSeen(path: string): Promise<void> {
+  await client.post('/discussions', { path, seen: true })
 }
 
 export async function setDiscussionStatus(

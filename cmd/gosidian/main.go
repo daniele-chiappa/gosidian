@@ -757,6 +757,17 @@ func main() {
 		}
 		return authz.Principal{UserID: u.ID, Role: u.Role, Restricted: u.Restricted}, true
 	})
+	// The people a discussion may mention and tell: the enabled accounts
+	// that read its project (IMP-265).
+	mcpServer.SetAccounts(func() []mcpsrv.Account {
+		var out []mcpsrv.Account
+		for _, u := range webauthStore.ListUsers() {
+			if u.Enabled() {
+				out = append(out, mcpsrv.Account{Name: u.Username, Principal: authz.Principal{UserID: u.ID, Role: u.Role, Restricted: u.Restricted}})
+			}
+		}
+		return out
+	})
 	// MCP write handlers publish on the SSE hub so SPA subscribers
 	// see external-tab + agent edits in real time.
 	mcpServer.SetEvents(eventsHub)

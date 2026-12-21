@@ -1,24 +1,32 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import enUI from '@catalogs/ui.en.json'
 
-const api = vi.hoisted(() => ({ fetch: vi.fn(), post: vi.fn(), status: vi.fn() }))
+const api = vi.hoisted(() => ({ fetch: vi.fn(), post: vi.fn(), status: vi.fn(), seen: vi.fn() }))
 vi.mock('@/api/discussions', () => ({
   fetchDiscussion: api.fetch,
   postDiscussion: api.post,
   setDiscussionStatus: api.status,
+  markDiscussionSeen: api.seen,
 }))
 const sse = vi.hoisted(() => ({ listeners: new Map<string, (p: unknown) => void>() }))
 vi.mock('@/composables/useSSE', () => ({
   useSSE: () => ({ on: (topic: string, fn: (p: unknown) => void) => sse.listeners.set(topic, fn) }),
 }))
+// A spy around the real sanitizer: happy-dom does not run DOMPurify
+// faithfully (tests/e2e/sanitize.local.spec.ts checks it in a browser).
+vi.mock('@/components/domain/sanitizePreview', async (orig) => {
+  const real = await orig<typeof import('@/components/domain/sanitizePreview')>()
+  return { ...real, sanitizePreviewHtml: vi.fn(real.sanitizePreviewHtml) }
+})
 vi.mock('plancia', async (orig) => ({
   ...(await orig<typeof import('plancia')>()),
   useWindowsStore: () => ({ open: vi.fn(), identify: vi.fn() }),
 }))
 
 import MarkdownPreview from '@/components/domain/MarkdownPreview.vue'
+import { sanitizePreviewHtml } from '@/components/domain/sanitizePreview'
 import { hasDiscussion, splitViews } from '@/components/views/segments'
 
 const html =
@@ -53,6 +61,10 @@ function page(over: Record<string, unknown> = {}) {
   }
 }
 
+// Every block mounted, unmounted after its test: a block left mounted
+// would keep its signal of presence going.
+const mounted: VueWrapper[] = []
+
 async function mountDiscussion() {
   const w = mount(MarkdownPreview, {
     props: { html, notePath: 'p/rag.md' },
@@ -62,6 +74,7 @@ async function mountDiscussion() {
     expect(w.find('[data-discussion-status], [role="alert"]').exists()).toBe(true),
   )
   await flushPromises()
+  mounted.push(w)
   return w
 }
 
@@ -70,7 +83,12 @@ describe('DiscussionBlock (IMP-265)', () => {
     api.fetch.mockReset()
     api.post.mockReset()
     api.status.mockReset()
+    api.seen.mockReset()
+    api.seen.mockResolvedValue(undefined)
     sse.listeners.clear()
+  })
+  afterEach(() => {
+    for (const w of mounted.splice(0)) if (!w.vm.$.isUnmounted) w.unmount()
   })
 
   it('cuts a ```discussion block out of the note', () => {
@@ -187,5 +205,110 @@ describe('DiscussionBlock (IMP-265)', () => {
       w.find('[data-discussion-pause], [data-discussion-open], [data-discussion-close]').exists(),
     ).toBe(false)
     expect(w.find('[data-discussion-form]').exists()).toBe(true)
+  })
+
+  it('says while in sight that the discussion is open, offers the members of the project and says whom a mention told', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const visibility = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState')
+    let state = 'visible'
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+    try {
+      api.fetch.mockResolvedValue(page({ members: ['alice', 'bob', 'carol'] }))
+      const w = await mountDiscussion()
+      expect(api.seen).toHaveBeenCalledWith('p/rag.md')
+      expect(api.seen).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(60_000)
+      expect(api.seen).toHaveBeenCalledTimes(2)
+      // Out of sight, no signal; back in sight, one at once.
+      state = 'hidden'
+      vi.advanceTimersByTime(60_000)
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(api.seen).toHaveBeenCalledTimes(2)
+      state = 'visible'
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(api.seen).toHaveBeenCalledTimes(3)
+      // The members of the project may be mentioned, but the person.
+      expect(
+        w.findAll('[data-discussion-mention]').map((b) => b.attributes('data-discussion-mention')),
+      ).toEqual(['capo', 'dev', 'alice', 'bob', 'carol'])
+      await w.find('[data-discussion-text]').setValue('@carol guarda qui')
+      api.post.mockResolvedValue({
+        wake: { told: ['carol'] },
+        message: {
+          id: '20261218-104300.000-c3d4',
+          at: '2026-12-18T10:43:00Z',
+          author: 'alice',
+          person: true,
+          level: 100,
+          to: ['carol'],
+          text: '@carol guarda qui',
+        },
+      })
+      await w.find('[data-discussion-form]').trigger('submit')
+      await flushPromises()
+      expect(w.find('[data-discussion-wake]').text()).toBe('Notice for: carol.')
+      w.unmount()
+      vi.advanceTimersByTime(120_000)
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(api.seen).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+      if (visibility) Object.defineProperty(document, 'visibilityState', visibility)
+      else delete (document as unknown as Record<string, unknown>).visibilityState
+    }
+  })
+
+  it("shows a message's Markdown as the server made it HTML, sanitized; without it, the text", async () => {
+    api.fetch.mockResolvedValue(
+      page({
+        messages: [
+          {
+            id: '20261218-104205.123-a1b2',
+            at: '2026-12-18T10:42:05Z',
+            author: 'dev',
+            level: 50,
+            text: '**Due** archivi in [[piano]]',
+          },
+          {
+            id: '20261218-104300.000-c3d4',
+            at: '2026-12-18T10:43:00Z',
+            author: 'capo',
+            level: 75,
+            text: '*testo* semplice',
+          },
+        ],
+        html: {
+          '20261218-104205.123-a1b2':
+            '<p><strong>Due</strong> archivi in <a class="wikilink" data-preview-path="p/piano.md" href="/notes/p/piano.md">piano</a></p>',
+        },
+      }),
+    )
+    const w = await mountDiscussion()
+    const [first, second] = w.findAll('[data-discussion-messages] li')
+    const md = first!.find('.gosidian-discussion__text.is-markdown')
+    expect(md.find('strong').text()).toBe('Due')
+    expect(md.find('a[data-preview-path="p/piano.md"]').exists()).toBe(true)
+    expect(sanitizePreviewHtml).toHaveBeenCalledWith(
+      expect.stringContaining('<strong>Due</strong>'),
+    )
+    expect(second!.find('.is-markdown').exists()).toBe(false)
+    expect(second!.find('.gosidian-discussion__text').text()).toBe('*testo* semplice')
+    await w.find('[data-discussion-text]').setValue('- uno')
+    api.post.mockResolvedValue({
+      message: {
+        id: '20261218-104400.000-e5f6',
+        at: '2026-12-18T10:44:00Z',
+        author: 'alice',
+        person: true,
+        level: 100,
+        text: '- uno',
+      },
+      html: { '20261218-104400.000-e5f6': '<ul><li>uno</li></ul>' },
+    })
+    await w.find('[data-discussion-form]').trigger('submit')
+    await flushPromises()
+    expect(w.findAll('[data-discussion-messages] li')[2]!.find('.is-markdown li').text()).toBe(
+      'uno',
+    )
   })
 })

@@ -40,6 +40,7 @@
     "send_failed": "Il messaggio non è stato inviato.",
     "status_failed": "Lo stato non è cambiato.",
     "woke": "Svegliati: {roles}.",
+    "told": "Avviso per: {people}.",
     "held": "{role} non svegliato: {why}.",
     "paused_at": "In pausa al limite {limit}.",
     "listening": "in ascolto",

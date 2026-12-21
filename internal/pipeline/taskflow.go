@@ -184,6 +184,16 @@ func takes(t Type, path ...string) bool {
 	return true
 }
 
+// declares says whether a node type says it has the setting at path: a
+// plugin's, from its accepted manifest. Unlike takes, a type that says
+// nothing has no such setting.
+func declares(t Type, path ...string) bool {
+	if s, ok := t.(interface{ Takes(path ...string) bool }); ok {
+		return s.Takes(path...)
+	}
+	return false
+}
+
 // matchPath says whether a file of the repository is under a path of a
 // role or task: a folder ends with /, anything else is a file or a glob.
 func matchPath(pattern, file string) bool {

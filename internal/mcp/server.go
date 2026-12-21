@@ -205,6 +205,10 @@ type Server struct {
 	// discussionListen holds when each resident role of a discussion last
 	// waited on it (IMP-265), for the web UI.
 	discussionListen sync.Map
+	// discussionSeen holds when each person last had a discussion open in
+	// the web UI (listenKey(path, person)): a mention does not tell who
+	// is looking at it.
+	discussionSeen sync.Map
 	// boardLocks are the locks of the boards of cards, by note (lockBoard,
 	// IMP-216).
 	boardLocks sync.Map
@@ -259,6 +263,9 @@ type Server struct {
 	// see effectiveToken (BUG-055). nil (tests, deployments without web
 	// accounts) leaves the token's own scope as the only gate.
 	principalResolver func(userID string) (authz.Principal, bool)
+	// accounts lists the enabled web accounts, for the people a discussion
+	// may mention (those that read its project); nil, none.
+	accounts func() []Account
 	// oauthChallenge is the WWW-Authenticate value advertised on 401 when the
 	// OAuth authorization server is enabled (carries resource_metadata so
 	// clients can discover it); empty falls back to the plain realm.
@@ -351,6 +358,18 @@ func (s *Server) SetAccessTokenResolver(fn func(plaintext string) (*auth.Token, 
 // request to what that account may currently read and write (BUG-055).
 func (s *Server) SetPrincipalResolver(fn func(userID string) (authz.Principal, bool)) {
 	s.principalResolver = fn
+}
+
+// Account is an enabled web account: its name and its authz principal.
+type Account struct {
+	Name      string
+	Principal authz.Principal
+}
+
+// SetAccounts installs the list of the enabled web accounts: a discussion
+// may mention, and tell, those that read its project (IMP-265).
+func (s *Server) SetAccounts(fn func() []Account) {
+	s.accounts = fn
 }
 
 // SetOAuthChallenge sets the WWW-Authenticate value sent on 401 responses

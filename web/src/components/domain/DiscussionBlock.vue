@@ -4,12 +4,16 @@
  * (IMP-265): its topic, status and who takes part, with their levels; its
  * messages, kept up to date as the server writes them; a field to write
  * with a priority and a reply; the buttons that pause, open and close it
- * for the chair's level. The server writes the messages, a note per day.
+ * for the chair's level. The server writes the messages, a note per day,
+ * and gives each one's Markdown as HTML, shown as a note's once sanitized.
+ * While the page is in sight it tells the server, every minute, that the
+ * discussion is open: a mention then does not reach the person's phone.
  */
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   fetchDiscussion,
+  markDiscussionSeen,
   postDiscussion,
   setDiscussionStatus,
   type DiscussionMessage,
@@ -17,6 +21,7 @@ import {
   type DiscussionWake,
 } from '@/api/discussions'
 import { errorText } from '@/api/errors'
+import { sanitizePreviewHtml } from './sanitizePreview'
 import { useExtraCatalog } from '@/composables/useExtraCatalog'
 import { useSSE } from '@/composables/useSSE'
 
@@ -33,6 +38,14 @@ const replyTo = ref<DiscussionMessage | null>(null)
 const busy = ref(false)
 const limit = ref(50)
 const woke = ref<DiscussionWake | null>(null)
+// The messages' HTML, sanitized, by their ids.
+const html = ref<Record<string, string>>({})
+function keepHtml(more?: Record<string, string>) {
+  if (!more) return
+  const next = { ...html.value }
+  for (const [id, h] of Object.entries(more)) next[id] = sanitizePreviewHtml(h)
+  html.value = next
+}
 
 // A resident role listens while its last wait is younger than a wait's
 // longest (55 s) and a margin.
@@ -48,6 +61,7 @@ const wakeNote = computed(() => {
   if (w.woke?.length) parts.push(t('discussion.woke', { roles: w.woke.join(', ') }))
   for (const [role, why] of Object.entries(w.held ?? {}))
     parts.push(t('discussion.held', { role, why }))
+  if (w.told?.length) parts.push(t('discussion.told', { people: w.told.join(', ') }))
   if (w.paused) parts.push(t('discussion.paused_at', { limit: w.paused }))
   if (w.command?.error) parts.push(t('discussion.command_failed', { error: w.command.error }))
   else if (w.command?.task) parts.push(t('discussion.task_created', { task: w.command.task }))
@@ -73,6 +87,7 @@ const mentionable = computed(() => [
     ...(page.value?.approvers ?? []),
     ...(page.value?.moderators ?? []),
     ...(page.value?.people ?? []),
+    ...(page.value?.members ?? []).filter((n) => n !== you.value?.name),
   ]),
 ])
 
@@ -128,6 +143,7 @@ async function load() {
     if (mine !== gen) return
     page.value = p
     messages.value = p.messages ?? []
+    keepHtml(p.html)
   } catch (e) {
     if (mine === gen) error.value = errorText(e, t, t('discussion.load_failed'))
   }
@@ -141,6 +157,7 @@ async function readOn() {
   const last = messages.value.at(-1)?.id
   try {
     const next = await fetchDiscussion(props.notePath, last, 200)
+    keepHtml(next.html)
     merge(next.messages ?? [])
   } catch (e) {
     error.value = errorText(e, t, t('discussion.load_failed'))
@@ -152,6 +169,29 @@ watch(
   () => void load(),
   { immediate: true },
 )
+
+// The server counts the person as looking for 2 minutes after a signal:
+// one a minute while the page is in sight, and one when it comes back.
+const SEEN_MS = 60_000
+let seenTimer: ReturnType<typeof setInterval> | undefined
+function markSeen() {
+  if (!props.notePath || document.visibilityState !== 'visible') return
+  markDiscussionSeen(props.notePath).catch(() => {
+    // a missed signal costs at most one notice
+  })
+}
+function onVisibility() {
+  if (document.visibilityState === 'visible') markSeen()
+}
+onMounted(() => {
+  markSeen()
+  seenTimer = setInterval(markSeen, SEEN_MS)
+  document.addEventListener('visibilitychange', onVisibility)
+})
+onBeforeUnmount(() => {
+  if (seenTimer) clearInterval(seenTimer)
+  document.removeEventListener('visibilitychange', onVisibility)
+})
 
 const sse = useSSE()
 sse.on('note', (payload) => {
@@ -167,10 +207,15 @@ async function send() {
   busy.value = true
   error.value = null
   try {
-    const { message: m, wake } = await postDiscussion(props.notePath, body, {
+    const {
+      message: m,
+      wake,
+      html: shown,
+    } = await postDiscussion(props.notePath, body, {
       replyTo: replyTo.value?.id,
       priority: priority.value,
     })
+    keepHtml(shown)
     merge([m])
     woke.value = wake ?? null
     text.value = ''
@@ -362,7 +407,9 @@ function showMore() {
         <p v-if="byId(m.re)" class="gosidian-discussion__re">
           {{ t('discussion.in_reply', { author: byId(m.re)!.author, time: when(byId(m.re)!.at) }) }}
         </p>
-        <p class="gosidian-discussion__text">{{ m.text }}</p>
+        <!-- eslint-disable-next-line vue/no-v-html -- sanitized by sanitizePreviewHtml -->
+        <div v-if="html[m.id]" class="gosidian-discussion__text is-markdown" v-html="html[m.id]" />
+        <p v-else class="gosidian-discussion__text">{{ m.text }}</p>
       </li>
     </ol>
     <p v-if="page && !canWrite" class="gosidian-discussion__note" data-discussion-readonly>
@@ -515,6 +562,49 @@ function showMore() {
   margin: 0.125rem 0 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+/* A message's Markdown, compact: a line break of its text stays one. */
+.gosidian-discussion__text.is-markdown {
+  white-space: normal;
+}
+.is-markdown :deep(:is(p, li)) {
+  white-space: pre-line;
+}
+.is-markdown :deep(:is(p, ul, ol, pre, blockquote, table, h1, h2, h3, h4, h5, h6)) {
+  margin: 0.25rem 0;
+}
+.is-markdown :deep(:is(h1, h2, h3, h4, h5, h6)) {
+  font-size: 1em;
+  font-weight: 600;
+}
+.is-markdown :deep(ul) {
+  list-style: disc;
+  padding-left: 1.25rem;
+}
+.is-markdown :deep(ol) {
+  list-style: decimal;
+  padding-left: 1.25rem;
+}
+.is-markdown :deep(a) {
+  color: rgb(var(--color-accent));
+  text-decoration: underline;
+}
+.is-markdown :deep(code) {
+  font-family: ui-monospace, monospace;
+  font-size: 0.875em;
+}
+.is-markdown :deep(pre) {
+  overflow-x: auto;
+  padding: 0.5rem;
+  border: 1px solid rgb(var(--color-border));
+  border-radius: 0.25rem;
+}
+.is-markdown :deep(blockquote) {
+  padding-left: 0.5rem;
+  border-left: 3px solid rgb(var(--color-border));
+}
+.is-markdown :deep(img) {
+  max-width: 100%;
 }
 .gosidian-discussion__note,
 .gosidian-discussion__re {

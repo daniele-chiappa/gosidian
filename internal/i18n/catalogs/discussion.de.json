@@ -40,6 +40,7 @@
     "send_failed": "Die Nachricht wurde nicht gesendet.",
     "status_failed": "Der Status hat sich nicht geändert.",
     "woke": "Geweckt: {roles}.",
+    "told": "Benachrichtigung für: {people}.",
     "held": "{role} nicht geweckt: {why}.",
     "paused_at": "Pausiert an der Grenze {limit}.",
     "listening": "hört zu",

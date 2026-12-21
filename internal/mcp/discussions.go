@@ -204,6 +204,9 @@ type DiscussionWake struct {
 	Woke   []string          `json:"woke,omitempty"`
 	Held   map[string]string `json:"held,omitempty"`
 	Paused string            `json:"paused,omitempty"`
+	// Told are the people the message mentions whom the project's
+	// pipelines tell (event mention).
+	Told []string `json:"told,omitempty"`
 	// Command is what the message's command did (phase 3).
 	Command *DiscussionCommand `json:"command,omitempty"`
 }
@@ -236,7 +239,9 @@ func (s *Server) postDiscussion(ctx context.Context, w discussionWriter, d discu
 		return m, DiscussionWake{}, err
 	}
 	if !isCmd {
-		return m, s.wakeDiscussion(ctx, d, author, m), nil
+		wake := s.wakeDiscussion(ctx, d, author, m)
+		wake.Told = s.tellMentioned(d, author, m)
+		return m, wake, nil
 	}
 	done := s.discussionCommand(ctx, w, d, author, m, cmd)
 	var wake DiscussionWake
@@ -252,6 +257,7 @@ func (s *Server) postDiscussion(ctx context.Context, w discussionWriter, d discu
 		wake = s.wakeDiscussion(ctx, d, author, m)
 	}
 	wake.Command = &done
+	wake.Told = s.tellMentioned(d, author, m)
 	return m, wake, nil
 }
 
@@ -323,10 +329,12 @@ func (s *Server) writeDiscussionMessage(ctx context.Context, w discussionWriter,
 	default:
 		return discussion.Message{}, discussionErr(400, "priority: low, normal or high")
 	}
-	// The people who wrote lately may be mentioned too.
+	// The people who wrote lately may be mentioned too, and every account
+	// that reads the project.
 	if recent, _, err := s.discussionMessages(d.spec.Messages.Folder, "", discussionReader); err == nil {
 		d.roster.People = peopleOf(recent)
 	}
+	d.roster.Members = s.readersOf(topLevelProject(d.spec.Path))
 	now := time.Now()
 	m := discussion.Message{ID: discussion.NewID(now), At: now, Author: author.Name, Person: author.Person,
 		By: author.By, Level: author.Level, To: d.roster.Mentions(text), Re: re, Priority: priority, Text: text}
@@ -404,7 +412,8 @@ func (s *Server) setDiscussionStatus(ctx context.Context, w discussionWriter, d 
 // wait, only a message that mentions it (or a change of the note) ends it,
 // and the role is recorded as listening.
 func (s *Server) waitDiscussion(ctx context.Context, d discussionView, role, since string, limit int, timeout time.Duration) (discussion.Page, error) {
-	if role != "" {
+	// A resident role is listening; a person's wait is not.
+	if slices.Contains(d.spec.Resident, role) {
 		s.listened(d.spec.Path, role)
 		defer s.listened(d.spec.Path, role)
 	}
@@ -469,6 +478,8 @@ func (s *Server) DiscussionRead(ctx context.Context, person string, owner bool, 
 	if err == nil {
 		you := d.roster.Person(person, owner)
 		page.You = &you
+		// Whom the person's message may mention, besides who takes part.
+		page.Members = s.readersOf(topLevelProject(d.spec.Path))
 	}
 	return page, err
 }

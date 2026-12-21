@@ -335,10 +335,12 @@ var taskFlowSchemas = []NodeSchema{
 	"discussion": {"type": "string", "format": "path", "description": "The discussion's note; default the trigger's"},
 	"role": {"type": "string", "description": "The role that answers; default the trigger's"},
 	"message": {"type": "string", "description": "The id of the message that woke it; default the trigger's"},
-	"prompt": {"type": "string", "description": "Text added at the end of the agent's prompt"}}}`),
+	"prompt": {"type": "string", "description": "Text added at the end of the agent's prompt"},
+	"session": {"type": "boolean", "default": true, "description": "With an executor that keeps sessions (agent-run/1's session), resume the one of the role's last answer in the discussion; false: a new one each time"}}}`),
 		Output: json.RawMessage(`{"type": "object", "properties": {
 	"posted": {"type": "boolean"}, "message": {"type": "string", "description": "The id of the message written"},
-	"text": {"type": "string"}, "skipped": {"type": "string"}, "cost": {"type": "number"}}}`)},
+	"text": {"type": "string"}, "skipped": {"type": "string"}, "cost": {"type": "number"},
+	"session": {"type": "object", "description": "The agent's session, when its executor keeps them: id, resumed, kept"}}}`)},
 }
 
 // taskSchema is a task as the task nodes give it.

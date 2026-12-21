@@ -10,6 +10,64 @@ This file is the single source for per-release notes — each GitHub Release
 pulls its body from the matching section below. There are no separate
 `RELEASE_NOTES_*` files.
 
+## [2.195.0] — 2026-12-21 — "mentions"
+
+Discussions, continued (2.193.0 to 2.195.0): a woken agent resumes its
+own session, a mention can reach a person's phone, a token speaks as its
+account, and the web UI shows a message's Markdown. Pull the image and
+restart; nothing to migrate. MCP clients see the new words of
+`memory_discussion` once they reconnect.
+
+### Added
+- **A woken agent resumes its session**
+  ([discussions](docs/discussions.md#agents-woken-by-a-mention)): with an
+  executor that keeps sessions, `discussion.reply` resumes for each role
+  the session of its last answer in the discussion, so the agent has what
+  it read, did and answered before, not only the messages it is given; the
+  first answer starts one. agent-run/1 takes a new optional setting,
+  `session` (`new`, or the id an earlier step gave back), and gives back
+  `session` (`id`, `resumed`, `kept`), for a plugin whose `input_schema`
+  lists it: `gosidian-claude` from 0.5.0, which keeps a session a week
+  from its last step and resumes it with Claude Code's `--resume`.
+  `with: {session: false}` on the node starts a new one every time. With
+  an older plugin nothing changes.
+- **A mention on the phone**
+  ([discussions](docs/discussions.md#a-mention-on-the-phone)): a message
+  may mention any account that reads the discussion's project, not only
+  who wrote in it, and the web UI offers them. A message that mentions
+  people starts the project's pipelines on the new event `mention` of
+  `on: discussion` (a discussion of a team or of people alone), which
+  tell them: `trigger.tell`, `title`, `text` and `priority` go to
+  `notify.send`, with `skip_unknown: true` (`gosidian-notify` 0.4.0) for
+  the people its preset does not have. Not its author, and not who has
+  the discussion open in the web UI and in sight: the page says so every
+  minute (`POST /api/v1/discussions {path, seen: true}`), and for two
+  minutes a mention does not ring that phone. The answer to the message
+  says whom it told (`wake.told`), and the web UI shows it.
+- **A token speaks as its account in a discussion**
+  ([discussions](docs/discussions.md#taking-part)): a token an account
+  owns (made in the web UI, or a client's OAuth token) writes with
+  `memory_discussion` as that person: `as` the account's name, or no `as`
+  in a discussion of people alone, which took the web UI's messages only.
+  The message is the person's, at their level, the token stamped beside
+  it; it wakes, mentions and tells as one written in the web UI, and
+  `wait` with `for` the account's name ends on a message that mentions
+  it. A run's token and the CLI's speak as roles only. tools/list grows by
+  the words that say so.
+
+### Changed
+- **A message's Markdown in the web UI**: the web UI shows each message's
+  light Markdown as a note's (emphasis, lists, code, links, and links to
+  notes resolved for the reader), sanitized as a note is and set compact.
+  The note of the day and `memory_discussion` keep the text as written,
+  and a woken agent is told that light Markdown shows.
+
+### Fixed
+- **A woken agent no longer posts its answer itself**: the prompt of
+  `discussion.reply` now says that gosidian writes the agent's answer in
+  the discussion as the role's message. An agent could also post it with
+  `memory_discussion`, and a resumed session kept that habit.
+
 ## [2.192.0] — 2026-12-18 — "discussions"
 
 Discussions: a note where the people of a project talk on a topic, and,

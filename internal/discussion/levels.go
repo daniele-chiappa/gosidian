@@ -32,7 +32,10 @@ type Roster struct {
 	Moderators []string `json:"moderators,omitempty"`
 	// People are the accounts that wrote in the discussion lately, whom a
 	// message may mention too.
-	People    []string `json:"-"`
+	People []string `json:"-"`
+	// Members are the accounts that read the discussion's project: a
+	// message may mention them too, and the people mentioned are told.
+	Members   []string `json:"-"`
 	delegates []delegation
 }
 
@@ -98,13 +101,27 @@ func MaySetStatus(author Author) error {
 }
 
 // Mentionable says whether a @name in a message names someone who takes
-// part: a role that writes, one of the team's approvers, a moderator, or a
-// person who wrote in the discussion.
+// part: a role that writes, one of the team's approvers, a moderator, a
+// person who wrote in the discussion, or an account that reads its project.
 func (r Roster) Mentionable(name string) bool {
 	if level, ok := r.Roles[name]; ok {
 		return level >= LevelMember
 	}
-	return slices.Contains(r.Approvers, name) || slices.Contains(r.Moderators, name) || slices.Contains(r.People, name)
+	return slices.Contains(r.Approvers, name) || slices.Contains(r.Moderators, name) || slices.Contains(r.People, name) ||
+		slices.Contains(r.Members, name)
+}
+
+// Told are the people a message of author mentions, whom it tells: the
+// names of m.To that are no role of the discussion, but author.
+func (r Roster) Told(author Author, m Message) []string {
+	var out []string
+	for _, n := range m.To {
+		if _, role := r.Roles[n]; role || n == author.Name {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 // MayWake says whether a message of author mentioning the role target
@@ -146,9 +163,11 @@ type Page struct {
 	Roles     map[string]int `json:"roles"`
 	Approvers []string       `json:"approvers,omitempty"`
 	// Moderators and People: the accounts at level 100 the discussion
-	// names, and those that wrote in it lately.
+	// names, and those that wrote in it lately. Members: the accounts that
+	// read its project, whom a message may mention (the web UI's page).
 	Moderators []string `json:"moderators,omitempty"`
 	People     []string `json:"people,omitempty"`
+	Members    []string `json:"members,omitempty"`
 	Wake       string   `json:"wake"`
 	Resident   []string `json:"resident,omitempty"`
 	// Listening is when each resident role last waited on the discussion.

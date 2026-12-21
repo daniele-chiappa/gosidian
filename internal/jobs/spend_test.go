@@ -317,3 +317,46 @@ func TestStore_OpensADatabaseWithoutTheTaskColumns(t *testing.T) {
 		st.Close()
 	}
 }
+
+// LastIdemSession is the session the newest done step of the runs under
+// the key's prefix kept: not one it did not keep, not a failed step's,
+// not another prefix's, and nothing from an output that is not JSON.
+func TestStore_LastIdemSession(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "jobs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	t0 := time.Now().Add(-time.Hour)
+	step := func(key string, status Status, out string, at time.Time) {
+		t.Helper()
+		run, _, err := st.CreateRun(Run{Kind: "pipeline", Ref: "p/pipelines/d.md", Project: "p", IdemKey: key}, []Step{{Name: "reply", Status: Queued}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.apply(run.ID, []StepChange{{Name: "reply", Status: status, Output: json.RawMessage(out), Finished: at}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const dev = "discussion:p/d.md:dev#"
+	if id, err := st.LastIdemSession(dev); err != nil || id != "" {
+		t.Fatalf("none yet: %q %v", id, err)
+	}
+	step(dev+"m1", Done, `{"text": "a", "session": {"id": "s-1", "resumed": false, "kept": true}}`, t0)
+	step(dev+"m2", Done, `{"text": "b", "session": {"id": "s-2", "resumed": false, "kept": false}}`, t0.Add(time.Minute))
+	step(dev+"m3", Failed, `{"session": {"id": "s-3", "kept": true}}`, t0.Add(2*time.Minute))
+	step(dev+"m4", Done, `not json`, t0.Add(3*time.Minute))
+	step("discussion:p/d.md:dev2#m5", Done, `{"session": {"id": "s-other", "kept": true}}`, t0.Add(4*time.Minute))
+	step("discussion:p/d.md:capo#m6", Done, `{"text": "c"}`, t0.Add(5*time.Minute))
+	if id, err := st.LastIdemSession(dev); err != nil || id != "s-1" {
+		t.Errorf("dev: %q %v", id, err)
+	}
+	step(dev+"m7", Done, `{"session": {"id": "s-1", "resumed": true, "kept": true}}`, t0.Add(6*time.Minute))
+	step(dev+"m8", Done, `{"session": {"id": "s-4", "resumed": false, "kept": true}}`, t0.Add(7*time.Minute))
+	if id, _ := st.LastIdemSession(dev); id != "s-4" {
+		t.Errorf("the newest: %q", id)
+	}
+	if id, _ := st.LastIdemSession("discussion:p/d.md:capo#"); id != "" {
+		t.Errorf("capo kept none: %q", id)
+	}
+}

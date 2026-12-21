@@ -9,8 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gosidian/gosidian/internal/auth"
+	"github.com/gosidian/gosidian/internal/authz"
 	"github.com/gosidian/gosidian/internal/discussion"
 	"github.com/gosidian/gosidian/internal/server/events"
+	"github.com/gosidian/gosidian/internal/webauth"
 )
 
 const testDiscussion = "---\ntitle: rag\ntype: discussion\n---\n\n# Il RAG in due\n\n```discussion\nteam: squadra\ntopic: Come dividere il RAG\n```\n"
@@ -228,5 +231,99 @@ func TestDiscussion_People(t *testing.T) {
 	res, _ := s.handleDiscussion(ctx, call(map[string]any{"path": "p/caffe.md", "action": "post", "as": "dev", "text": "x"}))
 	if msg := expectError(t, res); !strings.Contains(msg, "without a team") {
 		t.Errorf("a token: %q", msg)
+	}
+}
+
+// A token an account owns speaks as that account: by default in a
+// discussion without a team, and with as its name in a team's, beside the
+// roles; the token is stamped beside the person, and an owner speaks at
+// 100. A run's token and one no account owns speak as roles only. A
+// person's wait for itself ends on a message that mentions them.
+func TestDiscussion_TokenSpeaksAsItsAccount(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	s.SetEvents(events.New(events.HubOptions{}))
+	ctx := context.Background()
+	rel := seedDiscussion(t, s, ctx)
+	if res, _ := s.handleCreate(ctx, call(map[string]any{"path": "p/caffe.md",
+		"content": "---\ntitle: La macchina del caffè\ntype: discussion\n---\n\n```discussion\nmoderators: [anna]\n```\n"})); res.IsError {
+		t.Fatal(expectError(t, res))
+	}
+	s.SetAccounts(func() []Account {
+		return []Account{
+			{Name: "carol", Principal: authz.Principal{UserID: "u-carol", Role: webauth.RoleMember}},
+			{Name: "olga", Principal: authz.Principal{UserID: "u-olga", Role: webauth.RoleOwner}},
+		}
+	})
+	owned := func(id, owner, kind string) context.Context {
+		tok := projectToken(id, owner+"-cli")
+		tok.OwnerUserID, tok.Kind = "u-"+owner, kind
+		return ctxWithToken(tok)
+	}
+	carol, olga := owned("t1", "carol", ""), owned("t2", "olga", auth.KindOAuth)
+	post := func(ctx context.Context, rel, as, text string) (discussion.Message, string) {
+		t.Helper()
+		res, err := s.handleDiscussion(ctx, call(map[string]any{"path": rel, "action": "post", "as": as, "text": text}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.IsError {
+			return discussion.Message{}, expectError(t, res)
+		}
+		var out struct {
+			Message discussion.Message `json:"message"`
+		}
+		decodeResult(t, res, &out)
+		return out.Message, ""
+	}
+	if m, msg := post(carol, "p/caffe.md", "", "Il tecnico viene domani."); msg != "" || m.Author != "carol" || !m.Person || m.By != "carol-cli@t1" || m.Level != discussion.LevelMember {
+		t.Errorf("carol without a team: %+v %q", m, msg)
+	}
+	if _, msg := post(carol, "p/caffe.md", "dev", "x"); !strings.Contains(msg, "has no roles") {
+		t.Errorf("a role without a team: %q", msg)
+	}
+	if _, msg := post(carol, rel, "", "x"); !strings.Contains(msg, "or your token's account carol") {
+		t.Errorf("no as with a team: %q", msg)
+	}
+	if m, msg := post(carol, rel, "carol", "Io preferisco un archivio solo."); msg != "" || m.Author != "carol" || !m.Person || m.By != "carol-cli@t1" {
+		t.Errorf("carol as herself: %+v %q", m, msg)
+	}
+	if m, _ := post(carol, rel, "dev", "Come dev."); m.Author != "dev" || m.Person {
+		t.Errorf("carol's token as a role: %+v", m)
+	}
+	if m, msg := post(olga, rel, "olga", "Va bene, @carol."); msg != "" || m.Level != discussion.LevelOwner || !slices.Equal(m.To, []string{"carol"}) {
+		t.Errorf("olga, an owner: %+v %q", m, msg)
+	}
+	if res, _ := s.handleDiscussion(olga, call(map[string]any{"path": rel, "action": "status", "as": "olga", "status": "paused"})); res.IsError {
+		t.Errorf("olga pauses: %s", expectError(t, res))
+	}
+	for name, c := range map[string]context.Context{"a run's": owned("t3", "carol", auth.KindRun), "the CLI's": ctxWithToken(projectToken("t4", "cli"))} {
+		if _, msg := post(c, "p/caffe.md", "", "x"); !strings.Contains(msg, "belongs to no account, or is a run's") {
+			t.Errorf("%s token: %q", name, msg)
+		}
+	}
+	// carol waits for herself: bob's mention ends it.
+	page := discussionCall(t, s, carol, map[string]any{"path": "p/caffe.md", "limit": 1})
+	done := make(chan discussion.Page, 1)
+	go func() {
+		done <- discussionCall(t, s, carol, map[string]any{"path": "p/caffe.md", "action": "wait", "for": "carol", "since": page.Next, "timeout_s": 10})
+	}()
+	time.Sleep(200 * time.Millisecond)
+	if _, _, err := s.DiscussionPost(ctx, "bob", false, "p/caffe.md", "Nessuno la usa oggi.", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.DiscussionPost(ctx, "bob", false, "p/caffe.md", "@carol a che ora viene?", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-done:
+		if len(got.Messages) == 0 || !slices.Contains(got.Messages[len(got.Messages)-1].To, "carol") || len(got.Listening) != 0 {
+			t.Errorf("carol's wait: %+v", got)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("carol's wait did not end")
+	}
+	res, _ := s.handleDiscussion(carol, call(map[string]any{"path": "p/caffe.md", "action": "wait", "for": "olga", "timeout_s": 1}))
+	if msg := expectError(t, res); !strings.Contains(msg, "nor your token's account") {
+		t.Errorf("a wait for another: %q", msg)
 	}
 }

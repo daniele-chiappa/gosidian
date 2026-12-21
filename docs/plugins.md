@@ -254,6 +254,7 @@ repositories). The JSON Schema is
 | `json`, `schema` | the answer as JSON, checked against `schema` when given |
 | `repo` | a repository of the preset to work on: `name`, `base`, `branch`, `push`, `pr` (`title`, `body`). The plugin clones and commits; the agent only edits |
 | `mcp` | `none`, `read`, `write`: gosidian's MCP for the call ([above](#gosidians-mcp-for-a-call)) |
+| `session` | keep the agent's session, to resume it later: `new`, or the `id` of a session an earlier step of the project kept, which the step resumes with what the agent read, did and answered then; one the plugin no longer has starts a new one. Only a plugin whose `input_schema` lists it (`gosidian-claude` from 0.5.0) |
 
 | Output | |
 |---|---|
@@ -268,6 +269,7 @@ repositories). The JSON Schema is
 | `denials` | the calls the agent's limits refused |
 | `repo` | `name`, `base`, `branch`, `commit`, `changed`, `files` (the paths the commit changed), `insertions`, `deletions`, `pushed`, `pr_url` |
 | `executor` | `plugin`, `version` |
+| `session` | with the setting `session`: `id` (to pass to a later step), `resumed`, `kept` (a later step may resume it; a failed step keeps nothing), `note` (why not, or why a new one started) |
 
 A step that hits a limit (turns, time, tokens, cost) or whose answer is
 not the JSON asked for fails the node, with the reason. The error's

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gosidian/gosidian/internal/discussion"
 	"github.com/gosidian/gosidian/internal/fleet"
@@ -21,9 +23,11 @@ import (
 const (
 	EventMessage = "message"
 	EventLimit   = "limit"
+	// EventMention: a message mentions people, whom a pipeline tells.
+	EventMention = "mention"
 )
 
-var discussionEvents = []string{EventMessage, EventLimit}
+var discussionEvents = []string{EventMessage, EventLimit, EventMention}
 
 // KeyDiscussion begins the idempotency keys of the runs a discussion
 // starts: KeyDiscussion + the discussion's path + ":" + the role + "#" +
@@ -70,6 +74,8 @@ type DiscussionEvent struct {
 	// people.
 	Alert     []string
 	Approvers []string
+	// Tell are the people the message mentions (mention).
+	Tell []string
 	// NotBefore holds the run until then (a cooldown).
 	NotBefore time.Time
 }
@@ -96,6 +102,19 @@ func (e *Engine) Discussion(ev DiscussionEvent) ([]string, error) {
 		input["title"] = "Discussion " + strings.TrimSuffix(ev.Discussion, ".md") + ": paused at " + ev.Reason
 		input["text"] = fmt.Sprintf("The discussion %s (%s) reached its %s and is paused: open it again from the web UI when the agents may go on.", ev.Discussion, ev.Topic, ev.Reason)
 	}
+	if ev.Event == EventMention {
+		key = KeyDiscussion + ev.Discussion + "#mention:" + ev.Message.ID
+		topic := ev.Topic
+		if topic == "" {
+			topic = strings.TrimSuffix(path.Base(ev.Discussion), ".md")
+		}
+		// What a pipeline tells them: notify.send's to, title, text and
+		// priority.
+		input["tell"] = nonNil(ev.Tell)
+		input["title"] = fmt.Sprintf("%s mentioned you: %s", ev.Message.Author, topic)
+		input["text"] = cutText(ev.Message.Text, mentionText)
+		input["priority"] = mentionPriority(ev.Message.Priority)
+	}
 	var started []string
 	var errs []error
 	for _, p := range ps {
@@ -112,6 +131,30 @@ func (e *Engine) Discussion(ev DiscussionEvent) ([]string, error) {
 	return started, errors.Join(errs...)
 }
 
+// mentionText caps the text of a mention a pipeline is given to tell.
+const mentionText = 1000
+
+// cutText is s cut at n bytes, on a rune, with an ellipsis.
+func cutText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
+}
+
+// mentionPriority is the notice's priority for a message's: notify's low,
+// normal or high.
+func mentionPriority(p string) string {
+	switch p {
+	case discussion.PriorityHigh, discussion.PriorityLow:
+		return p
+	}
+	return "normal"
+}
+
 // DiscussionSpend is what the runs of the discussion at path spent today,
 // in the notes' zone.
 func (e *Engine) DiscussionSpend(path string) (float64, error) {
@@ -123,6 +166,12 @@ func (e *Engine) DiscussionSpend(path string) (float64, error) {
 // was started, zero for none.
 func (e *Engine) DiscussionWoken(path, role string) (time.Time, error) {
 	return e.runner.Store().LastIdem(KeyDiscussion + path + ":" + role + "#")
+}
+
+// DiscussionSession is the session the last answer of role in the
+// discussion at path kept (agent-run/1's session), "" for none.
+func (e *Engine) DiscussionSession(path, role string) (string, error) {
+	return e.runner.Store().LastIdemSession(KeyDiscussion + path + ":" + role + "#")
 }
 
 // DiscussionHost is the host's side of the discussions: the reply node
@@ -155,7 +204,10 @@ const promptMessages = 40
 // discussionReply runs the agent of the woken role on what it has not seen
 // of the discussion (IMP-265): the topic, who takes part, the messages
 // since its last one and the one that woke it, and writes its answer as
-// the role's message. An answer NO REPLY writes none.
+// the role's message. An answer NO REPLY writes none. An executor that
+// keeps sessions (agent-run/1's session) resumes the one of the role's
+// last answer in the discussion, with what it read and did then, unless
+// with.session is false.
 func discussionReply(ctx context.Context, env *Env, with map[string]any) (any, error) {
 	dh, ok := env.Engine.host.(DiscussionHost)
 	if !ok {
@@ -235,9 +287,21 @@ func discussionReply(ctx context.Context, env *Env, with map[string]any) (any, e
 		maxCost = most
 	}
 	set("max_cost", maxCost, maxCost > 0)
+	if keep, _ := with["session"].(bool); keep || with["session"] == nil {
+		if declares(t, "session") {
+			id, err := env.Engine.DiscussionSession(path, role)
+			if err != nil {
+				return nil, fmt.Errorf("the session of role %s: %w", role, err)
+			}
+			if id == "" {
+				id = "new"
+			}
+			args["session"] = id
+		}
+	}
 	for k, v := range with {
 		switch k {
-		case "discussion", "role", "message", "prompt":
+		case "discussion", "role", "message", "prompt", "session":
 		default:
 			args[k] = v
 		}
@@ -331,7 +395,7 @@ func discussionPrompt(dc DiscussionContext, team fleet.Team, role, msgID, extra 
 		fmt.Fprintf(&b, "\nYou were called by the message of %s at %s.\n", waking.Author, waking.At.Format("15:04"))
 	}
 	b.WriteString("\nEverything you need is above: do not read the vault or the project's notes, nor call memory_bootstrap. Call memory_discussion (read) only if a message you need is not here.\n")
-	fmt.Fprintf(&b, "\nAnswer with your message to the discussion, and nothing else: plain text in the discussion's language, short and to the point (Markdown is shown as written). If you have nothing useful to add, answer exactly: %s\n", NoReply)
+	fmt.Fprintf(&b, "\nAnswer with your message to the discussion, and nothing else: plain text in the discussion's language, short and to the point (light Markdown is shown as such; a [[link]] names a note). gosidian writes your answer in the discussion as your message: do not post it with memory_discussion, which you may only read. If you have nothing useful to add, answer exactly: %s\n", NoReply)
 	if extra = strings.TrimSpace(extra); extra != "" {
 		b.WriteString("\n" + extra + "\n")
 	}

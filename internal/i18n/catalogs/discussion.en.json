@@ -40,6 +40,7 @@
     "send_failed": "The message was not sent.",
     "status_failed": "The status did not change.",
     "woke": "Woken: {roles}.",
+    "told": "Notice for: {people}.",
     "held": "{role} not woken: {why}.",
     "paused_at": "Paused at its limit {limit}.",
     "listening": "listening",

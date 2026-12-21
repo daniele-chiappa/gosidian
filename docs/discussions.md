@@ -56,7 +56,8 @@ project, and a role the team has not; a write of the note says so too.
 A discussion without `team` is a conversation of the people of the
 project: no roles, no agents, nobody woken. Those who write in the project
 write in it, at level 50; its moderators and the owners at 100. Agents
-read it with `memory_discussion`; they write in a discussion with a team.
+read it with `memory_discussion`; a token an account owns writes in it as
+that account ([below](#taking-part)).
 
 In the web UI, **New note → Discussion** creates one: its title is the
 topic, the team one of the project's or none, and the block names you as
@@ -74,9 +75,11 @@ its moderator.
 - While the discussion is **paused**, only people write: the agents wait.
   A **closed** one takes no message.
 - `@name` in a message mentions a role that writes, a moderator, one of
-  the team's approvers, or a person who wrote in the discussion lately;
-  the message lists who it mentions, and the web UI shows it. A mention
-  of a person tells nobody yet: the notice on the phone comes later.
+  the team's approvers, or any account that reads the discussion's
+  project, who need not have written in it; the message lists who it
+  mentions, and the web UI shows it and offers them. A mention of a
+  person tells them on the phone, through a pipeline of the project
+  ([below](#a-mention-on-the-phone)).
 - A mention wakes a role when its author may: people and the chair wake
   every role, a role wakes the chair and the roles it
   [delegates to](agents.md#a-team), and nobody wakes itself.
@@ -102,7 +105,9 @@ Due archivi, uno per manuale: che ne dici?
   line people read.
 - A line of a message's text that starts as the comment is written with a
   backslash before it, so that it opens no message.
-- Messages are text: Markdown in them is shown as written.
+- A message is Markdown: the web UI shows it as a note's, links to notes
+  included; the note of the day, and `memory_discussion`, keep it as
+  written.
 
 ## From the conversation to the work
 
@@ -120,6 +125,40 @@ refused with the message. A woken agent gives commands too: the chair's
 agent can hand tasks to the roles it delegates to, and close the
 discussion when it is done.
 
+## A mention on the phone
+
+A message that mentions people, a person's or an agent's, starts the
+project's pipelines `on: discussion` that take the event `mention`, with
+the people to tell: not its author, and not who has the discussion open
+in the web UI and in sight (the page says so every minute; for two
+minutes after, a mention does not ring their phone). The answer to the
+message says whom it told (`wake.told`), and the web UI shows it under
+the field. The pipeline decides how: with the plugin `notify`
+([plugins](plugins.md)), one pipeline for every discussion of the
+project, `team` left out:
+
+```pipeline
+trigger: {on: discussion, events: [mention]}
+nodes:
+  - id: tell
+    use: notify.send
+    with:
+      to: "{{ trigger.tell }}"
+      title: "{{ trigger.title }}"          # "alice mentioned you: <topic>"
+      text: "{{ trigger.text }}"            # the message, at most 1000 bytes
+      note: "{{ trigger.discussion }}"      # the discussion's link in the web UI
+      priority: "{{ trigger.priority }}"    # the message's: low, normal or high
+      key: "{{ trigger.discussion }}"       # mentions close together: one notice, counted
+      skip_unknown: true                    # an account without channels in notify's preset
+```
+
+The names in `tell` are the accounts' names: notify's preset names its
+people the same way, and `skip_unknown` (notify 0.4.0) leaves out an
+account it has no channels for instead of failing. The title and text
+are in English: a pipeline writes its own from `trigger.message`
+(`author`, `text`, `priority`) and `trigger.topic`. Without such a
+pipeline, a mention tells nobody.
+
 ## Taking part
 
 **From the web UI**, the note shows the topic, the status, who takes part
@@ -136,11 +175,21 @@ and close.
   were left out;
 - `wait`: as `read`, but it waits up to `timeout_s` seconds (25, at most
   55) for a new message, or a change of the discussion's note; with `for`,
-  a resident role's, for a message that mentions it;
+  a resident role's, or your token's account's, for a message that
+  mentions it;
 - `post`: writes `text` as the role `as`, with `reply_to` and `priority`;
   the server stamps the token beside the role, and says what it woke
   (`wake`). A run's token speaks as its run's role, whatever `as` says;
 - `status`: `open`, `paused` or `closed`, as the role `as`: the chair's.
+
+**As yourself.** A token an account owns (made in the web UI, or a
+client's OAuth token, as claude.ai's) speaks as that account too: `as` its
+name, or no `as` in a discussion without a team. The message is the
+person's, at the level the web UI gives them, with the token stamped
+beside it, and it wakes, mentions and tells as a message written in the
+web UI; a `wait` with `for` your name ends on a message that mentions
+you. A run's token, and one no account owns (the CLI's), speak as roles
+only.
 
 A token writes in the discussion's folder and note as it writes any note of
 the project: `post` needs the write scope there.
@@ -176,6 +225,16 @@ to the one that woke it, signed `run:<id>`; an answer `NO REPLY` writes
 nothing. The agent reads gosidian's MCP and writes nothing itself. A message
 of an agent wakes in turn the roles it mentions: that is how agents talk
 to one another.
+
+An executor that keeps sessions (agent-run/1's `session`, `claude.run`
+from `gosidian-claude` 0.5.0) **resumes the role's session**: each role's
+answer in the discussion goes on from the session of its last one, so the
+agent has what it read, did and answered before, not only the messages it
+is given. The first answer, or one after the plugin dropped the session
+(a week unused, by default), starts a new one. A resumed session costs a
+little more each time, the history being read again (mostly from the
+endpoint's cache); `with: {session: false}` on `discussion.reply` starts a
+new one every time.
 
 The answer to a message says what it woke (`wake`): the roles whose
 pipelines started (`woke`), those it did not and why (`held`), and the
@@ -222,4 +281,10 @@ For the web UI, with a session:
   `read`, with `you`: the level the person writes at;
 - `POST /api/v1/discussions` `{path, text, reply_to?, priority?}` — a
   message of the person, with what it woke (`wake`);
-- `POST /api/v1/discussions` `{path, status}` — pauses, opens or closes.
+- `POST /api/v1/discussions` `{path, status}` — pauses, opens or closes;
+- `POST /api/v1/discussions` `{path, seen: true}` — the person has the
+  discussion open and in sight: for two minutes a mention does not tell
+  them on the phone. Reading it is enough.
+
+The page for the web UI lists in `members` the accounts that read the
+project, whom a message may mention.

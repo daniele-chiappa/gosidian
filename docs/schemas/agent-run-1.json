@@ -46,7 +46,8 @@
             }
           }
         },
-        "mcp": {"enum": ["none", "read", "write"], "default": "none", "description": "gosidian's MCP for the call, with a token of the run's project."}
+        "mcp": {"enum": ["none", "read", "write"], "default": "none", "description": "gosidian's MCP for the call, with a token of the run's project."},
+        "session": {"type": "string", "description": "Keep the agent's session: new, or the id of a session an earlier step of the project kept (output session.id), which the step resumes; one that is not there any more starts a new one. Only a plugin whose input_schema lists it."}
       }
     },
     "output": {
@@ -85,7 +86,17 @@
             "pr_url": {"type": "string"}
           }
         },
-        "executor": {"type": "object", "properties": {"plugin": {"type": "string"}, "version": {"type": "string"}}}
+        "executor": {"type": "object", "properties": {"plugin": {"type": "string"}, "version": {"type": "string"}}},
+        "session": {
+          "type": "object",
+          "description": "The step's session, with the setting session.",
+          "properties": {
+            "id": {"type": "string", "description": "The session's id, which a later step passes to resume it."},
+            "resumed": {"type": "boolean", "description": "The step resumed the session it was given."},
+            "kept": {"type": "boolean", "description": "The session is kept: a later step may resume it."},
+            "note": {"type": "string", "description": "Why the session is not kept, or why a new one started."}
+          }
+        }
       }
     }
   }
