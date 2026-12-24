@@ -2,11 +2,11 @@
 /** SearchView — full-text search as a plancia window. Local query state (the
  *  plancia owns the URL); hits open as note windows. */
 import { useI18n } from 'vue-i18n'
-import { ref, watch, onMounted, inject } from 'vue'
-import { useDebounceFn } from '@vueuse/core'
+import { ref, watch, onMounted } from 'vue'
+import { useDebounced } from '@/composables/useDebounced'
 import { search, type SearchHit } from '@/api/search'
-import { useWindowsStore, type OpenSpec } from 'plancia'
-import { planciaKey } from '@/composables/planciaKey'
+import { useWindowsStore } from 'plancia'
+import { planciaKey, noteWindow, useOpenWindow } from '@/composables/planciaKey'
 import { errorText } from '@/api/errors'
 import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 import { plainSnippet } from '@/views/searchSnippet'
@@ -21,7 +21,7 @@ const { t } = useI18n()
 const props = defineProps<{ q?: string; qAt?: number; project?: string }>()
 
 const store = useWindowsStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
+const openWindow = useOpenWindow()
 // The field takes the focus at mount only in the active window, as /search
 // opens it: a reload that brought Search back beside the focused window put
 // the focus in Search, away from the window the plancia showed as active.
@@ -80,7 +80,7 @@ async function run(q: string, p: string) {
   }
 }
 
-const debounced = useDebounceFn(() => void run(query.value, project.value), 300)
+const debounced = useDebounced(() => void run(query.value, project.value), 300)
 watch([query, project], debounced)
 // The text asked replaces the field, even the same text over what was typed.
 // The text the field already holds searches again: the field's own watch
@@ -111,12 +111,7 @@ function clearProject() {
 const projectOf = (path: string) => (path.includes('/') ? path.slice(0, path.indexOf('/')) : '')
 
 function openHit(hit: SearchHit) {
-  openWindow({
-    type: 'note',
-    key: planciaKey('note', hit.path),
-    title: hit.title || hit.path,
-    props: { path: hit.path },
-  })
+  openWindow(noteWindow(hit.path, hit.title || hit.path))
 }
 
 onMounted(() => {

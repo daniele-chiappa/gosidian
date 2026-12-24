@@ -75,10 +75,19 @@ func (c *icsComp) Text(name string) string {
 	return ""
 }
 
+// CheckICSSize refuses an .ics file of size bytes past MaxICSBytes, for who
+// has the size before the bytes.
+func CheckICSSize(size int64) error {
+	if size > MaxICSBytes {
+		return fmt.Errorf("the file is %d bytes, at most %d", size, MaxICSBytes)
+	}
+	return nil
+}
+
 // parseICS reads an .ics file into its top components (VCALENDAR).
 func parseICS(data []byte) ([]*icsComp, error) {
-	if len(data) > MaxICSBytes {
-		return nil, fmt.Errorf("the file is %d bytes, at most %d", len(data), MaxICSBytes)
+	if err := CheckICSSize(int64(len(data))); err != nil {
+		return nil, err
 	}
 	data = bytes.TrimPrefix(data, []byte("\xEF\xBB\xBF"))
 	if !utf8.Valid(data) {

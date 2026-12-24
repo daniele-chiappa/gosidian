@@ -606,6 +606,8 @@ func main() {
 	mcpServer.SetPluginResultLimit(cfg.MCP.MaxPluginResult)
 	mcpServer.SetPluginToolTimeout(cfg.MCP.PluginToolTimeout)
 	mcpServer.SetStepOutputShown(cfg.MCP.MaxStepOutputShown)
+	mcpServer.SetImageLimits(mcpsrv.ImageLimits{Max: cfg.MCP.ImagesMax, MaxBytes: cfg.MCP.ImagesMaxBytes,
+		MaxSide: cfg.MCP.ImagesMaxSide, MaxPixels: cfg.MCP.ImagesMaxPixels})
 	mcpServer.SetOpenWhenEmpty(cfg.MCP.Open)
 	// One upload quota for an account's MCP tokens and web sessions
 	// (IMP-034); off unless [uploads] quota_bytes is set.

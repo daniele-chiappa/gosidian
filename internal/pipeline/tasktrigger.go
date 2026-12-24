@@ -108,7 +108,8 @@ type TaskConfig struct {
 	MaxReport       int
 	MaxPromptReport int
 	// MaxPromptNotes is the most bytes of the guides and skills a role's
-	// agent receives in its system prompt (0: 64 KiB).
+	// agent receives in its system prompt and, counted apart, of its
+	// sub-agents, the guides once for each (0: 64 KiB).
 	MaxPromptNotes int
 }
 

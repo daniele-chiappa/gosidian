@@ -114,9 +114,11 @@ func (s *Store) CreateTeam(name, description string) (Team, error) {
 	if err != nil {
 		return Team{}, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return Team{}, err
+	}
+	defer unlock()
 	if s.teamNameTakenLocked(name, "") {
 		return Team{}, fmt.Errorf("a team named %q already exists", name)
 	}
@@ -138,9 +140,11 @@ func (s *Store) CreateTeam(name, description string) (Team, error) {
 // UpdateTeam renames a team and/or changes its description; nil leaves a
 // field untouched.
 func (s *Store) UpdateTeam(id string, name, description *string) (Team, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return Team{}, err
+	}
+	defer unlock()
 	t, ok := s.teams[id]
 	if !ok {
 		return Team{}, fmt.Errorf("team not found")
@@ -167,9 +171,11 @@ func (s *Store) UpdateTeam(id string, name, description *string) (Team, error) {
 
 // DeleteTeam removes a team and, with it, every grant it carried.
 func (s *Store) DeleteTeam(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if _, ok := s.teams[id]; !ok {
 		return fmt.Errorf("team not found")
 	}
@@ -182,9 +188,11 @@ func (s *Store) AddTeamUser(id, userID string) error {
 	if userID == "" {
 		return fmt.Errorf("user id required")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	t, ok := s.teams[id]
 	if !ok {
 		return fmt.Errorf("team not found")
@@ -201,9 +209,11 @@ func (s *Store) AddTeamUser(id, userID string) error {
 
 // RemoveTeamUser drops an account from a team (no-op if absent).
 func (s *Store) RemoveTeamUser(id, userID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	t, ok := s.teams[id]
 	if !ok {
 		return fmt.Errorf("team not found")
@@ -230,9 +240,11 @@ func (s *Store) SetTeamGrant(id, project, level string) error {
 	if !ValidLevel(level) {
 		return fmt.Errorf("invalid level %q", level)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	t, ok := s.teams[id]
 	if !ok {
 		return fmt.Errorf("team not found")
@@ -247,9 +259,11 @@ func (s *Store) SetTeamGrant(id, project, level string) error {
 
 // RemoveTeamGrant drops the team's grant on the project (no-op if absent).
 func (s *Store) RemoveTeamGrant(id, project string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	t, ok := s.teams[id]
 	if !ok {
 		return fmt.Errorf("team not found")

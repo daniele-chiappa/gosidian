@@ -9,7 +9,7 @@ import { useOpenFocused } from '@/composables/useOpenFocused'
 import { useAuthStore } from '@/stores/auth'
 import { useAccessStore } from '@/stores/access'
 import { useUIStore } from '@/stores/ui'
-import { planciaKey } from '@/composables/planciaKey'
+import { planciaKey, noteWindow } from '@/composables/planciaKey'
 import TreeNode from '@/components/domain/TreeNode.vue'
 import TreeContextMenu from '@/components/domain/TreeContextMenu.vue'
 import NoteLabel from '@/components/domain/NoteLabel.vue'
@@ -96,7 +96,7 @@ function openMenu(spec: OpenSpec) {
 }
 
 function openRecent(path: string, title: string) {
-  openWindow({ type: 'note', key: planciaKey('note', path), title, props: { path } })
+  openWindow(noteWindow(path, title))
 }
 
 onMounted(() => {

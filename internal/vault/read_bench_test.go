@@ -89,7 +89,7 @@ func BenchmarkMediaRefForNote(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				for _, n := range notes {
-					v.MediaRefForNote(n.Path, n.Content)
+					v.MediaRefForNote(n.Path, n.Content, nil)
 				}
 			}
 		})

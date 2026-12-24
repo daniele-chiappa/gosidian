@@ -254,13 +254,8 @@ func discussionReply(ctx context.Context, env *Env, with map[string]any) (any, e
 	if !ok {
 		return nil, fmt.Errorf("role %s is no role of %s", role, dc.Spec.Team)
 	}
-	system := ""
-	if r.Agent != "" {
-		if system, err = env.AgentPrompt(r.Agent); err != nil {
-			return nil, fmt.Errorf("the agent of role %s: %w", role, err)
-		}
-	}
-	if system, err = env.withPromptNotes(system, team, r); err != nil {
+	rp, err := env.rolePrompt(team, r)
+	if err != nil {
 		return nil, err
 	}
 	extra, _ := with["prompt"].(string)
@@ -269,8 +264,11 @@ func discussionReply(ctx context.Context, env *Env, with map[string]any) (any, e
 		return nil, err
 	}
 	args := map[string]any{"prompt": discussionPrompt(dc, team, role, msgID, extra), "mcp": "read"}
-	if system != "" {
-		args["system"] = system
+	if rp.system != "" {
+		args["system"] = rp.system
+	}
+	if err := withSubAgents(args, r, t, rp.agents); err != nil {
+		return nil, err
 	}
 	set := func(k string, v any, ok bool) {
 		if ok {
@@ -307,6 +305,7 @@ func discussionReply(ctx context.Context, env *Env, with map[string]any) (any, e
 		}
 	}
 	out, err := t.Run(ctx, env, args)
+	env.tellLeftOut(out, rp.leftOut)
 	if err != nil {
 		return out, err
 	}

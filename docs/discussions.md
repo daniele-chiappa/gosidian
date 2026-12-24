@@ -215,7 +215,7 @@ nodes:
 ```
 
 `discussion.reply` runs the role's executor (`claude.run`, `pi.run`) with
-the role's agent note, guides and skills, as a task's run does, and gives
+the role's agent note, guides, skills and sub-agents, as a task's run does, and gives
 it **what it has not seen**, telling it that it needs nothing else (no
 reading of the vault, `memory_discussion` only for a message it misses): the topic, who takes part and whom it may
 wake, the messages since its own last one (at most 40, the earlier ones

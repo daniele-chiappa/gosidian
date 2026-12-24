@@ -91,6 +91,8 @@ func TestParseTeamProblems(t *testing.T) {
 		"role guide dotdot":    "roles:\n  a: {run: claude.run, guide: \"../x\"}\n",
 		"skill not a note":     "roles:\n  a: {run: claude.run, skills: [fitness/skills/x.png]}\n",
 		"skill twice":          "roles:\n  a: {run: claude.run, skills: [\"[[fitness/skills/x]]\", skills/x]}\n",
+		"agent twice":          "roles:\n  a: {run: claude.run, agents: [\"[[fitness/agents/x]]\", agents/x]}\n",
+		"agent elsewhere":      "roles:\n  a: {run: claude.run, agents: [\"[[fitness/../other/agents/x]]\"]}\n",
 		"too many skills":      "roles:\n  a: {run: claude.run, skills: [s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21]}\n",
 	}
 	for name, src := range cases {
@@ -156,6 +158,21 @@ func TestParseTeamGuidesAndSkills(t *testing.T) {
 	}
 	if _, problems := Parse("roles:\n  a: {run: claude.run, colour: red}\n", "fitness/squadra.md"); len(problems) != 1 || !strings.Contains(problems[0].Msg, "guide, skills") {
 		t.Fatalf("an unknown field: %v", problems)
+	}
+}
+
+// A role's agents (IMP-244) are notes of the team's project; a profile may
+// give them, and the role's own win.
+func TestParseTeamAgents(t *testing.T) {
+	profiles := func(string) (string, error) { return "run: claude.run\nagents: [agents/lettore]\n", nil }
+	team, problems := ParseWith("roles:\n  a: {profile: analista}\n  b: {profile: analista, agents: [\"[[fitness/agents/fonti]]\", agents/x.md]}\n  c: {run: pi.run}\n", "fitness/squadra.md", profiles)
+	if len(problems) > 0 {
+		t.Fatalf("problems: %v", problems)
+	}
+	for name, want := range map[string]string{"a": "fitness/agents/lettore.md", "b": "fitness/agents/fonti.md fitness/agents/x.md", "c": ""} {
+		if ro, _ := team.Role(name); strings.Join(ro.Agents, " ") != want {
+			t.Errorf("%s: agents %v, want %s", name, ro.Agents, want)
+		}
 	}
 }
 

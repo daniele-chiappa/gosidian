@@ -18,7 +18,7 @@
  */
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useDebounceFn } from '@vueuse/core'
+import { useDebounced } from '@/composables/useDebounced'
 import type { ViewColumn } from '@/api/preview'
 import { suggestNoteTitles, type NoteTitleHit } from '@/api/noteTitles'
 import { editorText, lastItemStart } from './cellValue'
@@ -95,7 +95,7 @@ function onFocusOut(e: FocusEvent) {
 // Relation: suggestions for the text after the last comma outside a link.
 const suggestions = ref<NoteTitleHit[]>([])
 const lastSegment = (s: string) => s.slice(lastItemStart(s)).trim()
-const suggest = useDebounceFn(async (q: string) => {
+const suggest = useDebounced(async (q: string) => {
   if (!q || q.startsWith('[[')) {
     suggestions.value = []
     return

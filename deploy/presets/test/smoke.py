@@ -12,7 +12,9 @@ gosidian-smoke, and checks what an install goes through:
   - a project from the rag template, with its pipelines on;
   - an HTML document in its IN folder becomes a note, git sync commits it,
     the cut stores its paragraphs, and a question is answered from them,
-    citing the source.
+    citing the source;
+  - with keep_versions on, a paragraph rewritten is closed and the answer
+    reads the new one.
 
 With the argument agents it starts base + agents instead, the fake
 endpoint as pi's model, and checks:
@@ -340,6 +342,26 @@ def main():
                 or not any(s.get("doc") == "docs/documents/coffee-machine.md" for s in reply.get("sources", [])):
             raise SystemExit("smoke: the answer is not from the document: %s" % json.dumps(d)[:2000])
         log("answer: " + reply["text"])
+
+        # The versions of the chunks, turned on: a paragraph rewritten stays, closed, and the answer reads the new one.
+        mcp_call(token, "memory_edit", {"path": "docs/pipelines/cut.md", "old_string": "{keep_versions: false}", "new_string": "{keep_versions: true}"})
+        mcp_call(token, "memory_edit", {"path": "docs/documents/coffee-machine.md", "old_string": "is jammed", "new_string": "is stuck"})
+
+        def versions_done():
+            rs = [r for r in runs() if r["pipeline"].endswith("cut-versions.md")]
+            if any(r["status"] == "failed" for r in rs):
+                raise SystemExit("smoke: cut-versions failed: %s" % rs)
+            return next((r["id"] for r in rs if r["status"] == "done"), None)
+        cut = wait("the cut that keeps versions", versions_done, timeout=120)
+        steps = {s["name"]: s for s in json.loads(http("GET", "/api/v1/runs/" + cut, None, session)[1]).get("steps", [])}
+        if any(steps.get(n, {}).get("status") != "done" for n in ("store", "close")):
+            raise SystemExit("smoke: cut-versions closed nothing: %s" % json.dumps(steps)[:2000])
+        rid = mcp_call(token, "memory_pipeline_run", {"path": "docs/pipelines/answer.md", "input": {"question": "What does it mean when the red light blinks three times?"}})["run"]["id"]
+        d = wait("the answer after the change", answered, timeout=120)
+        find = json.dumps(next((s.get("output") for s in d.get("steps", []) if s["name"] == "find"), None))
+        if d["run"]["status"] != "done" or "is stuck" not in find or "is jammed" in find:
+            raise SystemExit("smoke: the answer does not read the active paragraphs only: %s" % json.dumps(d)[:2000])
+        log("versions: the old paragraph closed, the answer reads the new one")
         log("ok")
     finally:
         cleanup(compose, work, keep, PROJECT)

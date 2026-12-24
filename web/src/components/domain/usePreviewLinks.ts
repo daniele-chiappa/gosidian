@@ -6,9 +6,9 @@
  * navigates the SPA itself away, which would drop the drafts of every
  * window (BUG-117, S7-3).
  */
-import { inject, type Ref } from 'vue'
-import { useWindowsStore, type OpenSpec } from 'plancia'
-import { planciaKey, base } from '@/composables/planciaKey'
+import type { Ref } from 'vue'
+import { useWindowsStore } from 'plancia'
+import { planciaKey, noteWindow, useOpenWindow } from '@/composables/planciaKey'
 import { findHeading } from './headings'
 import { linkTarget } from './noteLinks'
 
@@ -23,20 +23,28 @@ function fragment(href: string): string | null {
   }
 }
 
+/** Opens a note in its window, at a heading when one is named: again there when it is open. */
+export function useOpenNote(): (path: string, anchor: string | null) => void {
+  const store = useWindowsStore()
+  const openWindow = useOpenWindow()
+  return (path, anchor) => {
+    if (!anchor) {
+      openWindow(noteWindow(path))
+      return
+    }
+    const props = { path, anchor, anchorAt: Date.now() }
+    const id = openWindow({ ...noteWindow(path), props })
+    if (id) store.identify(id, planciaKey('note', path), props)
+  }
+}
+
 /**
  * root: the element the note is rendered in, where an anchor is looked for.
  * notePath: the note the HTML belongs to, which relative links start from.
  */
 export function usePreviewLinks(root: Ref<HTMLElement | null>, notePath: () => string | undefined) {
-  const store = useWindowsStore()
-  const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
-
-  function openNote(path: string, anchor: string | null) {
-    const key = planciaKey('note', path)
-    const props = anchor ? { path, anchor, anchorAt: Date.now() } : { path }
-    const id = openWindow({ type: 'note', key, title: base(path), props })
-    if (anchor && id) store.identify(id, key, props)
-  }
+  const openWindow = useOpenWindow()
+  const openNote = useOpenNote()
 
   function onClick(e: MouseEvent) {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return

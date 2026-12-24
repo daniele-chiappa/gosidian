@@ -91,6 +91,9 @@ func taskRun(ctx context.Context, env *Env, with map[string]any) (any, error) {
 	if c.system != "" {
 		args["system"] = c.system
 	}
+	if err := withSubAgents(args, c.role, t, c.agents); err != nil {
+		return nil, err
+	}
 	set := func(k string, v any, ok bool) {
 		if ok {
 			args[k] = v
@@ -152,6 +155,7 @@ func taskRun(ctx context.Context, env *Env, with map[string]any) (any, error) {
 		}
 	}
 	out, err := t.Run(ctx, env, args)
+	env.tellLeftOut(out, c.leftOut)
 	if m, ok := out.(map[string]any); ok && err == nil {
 		// What the pipeline does next, for its when: the role's checks and
 		// preview run on a branch the agent pushed, never on one that is
@@ -163,9 +167,15 @@ func taskRun(ctx context.Context, env *Env, with map[string]any) (any, error) {
 	return out, err
 }
 
-// takes says whether a node type has the setting at path, for a type
-// that says (a plugin's, from its accepted manifest); another takes what
-// it takes.
+// settingValues are the values the executor's input schema lists for the
+// items of the setting at path, nil when it lists none.
+func settingValues(t Type, path ...string) []string {
+	if s, ok := t.(interface{ Values(path ...string) []string }); ok {
+		return s.Values(path...)
+	}
+	return nil
+}
+
 // maximum is the most the executor's input schema lets the setting at
 // path be, when it says one.
 func maximum(t Type, path ...string) (float64, bool) {
@@ -177,6 +187,9 @@ func maximum(t Type, path ...string) (float64, bool) {
 	return 0, false
 }
 
+// takes says whether a node type has the setting at path, for a type
+// that says (a plugin's, from its accepted manifest); another takes what
+// it takes.
 func takes(t Type, path ...string) bool {
 	if s, ok := t.(interface{ Takes(path ...string) bool }); ok {
 		return s.Takes(path...)
@@ -357,6 +370,10 @@ func taskGate(_ context.Context, env *Env, with map[string]any) (any, error) {
 				}
 			}
 		}
+	}
+	// A guide that did not fit in a sub-agent's prompt, as task.run says.
+	for _, why := range asList(agent["guides_left_out"]) {
+		lines = append(lines, fmt.Sprint(why)+".")
 	}
 	// An answer cut at the model's output limit, or none at all: a role
 	// judged on its words alone (no repository, no folder to write in)

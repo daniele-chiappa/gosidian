@@ -252,7 +252,9 @@ describe('NoteHistoryView, the named versions (IMP-201)', () => {
     await flushPromises()
     expect(tagVersion).toHaveBeenCalledWith('p/a.md', 'V1', yesterday.sha)
     expect(announce).toHaveBeenCalledWith('This version is now V1')
-    expect(vi.mocked(getVersions).mock.calls.length).toBeGreaterThan(1)
+    expect(getVersions).toHaveBeenCalledTimes(2)
+    // A name is a tag, not a commit: the history is the one shown.
+    expect(getHistory).toHaveBeenCalledTimes(1)
   })
 
   it('says why a label was refused, and keeps it', async () => {
@@ -277,6 +279,7 @@ describe('NoteHistoryView, the named versions (IMP-201)', () => {
     await flushPromises()
     expect(setValidVersion).toHaveBeenCalledWith('p/a.md', v1.tag)
     expect(announce).toHaveBeenCalledWith('V1 is pinned')
+    expect(getHistory).toHaveBeenCalledTimes(2)
   })
 
   it('removes the valid version from its entry', async () => {

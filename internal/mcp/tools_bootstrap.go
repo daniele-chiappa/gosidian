@@ -587,7 +587,7 @@ func (s *Server) handleBootstrap(ctx context.Context, req mcp.CallToolRequest) (
 	for ext := range attach.AllowedExt {
 		attachExts = append(attachExts, ext)
 	}
-	if broken, stale, merr := s.index.MaintenanceCounts(project, staleBefore, attachExts); merr == nil {
+	if broken, stale, merr := s.index.MaintenanceCounts(project, staleBefore, attachExts, s.knownNotes(tok)); merr == nil {
 		m := bootstrapMaintenance{
 			BrokenLinks:     broken,
 			StaleCount:      stale,

@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -12,9 +13,13 @@ import (
 	"testing"
 	"time"
 
+	mcplib "github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/gosidian/gosidian/internal/attach"
 	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/gosidian/gosidian/internal/index"
 	"github.com/gosidian/gosidian/internal/server/events"
+	"github.com/gosidian/gosidian/internal/uploadquota"
 )
 
 // stagePackage writes a package folder in a fresh bridge dir of s.
@@ -124,6 +129,59 @@ func TestIngestPackage_AllOrNothing(t *testing.T) {
 	}
 }
 
+// An import that stops takes back the attachments it created, with their bytes
+// of the quota (BUG-180): not one that was there, nor one a note names.
+func TestIngestPackage_StoppedLeavesNoAttachment(t *testing.T) {
+	const mine, old, named = "only in the package", "was there before", "a note names it"
+	at := func(body string) string { return attach.RelPath("proj", attach.HashFilename([]byte(body), ".txt")) }
+	files := map[string]string{"a.md": "# A\n\n[m](mine.txt) [o](old.txt)\n", "z.md": "# Z", "mine.txt": mine, "old.txt": old, "named.txt": named}
+	for door, run := range map[string]func(s *Server, ctx context.Context) *mcplib.CallToolResult{
+		"a folder": func(s *Server, ctx context.Context) *mcplib.CallToolResult {
+			stagePackage(t, s, "pkg", files)
+			return mustRes(s.handleIngest(ctx, call(map[string]any{"project": "proj", "as": "package", "bridge_filename": "pkg", "dest": "proj/imp"})))
+		},
+		"an uploaded zip": func(s *Server, ctx context.Context) *mcplib.CallToolResult {
+			var buf bytes.Buffer
+			zw := zip.NewWriter(&buf)
+			for name, body := range files {
+				w, _ := zw.Create(name)
+				_, _ = w.Write([]byte(body))
+			}
+			_ = zw.Close()
+			return mustRes(s.ingestRaw(ctx, ingestIntent{Project: "proj", As: "package", Dest: "proj/imp"}, buf.Bytes()))
+		},
+	} {
+		t.Run(door, func(t *testing.T) {
+			s, ctx := newScopedServer(t, "", []string{auth.ScopeRead, auth.ScopeWrite})
+			s.SetUploadQuota(uploadquota.New(int64(len(mine)+len(named)), time.Hour))
+			putFile(t, s, at(old), []byte(old))
+			if err := s.writeAndIndex("proj/other.md", []byte("[n](/vault-files/"+at(named)+")\n")); err != nil {
+				t.Fatal(err)
+			}
+			blocked := filepath.Join(s.vault.Root, "proj", "imp", "z.md")
+			if err := os.MkdirAll(blocked, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if msg := expectError(t, run(s, ctx)); !strings.Contains(msg, "taken back") {
+				t.Fatalf("err = %q", msg)
+			}
+			for body, want := range map[string]bool{mine: false, old: true, named: true} {
+				if got := s.vault.Exists(at(body)); got != want {
+					t.Errorf("the attachment %q is there: %v, want %v", body, got, want)
+				}
+			}
+			// Imported again, once the way is free, within the same quota.
+			if err := os.Remove(blocked); err != nil {
+				t.Fatal(err)
+			}
+			resultText(t, run(s, ctx))
+			if !s.vault.Exists(at(mine)) || !s.vault.Exists("proj/imp/a.md") {
+				t.Error("the second import wrote nothing")
+			}
+		})
+	}
+}
+
 func TestIngestPackage_Refusals(t *testing.T) {
 	s, ctx := newScopedServer(t, "", []string{auth.ScopeRead, auth.ScopeWrite})
 	bridge := stagePackage(t, s, "pkg", map[string]string{"a.md": "# A"})
@@ -218,4 +276,29 @@ func TestIngestPackage_OverwriteGuardAndEvents(t *testing.T) {
 	if !strings.HasPrefix(seen["proj/imp/big.md"], "update:") || !strings.HasPrefix(seen["proj/imp/new.md"], "create:") || strings.HasSuffix(seen["proj/imp/big.md"], ":") {
 		t.Errorf("note events = %v", seen)
 	}
+}
+
+// The attachments of a package go to the project's attachments/: a token
+// that writes only in some folders imports the notes there, and is refused
+// the attachments, as by the upload tools.
+func TestIngestPackage_WriteFolders(t *testing.T) {
+	s, _, dir := newTestServer(t)
+	tok := projectToken("k1", "bot")
+	tok.WritePaths = []string{"p/docs/"}
+	args := map[string]any{"project": "p", "as": "package", "bridge_filename": "pkg", "dest": "p/docs/in"}
+	png, err := base64.StdEncoding.DecodeString(onePxPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stagePackage(t, s, "pkg", map[string]string{"a.md": "# A\n\n![x](x.png)\n", "x.png": string(png)})
+	if msg := expectError(t, mustRes(s.handleIngest(ctxWithToken(tok), call(args)))); !strings.Contains(msg, "this token writes only in p/docs/") {
+		t.Errorf("refused: %q", msg)
+	}
+	for _, rel := range []string{"p/attachments", "p/docs"} {
+		if _, err := os.Stat(filepath.Join(dir, rel)); err == nil {
+			t.Errorf("%s was written", rel)
+		}
+	}
+	stagePackage(t, s, "pkg", map[string]string{"a.md": "# A\n"})
+	packageOut(t, s, ctxWithToken(tok), args)
 }

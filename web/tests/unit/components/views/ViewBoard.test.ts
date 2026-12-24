@@ -104,6 +104,27 @@ describe('ViewBoard', () => {
     expect(column(w, 'doing').find('li[data-card="p/T-1.md"]').exists()).toBe(true)
   })
 
+  it('marks the column the card is over until the pointer leaves it, not its cards', async () => {
+    const w = mountBoard()
+    const todo = column(w, 'todo')
+    const marked = () => todo.classes().includes('border-accent')
+    const leave = async (to: Element | null) => {
+      todo.find('li[data-card]').element.dispatchEvent(new MouseEvent('dragleave', { bubbles: true, relatedTarget: to }))
+      await w.vm.$nextTick()
+    }
+    await w.find('li[data-card="p/T-1.md"]').trigger('dragstart')
+    await todo.trigger('dragover')
+    expect(marked()).toBe(true)
+    await leave(todo.find('header').element)
+    expect(marked()).toBe(true)
+    await leave(column(w, 'doing').element)
+    expect(marked()).toBe(false)
+    // Out of the page, or a browser that does not say where to.
+    await todo.trigger('dragover')
+    await leave(null)
+    expect(marked()).toBe(false)
+  })
+
   it('says to a screen reader where a card went on a board of a view too (IMP-217, F-10)', async () => {
     patch.mockResolvedValue({} as never)
     vi.mocked(announce).mockClear()

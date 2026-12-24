@@ -150,6 +150,10 @@ type Server struct {
 	// memory_pipelines ([mcp] max_step_output_shown).
 	pluginToolTimeout time.Duration
 	stepOutputShown   int
+	// images are the caps of the images memory_get gives (SetImageLimits);
+	// imageSlot is held while one is decoded.
+	images    ImageLimits
+	imageSlot chan struct{}
 	// packageMaxFiles and packageMaxBytes cap a memory_ingest package
 	// (IMP-116); SetPackageLimits overrides the defaults.
 	packageMaxFiles int
@@ -209,25 +213,21 @@ type Server struct {
 	// the web UI (listenKey(path, person)): a mention does not tell who
 	// is looking at it.
 	discussionSeen sync.Map
-	// boardLocks are the locks of the boards of cards, by note (lockBoard,
-	// IMP-216).
+	// boardLocks are the locks of the boards of cards, by note, and of the
+	// sub-tasks, by project (lockBoard, IMP-216).
 	boardLocks sync.Map
 	// ingestURLAllow is the URL-prefix allowlist for the memory_ingest `url`
 	// source (ADR-018). Empty (default) keeps the channel disabled — the
 	// allowlist is the SSRF boundary, so there is no implicit default.
 	ingestURLAllow []ingestPrefix
-	// ingestTickets holds the pending single-use upload tickets minted by
-	// memory_ingest transfer:http. In-memory only: a restart voids pending
-	// tickets, which is fine at their TTL. Guarded by ingestTicketsMu.
-	ingestTickets   map[string]*ingestTicket
-	ingestTicketsMu sync.Mutex
+	// ingestTickets are those of memory_ingest transfer:http, each waiting
+	// for the bytes of its intent.
+	ingestTickets tickets[ingestIntent]
 	// ingestTicketTTL overrides the ticket lifetime; <= 0 uses the default.
 	ingestTicketTTL time.Duration
-	// downloadTickets holds the pending single-use download tickets minted
-	// by memory_get transfer:http (IMP-142), in memory like ingestTickets.
-	// Guarded by downloadTicketsMu.
-	downloadTickets   map[string]*downloadTicket
-	downloadTicketsMu sync.Mutex
+	// downloadTickets are those of memory_get transfer:http, each for one
+	// note (IMP-142).
+	downloadTickets tickets[string]
 
 	// automations runs the rules of database notes (IMP-127 iteration 3);
 	// nil when they are off. memory_automations reads it.
@@ -686,6 +686,8 @@ func New(v *vault.Vault, idx *index.Index, tokens *auth.Store) *Server {
 		// The two below: SetPluginToolTimeout, SetStepOutputShown.
 		pluginToolTimeout: defaultPluginToolTimeout,
 		stepOutputShown:   defaultStepOutputShown,
+		images:            defaultImageLimits,
+		imageSlot:         make(chan struct{}, 1),
 		packageMaxFiles:   500,
 		packageMaxBytes:   20 << 20,
 		shrinkPercent:     10,

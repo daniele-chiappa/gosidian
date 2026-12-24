@@ -108,8 +108,12 @@ var roleFieldKinds = map[string]int{
 	"max_turns": kindInt, "max_seconds": kindInt, "max_tokens": kindInt, "access": kindString,
 	"repo": kindString, "host": kindString, "paths": kindList, "forbid": kindList, "checks": kindString,
 	"preview": kindString, "writes": kindList, "delegates_to": kindList, "approve": kindString,
-	"review": kindBool, "guide": kindString, "skills": kindList, "tools": kindList,
+	"review": kindBool, "guide": kindString, "skills": kindList, "agents": kindList, "tools": kindList,
 }
+
+// saysNone are the lists of a role whose [] says something: tools, no
+// plugin's; agents, no sub-agent where its profile names some.
+var saysNone = map[string]bool{"tools": true, "agents": true}
 
 var teamFieldKinds = map[string]int{
 	"coordinator": kindString, "split": kindString, "max_agents": kindInt, "max_rounds": kindInt,
@@ -363,7 +367,7 @@ func (e *editor) taken(name string) error {
 }
 
 // value is the YAML of a field's JSON value; nil for null, "", and an
-// empty list but tools', which says none.
+// empty list but those of saysNone.
 func value(field string, kind int, raw json.RawMessage) (*yaml.Node, error) {
 	var v any
 	if len(raw) == 0 {
@@ -427,7 +431,7 @@ func value(field string, kind int, raw json.RawMessage) (*yaml.Node, error) {
 		if len(list) > maxList {
 			return nil, fmt.Errorf("%s: at most %d", field, maxList)
 		}
-		if len(list) == 0 && field != "tools" {
+		if len(list) == 0 && !saysNone[field] {
 			return nil, nil
 		}
 		n = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle}

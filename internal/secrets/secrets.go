@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gosidian/gosidian/internal/statefile"
 )
 
 // EnvVar is the variable that holds the key: 32 bytes in base64
@@ -183,6 +185,12 @@ func (s *Store) Set(name, value string) error {
 	if value == "" {
 		return errors.New("an empty secret")
 	}
+	// The CLI and the server both write the file (BUG-176).
+	unlock, err := statefile.Lock(s.path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f, err := s.load()
@@ -203,6 +211,12 @@ func (s *Store) Set(name, value string) error {
 
 // Delete removes a secret.
 func (s *Store) Delete(name string) error {
+	// The CLI and the server both write the file (BUG-176).
+	unlock, err := statefile.Lock(s.path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f, err := s.load()

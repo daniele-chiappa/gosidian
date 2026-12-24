@@ -3,13 +3,12 @@ import { openModeKnown, useAuthStore } from '@/stores/auth'
 
 /** Build a `/?w=&f=` redirect that opens a single window for a cold deep-link.
  *  In-app navigation never goes through here — it calls the windows store
- *  directly — so these redirects only fire for address-bar / external links. */
-function singleWindow(token: string) {
+ *  directly — so these redirects only fire for address-bar / external links.
+ *  A parameter of the route names what the window shows. */
+const windowOf = (type: string, param = 'path') => (to: { params: Record<string, string | string[]> }) => {
+  const arg = [to.params[param] ?? []].flat().join('/')
+  const token = arg ? `${type}:${encodeURIComponent(arg)}` : type
   return { path: '/', query: { w: token, f: token } }
-}
-function pathParam(to: { params: Record<string, unknown> }): string {
-  const raw = to.params.path
-  return Array.isArray(raw) ? raw.join('/') : String(raw ?? '')
 }
 
 const routes: RouteRecordRaw[] = [
@@ -36,45 +35,19 @@ const routes: RouteRecordRaw[] = [
 
   // ── Legacy routes → open the matching window in the plancia ──────────────
   // Order matters: the /edit and /history suffixes must precede the bare note.
-  {
-    path: '/notes/:path(.*)/edit',
-    redirect: (to) => singleWindow('edit:' + encodeURIComponent(pathParam(to))),
-  },
-  {
-    path: '/notes/:path(.*)/history',
-    redirect: (to) => singleWindow('history:' + encodeURIComponent(pathParam(to))),
-  },
-  {
-    path: '/notes/:path(.*)',
-    redirect: (to) => singleWindow('note:' + encodeURIComponent(pathParam(to))),
-  },
-  { path: '/search', redirect: () => singleWindow('search') },
-  { path: '/query', redirect: () => singleWindow('query') },
-  { path: '/projects', redirect: () => singleWindow('projects') },
-  {
-    path: '/tags/:tag',
-    redirect: (to) => singleWindow('tags:' + encodeURIComponent(String(to.params.tag ?? ''))),
-  },
-  { path: '/tags', redirect: () => singleWindow('tags') },
-  { path: '/graph', redirect: () => singleWindow('graph') },
-  {
-    path: '/settings/:section?',
-    redirect: (to) => {
-      const s = String(to.params.section ?? '')
-      return singleWindow(s ? 'settings:' + encodeURIComponent(s) : 'settings')
-    },
-  },
-  { path: '/trash', redirect: () => singleWindow('trash') },
-  { path: '/runs', redirect: () => singleWindow('runs') },
-  {
-    path: '/admin/:section(.*)?',
-    redirect: (to) => {
-      const s = Array.isArray(to.params.section)
-        ? to.params.section.join('/')
-        : String(to.params.section ?? '')
-      return singleWindow(s ? 'admin:' + encodeURIComponent(s) : 'admin')
-    },
-  },
+  { path: '/notes/:path(.*)/edit', redirect: windowOf('edit') },
+  { path: '/notes/:path(.*)/history', redirect: windowOf('history') },
+  { path: '/notes/:path(.*)', redirect: windowOf('note') },
+  { path: '/search', redirect: windowOf('search') },
+  { path: '/query', redirect: windowOf('query') },
+  { path: '/projects', redirect: windowOf('projects') },
+  { path: '/tags/:tag', redirect: windowOf('tags', 'tag') },
+  { path: '/tags', redirect: windowOf('tags') },
+  { path: '/graph', redirect: windowOf('graph') },
+  { path: '/settings/:section?', redirect: windowOf('settings', 'section') },
+  { path: '/trash', redirect: windowOf('trash') },
+  { path: '/runs', redirect: windowOf('runs') },
+  { path: '/admin/:section(.*)?', redirect: windowOf('admin', 'section') },
 
   { path: '/:pathMatch(.*)*', redirect: () => ({ path: '/' }) },
 ]

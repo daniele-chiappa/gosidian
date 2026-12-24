@@ -146,6 +146,15 @@ var baseSchemas = []NodeSchema{
 	"error": {"type": "string"}, "existing": {"type": "boolean", "description": "Without wait: the run was there already"},
 	"steps": {"type": "object", "description": "With wait: the status of each of its nodes"},
 	"outputs": {"type": "object", "description": "With wait: the output of each of its nodes, when they fit"}}}`)},
+	{Type: TypeChoice, Description: "Takes one of its exits, the first whose case is true: a node starts from an exit with after: [kind.icons], and those of the other exits are skipped",
+		Input: json.RawMessage(`{"type": "object", "required": ["cases"], "properties": {
+	"cases": {"type": "array", "description": "Read in order: the first whose when is true gives the exit", "items": {"type": "object", "required": ["exit", "when"], "properties": {
+	  "exit": {"type": "string", "description": "The exit's name: lowercase letters, digits and _"},
+	  "when": {"type": "string", "description": "One expression: {{ trigger.kind == \"icons\" }}"}}}},
+	"default": {"type": "string", "description": "The exit when no case is true; without it the run fails then"},
+	"end": {"type": "array", "items": {"type": "string"}, "description": "The exits after which nothing runs, on purpose: any other needs a node that starts from it"}}}`),
+		Output: json.RawMessage(`{"type": "object", "properties": {
+	"exit": {"type": "string", "description": "The exit taken"}}}`)},
 	{Type: "starlark", Description: "Runs a short script that sets output",
 		Input: json.RawMessage(`{"type": "object", "required": ["code"], "properties": {
 	"code": {"type": "string", "format": "code", "description": "Starlark that sets output; the run's values are in ctx"},
@@ -264,6 +273,8 @@ var baseSchemas = []NodeSchema{
 	  "approvers": {"type": "array", "items": {"type": "string"}}}},
 	"role": {"type": "object", "description": "The role of the task in its team: run, model, repo, host, paths, checks, writes, approve…"},
 	"system": {"type": "string", "description": "The body of the role's agent note: the agent's system prompt"},
+	"agents": {"type": "array", "items": {"type": "object"}, "description": "The role's sub-agents, from the notes its agents name, each with the role's guides: the setting agents of an executor that takes them"},
+	` + leftOutSchema + `,
 	"prompt": {"type": "string", "description": "The task for its agent, with the paths, the reports it builds on and, for a coordinator, its roles and sub-tasks"},
 	"max_cost": {"type": "number", "description": "The task's budget in USD, or the team's task_usd; 0 none"},
 	"paths": {"type": "array", "items": {"type": "string"}}, "forbid": {"type": "array", "items": {"type": "string"}},
@@ -290,6 +301,7 @@ var taskFlowSchemas = []NodeSchema{
 	"prompt": {"type": "string", "format": "multiline", "description": "Text added at the end of the prompt"},
 	"plan": {"type": "boolean", "description": "For a coordinator: ask for a plan (tasks, done or ask) as JSON, for task.plan"}}}`),
 		Output: json.RawMessage(`{"type": "object", "description": "The executor's output (agent-run/1): text, json, repo (branch, files, pushed, pr_url…), usage, cost; and next, what the pipeline runs after it", "properties": {
+	` + leftOutSchema + `,
 	"next": {"type": "object", "description": "checks and preview: the role has them and the agent pushed a branch, for the when of the checks and the preview", "properties": {
 		"checks": {"type": "boolean"}, "preview": {"type": "boolean"}}}}}`)},
 	{Type: "task.gate", Description: "Looks at what the agent did: the files it changed against the role's and the task's paths, the notes it wrote in the role's folders, the checks, the preview; says whether to close, ask a person, try again or fail (IMP-195)",
@@ -340,8 +352,12 @@ var taskFlowSchemas = []NodeSchema{
 		Output: json.RawMessage(`{"type": "object", "properties": {
 	"posted": {"type": "boolean"}, "message": {"type": "string", "description": "The id of the message written"},
 	"text": {"type": "string"}, "skipped": {"type": "string"}, "cost": {"type": "number"},
+	` + leftOutSchema + `,
 	"session": {"type": "object", "description": "The agent's session, when its executor keeps them: id, resumed, kept"}}}`)},
 }
+
+// leftOutSchema is what tellLeftOut adds to a step's output.
+const leftOutSchema = `"guides_left_out": {"type": "array", "items": {"type": "string"}, "description": "Which guide of the role did not fit in which sub-agent's prompt ([agents] max_prompt_notes)"}`
 
 // taskSchema is a task as the task nodes give it.
 const taskSchema = `{"type": "object", "properties": {

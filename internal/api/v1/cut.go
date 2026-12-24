@@ -15,6 +15,7 @@ import (
 	"github.com/gosidian/gosidian/internal/parser"
 	"github.com/gosidian/gosidian/internal/pipeline"
 	"github.com/gosidian/gosidian/internal/plugins"
+	"github.com/gosidian/gosidian/internal/vault"
 )
 
 // The cut view of the preview (IMP-170): a note cut as note.sections cuts
@@ -377,8 +378,13 @@ func (n apiNotes) ReadNote(project, rel string) (pipeline.NoteData, error) {
 	if err != nil {
 		return pipeline.NoteData{}, err
 	}
+	return noteData(note), nil
+}
+
+// noteData is a note as the pipelines' nodes read it.
+func noteData(note *vault.Note) pipeline.NoteData {
 	fm := parser.ParseFrontmatterFields(parser.FrontmatterRawForPath(note.Path, note.Content))
-	return pipeline.NoteData{Path: note.Path, Title: note.Title, Frontmatter: fm, Body: parser.BodyAfterFrontmatter(note.Content), ETag: note.ETag(), Raw: note.Content}, nil
+	return pipeline.NoteData{Path: note.Path, Title: note.Title, Frontmatter: fm, Body: parser.BodyAfterFrontmatter(note.Content), ETag: note.ETag(), Raw: note.Content}
 }
 
 func (n apiNotes) NotesIn(project, folder string) ([]string, error) {

@@ -11,13 +11,12 @@
  * 409 with the next one, which the form proposes; on success the new note
  * opens as a window, and the view shows it when its event comes.
  */
-import { computed, inject, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { isHttpError } from '@/api/httpError'
-import { useWindowsStore, type OpenSpec } from 'plancia'
+import { serverError } from '@/api/errors'
 import { createRow, getNewRow, type FieldValue, type NewRow } from '@/api/notes'
 import type { ViewColumn } from '@/api/preview'
-import { planciaKey, base } from '@/composables/planciaKey'
+import { noteWindow, useOpenWindow } from '@/composables/planciaKey'
 import { toChange } from './cellValue'
 import { useFieldNames } from './fieldNames'
 
@@ -31,7 +30,7 @@ const { t } = useI18n()
 // Fields and values in the reader's language (IMP-220, F-23).
 const { fieldName, valueName } = useFieldNames()
 const columnOf = (name: string): ViewColumn => info.value?.columns.find((c) => c.name === name) ?? { name }
-const openWindow = inject<((spec: OpenSpec) => string) | null>('openWindow', null)
+const openWindow = useOpenWindow()
 
 const info = ref<NewRow | null>(null)
 const name = ref('')
@@ -100,40 +99,27 @@ function toggle(field: string, opt: string, on: boolean) {
 }
 
 function failure(e: unknown): string {
-  if (isHttpError(e) && e.response) {
-    const err = (
-      e.response.data as { error?: { message?: string; details?: Record<string, unknown> } }
-    )?.error
-    switch (e.response.status) {
-      case 409: {
-        const next = String(err?.details?.name ?? '')
-        const taken = name.value
-        if (next) name.value = next
-        return t('views.name_taken', { name: taken, next: next || '—' })
-      }
-      case 422: {
-        const problems = (err?.details?.problems ?? []) as { message?: string }[]
-        const reason = problems.length
-          ? problems.map((p) => p.message).join('; ')
-          : (err?.message ?? '')
-        return t('views.create_invalid', { reason })
-      }
-      case 403:
-        return t('views.create_forbidden')
+  const { status, message, details } = serverError(e)
+  switch (status) {
+    case 409: {
+      const next = String(details.name ?? '')
+      const taken = name.value
+      if (next) name.value = next
+      return t('views.name_taken', { name: taken, next: next || '—' })
     }
+    case 422: {
+      const problems = (details.problems ?? []) as { message?: string }[]
+      const reason = problems.length ? problems.map((p) => p.message).join('; ') : message
+      return t('views.create_invalid', { reason })
+    }
+    case 403:
+      return t('views.create_forbidden')
   }
   return t('views.create_failed')
 }
 
 function open(path: string) {
-  const spec: OpenSpec = {
-    type: 'note',
-    key: planciaKey('note', path),
-    title: base(path),
-    props: { path },
-  }
-  if (openWindow) openWindow(spec)
-  else useWindowsStore().open(spec)
+  openWindow(noteWindow(path))
 }
 
 async function submit() {

@@ -1004,7 +1004,9 @@ the 30,000 notes:
 The paths are the same. 602 hits, in 48 notes of 256 KB or more, have
 another snippet, each with matches marked. Of the 143 in searches
 without variants, by a rough count 21 mark more words of the query than
-FTS5's and the others as many.
+FTS5's and the others as many. (From the 24th of December the snippet in
+Go is FTS5's own, start of sentence and phrases included, and every note's:
+[the snippet in Go](#the-snippet-in-go-2026-12-24).)
 
 ### Git sync, the web UI's first paint, the incremental index (2026-11-14)
 
@@ -1178,6 +1180,83 @@ them an objective.
   dropped with M1: 1,690 bytes are 2% of the list, about 400 tokens at the
   start of a session and mostly read from the cache. M2 stays a direction,
   held by the guard at every release.
+
+### The snippet in Go (2026-12-24)
+
+Since the 30th of October the snippet of a note of 256 KB or more was cut
+in Go, with a window of its own, and FTS5 cut the others, reading and
+tokenizing the whole body again. Every snippet is now cut in Go, and it is
+FTS5's text byte for byte: the hits, their order and their snippets are as
+before. Only in notes of 256 KB or more does the window go back to the one
+FTS5 picks, which can start a few words earlier or later.
+
+- **The tokenizer.** What is a word, and how it folds, comes from tables
+  read from the SQLite the server is built with
+  (`internal/index/unicode61_table.go`), not from Go's Unicode tables:
+  they differ on Hangul, kana, combining marks and every character younger
+  than SQLite's tables, the newer emoji among them. A test holds the table to
+  SQLite, so that a new version that changes it is seen.
+- **The window.** FTS5 scores one window for each match and one for the
+  start of its sentence, reading every match again for each. The same
+  windows are scored here while they slide over the matches once.
+- **The proof.** `TestSnippets_AsFTS5` cuts the snippet of every hit in Go
+  and by FTS5, and wants them equal: invented texts with accents whole
+  and combining, scripts without spaces, emoji, code, tables, frontmatter,
+  punctuation at both ends, long lines and bytes that are not UTF-8; queries
+  of words, prefixes, phrases, FTS5's operators as a user types them (`NEAR`
+  among them: a search quotes each word), and variants. Over 1,500 corpora
+  (`-snippet-rounds 1500`; the suite runs one) the 2,064,407 snippets were
+  all equal, 1,475,420 of them in notes under 8 KB. The one difference known
+  is a NUL in a body, around which FTS5 loses text.
+
+`BenchmarkSearch_NoteSizes` searches one word found in 60 notes of the same
+size (12 from 1 MB on), alone and after `di`, a short word that is all
+through them. Before (v2.195.2) and after in turn, in one process with 4
+CPUs, medians: eight runs each up to 16 KB, ten from 64 KB on, on another
+night. Other work ran on the machine (load 2 to 8, and 3 to 14), which
+widens the runs of both:
+
+| Size of the notes | `lantern`, 10 hits | 50 hits | `di lantern`, 10 hits | 50 hits |
+|---|---|---|---|---|
+| 1 KB | 0.66 → 0.44 ms | 1.25 → 0.77 | 0.83 → 0.58 | 1.56 → 0.96 |
+| 2 KB | 0.68 → 0.47 | 1.60 → 0.94 | 0.94 → 0.63 | 2.06 → 1.20 |
+| 4 KB | 0.80 → 0.54 | 2.30 → 1.32 | 1.05 → 0.64 | 3.09 → 1.57 |
+| 8 KB | 1.23 → 0.72 | 4.10 → 2.16 | 1.83 → 0.94 | 6.32 → 2.66 |
+| 16 KB | 1.79 → 0.98 | 7.40 → 3.56 | 3.43 → 1.32 | 14.2 → 4.53 |
+| 64 KB | 5.91 → 3.00 | 27.5 → 13.0 | 28.3 → 4.08 | 128 → 16.2 |
+| 128 KB | 11.4 → 5.49 | 57.1 → 24.5 | 91.6 → 7.14 | 441 → 29.5 |
+| 250 KB | 21.6 → 9.79 | 105 → 44.5 | 311 → 13.6 | 1,576 → 56.4 |
+| 1 MB | 71.7 → 38.0 | | 113 → 47.8 | |
+| 3 MB | 205 → 118 | | 324 → 148 | |
+
+`BenchmarkSearch_Documents` runs 100 searches of one to four words, each
+found in ten notes or more, over 3,000 notes from 1 KB to 3 MB, half of them
+under 4 KB; `BenchmarkSearch_ShortDocuments` over 3,000 from 300 bytes to
+8 KB, half of them under 2 KB. Eight runs each:
+
+| p50 · p95 | before | after |
+|---|---|---|
+| 1 KB to 3 MB, 10 hits | 4.5 · 212 ms | 3.6 · 61 ms |
+| 1 KB to 3 MB, 50 hits | 18.4 · 586 ms | 9.3 · 119 ms |
+| under 8 KB, 10 hits | 1.21 · 3.33 ms | 0.99 · 2.85 ms |
+| under 8 KB, 50 hits | 2.68 · 7.34 ms | 1.93 · 4.58 ms |
+
+`BenchmarkSearch_LongNotes` is 38% to 58% faster on its ten searches,
+`BenchmarkSearch_HugeNotes` 36% and 40%, and `BenchmarkSearch_ShortWords`,
+on notes of a few hundred words, one in ten of 3,000 to 6,000, 10% to 34% on
+its six.
+
+**No threshold.** There is no size where FTS5 is as fast: it runs the match
+again to cut its snippets, and reading the bodies does not. So one way of
+cutting a snippet is left in the server, and FTS5's is in the test.
+
+**Memory.** The body of a hit now goes through Go's heap, one at a time and
+dropped before the next is read: ten hits of 1 KB allocate 50 KB a search
+where they took 36, fifty of 4 KB 0.3 MB where they took 0.06, ten of 64 KB
+0.8 MB, fifty of 250 KB 14 to 17 MB. FTS5 reads the same bodies, in SQLite's
+memory, which these figures do not count. From 256 KB on, where the Go code
+already read them, a search allocates an eighth of what it did (ten hits of
+3 MB: 248 → 32 MB), because it no longer keeps every token of a body.
 
 ## Limits
 

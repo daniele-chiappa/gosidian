@@ -83,6 +83,7 @@ func NewRegistry() *Registry {
 	r.Register("note.mark", TypeFunc(noteMark))
 	r.Register("wait.call", TypeFunc(waitCall))
 	r.Register("pipeline.run", TypeFunc(pipelineRun))
+	r.Register(TypeChoice, TypeFunc(runChoice))
 	r.Register("starlark", TypeFunc(runStarlark))
 	r.Register("http.request", TypeFunc(httpRequest))
 	r.Register("llm.chat", TypeFunc(llmChat))

@@ -314,6 +314,45 @@ func (a *sessionAgent) calls() []string {
 	return append([]string(nil), a.got...)
 }
 
+// herder is an executor that takes sub-agents, and keeps those of its last
+// call.
+type herder struct {
+	fakeAgent
+	agents any
+}
+
+func (h *herder) Takes(path ...string) bool { return len(path) == 1 && path[0] == "agents" }
+
+func (h *herder) Run(ctx context.Context, env *pipeline.Env, with map[string]any) (any, error) {
+	h.mu.Lock()
+	h.agents = with["agents"]
+	h.mu.Unlock()
+	return h.fakeAgent.Run(ctx, env, with)
+}
+
+// A role that answers in a discussion has its sub-agents too (IMP-244).
+func TestDiscussion_SubAgents(t *testing.T) {
+	agent := &herder{fakeAgent: fakeAgent{prompts: map[string][]string{}, answer: func(string) string { return "Ok." }}}
+	s := wakeServerWith(t, "limits: {cooldown: 0s}\n", agent)
+	ctx := context.Background()
+	if res, err := s.handleCreate(ctx, call(map[string]any{"path": "p/agents/lettore.md", "content": "---\ntitle: Lettore\ntype: agent\ndescription: Reads.\n---\n\n# Lettore\n\nYou read.\n"})); err != nil || res.IsError {
+		t.Fatalf("create: %v %+v", err, res)
+	}
+	team := strings.Replace(wakeTeam, "  dev:\n    run: fake.run\n", "  dev:\n    run: fake.run\n    agents: [agents/lettore]\n", 1)
+	if res, err := s.handleUpdate(ctx, call(map[string]any{"path": "p/squadra.md", "content": team})); err != nil || res.IsError {
+		t.Fatalf("update: %v %+v", err, res)
+	}
+	if _, _, err := s.DiscussionPost(ctx, "bob", false, "p/rag.md", "@dev ciao", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitDiscussionFor(t, s, func(p discussion.Page) bool { return len(p.Messages) >= 2 })
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	if got := fmt.Sprint(agent.agents); got != "[map[description:Reads. name:lettore prompt:You read.]]" {
+		t.Errorf("the sub-agents: %s", got)
+	}
+}
+
 // An executor that keeps sessions resumes, for each role, the session of
 // its last answer in the discussion; a role's first answer starts one.
 func TestDiscussion_SessionResumed(t *testing.T) {

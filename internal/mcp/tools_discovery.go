@@ -17,6 +17,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/gosidian/gosidian/internal/index"
@@ -327,13 +328,16 @@ func scopedProject(tok *auth.Token, project string) (string, error) {
 	return project, nil
 }
 
-// truncateExcerpt returns s clipped to max runes with an ellipsis appended
+// truncateExcerpt returns s clipped to max bytes with an ellipsis appended
 // when truncated. Preserves word boundaries best-effort by walking back to
 // the last whitespace. Empty input passes through unchanged.
 func truncateExcerpt(s string, max int) string {
 	s = strings.TrimSpace(s)
 	if s == "" || len(s) <= max {
 		return s
+	}
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
 	}
 	cut := s[:max]
 	if sp := strings.LastIndexAny(cut, " \t\n"); sp > max/2 {

@@ -4,13 +4,13 @@
  *  the window's props, so the codec keeps it in the URL (queryArg.ts); notes
  *  open as sibling windows. */
 import { useI18n } from 'vue-i18n'
-import { computed, inject, onMounted, ref, useId } from 'vue'
+import { computed, onMounted, ref, useId } from 'vue'
 import { X } from 'lucide-vue-next'
 import { runQuery, type QueryCondition, type QueryNote, type QueryOp } from '@/api/query'
 import { listProjects } from '@/api/projects'
 import { QUERY_OPS } from '@/composables/queryArg'
-import { useWindowsStore, type OpenSpec } from 'plancia'
-import { planciaKey } from '@/composables/planciaKey'
+import { useWindowsStore } from 'plancia'
+import { planciaKey, noteWindow, useOpenWindow } from '@/composables/planciaKey'
 import { errorText } from '@/api/errors'
 import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 import DateTime from '@/components/primitives/DateTime.vue'
@@ -38,7 +38,7 @@ const props = defineProps<{
 }>()
 
 const store = useWindowsStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
+const openWindow = useOpenWindow()
 
 interface Row {
   field: string
@@ -182,7 +182,7 @@ function removeRow(i: number) {
 }
 
 function openNote(n: QueryNote) {
-  openWindow({ type: 'note', key: planciaKey('note', n.path), title: n.title || n.path, props: { path: n.path } })
+  openWindow(noteWindow(n.path, n.title || n.path))
 }
 
 onMounted(async () => {

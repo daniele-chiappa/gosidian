@@ -7,9 +7,9 @@
  * is written as they read it, the code or the ISO form in the tooltip
  * (IMP-220, F-23).
  */
-import { computed, inject } from 'vue'
-import { useWindowsStore, type OpenSpec } from 'plancia'
-import { planciaKey, noteHref, base } from '@/composables/planciaKey'
+import { computed } from 'vue'
+import { noteHref } from '@/api/paths'
+import { noteWindow, useOpenWindow } from '@/composables/planciaKey'
 import type { ViewColumn, ViewLink } from '@/api/preview'
 import { formatFieldDate } from '@/api/format'
 import { useFieldNames } from './fieldNames'
@@ -19,7 +19,7 @@ const { valueName } = useFieldNames()
 
 // The plancia store is reached only on a click, when no window opener is
 // provided: a value shown outside a plancia needs neither.
-const openWindow = inject<((spec: OpenSpec) => string) | null>('openWindow', null)
+const openWindow = useOpenWindow()
 
 // A text part with a code carries it to the tooltip; a date's code is its
 // ISO form.
@@ -61,14 +61,7 @@ const parts = computed<Part[]>(() => {
 function open(e: MouseEvent, path: string) {
   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return
   e.preventDefault()
-  const spec: OpenSpec = {
-    type: 'note',
-    key: planciaKey('note', path),
-    title: base(path),
-    props: { path },
-  }
-  if (openWindow) openWindow(spec)
-  else useWindowsStore().open(spec)
+  openWindow(noteWindow(path))
 }
 </script>
 

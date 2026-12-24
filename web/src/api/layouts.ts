@@ -1,4 +1,5 @@
 import client from './client'
+import { encodePath, vaultFileHref } from './paths'
 
 /** The app of a plugin (IMP-226): a page gosidian frames for the notes of
  *  a type. origin is the one its messages must come from; alt_urls are the
@@ -46,7 +47,7 @@ export interface OpenedLayout {
   template?: string
 }
 
-const at = (path: string) => `/layouts/${path.split('/').map(encodeURIComponent).join('/')}`
+const at = (path: string) => `/layouts/${encodePath(path)}`
 
 /** GET /api/v1/layouts/{path} — the note put back together for the editor;
  *  with version, a tag, as that version holds it. */
@@ -184,10 +185,6 @@ export async function listImages(project: string): Promise<AttachmentInfo[]> {
   })
   return data.attachments ?? []
 }
-
-/** Where a vault file is served, which the session's cookie opens. */
-export const vaultFileHref = (path: string) =>
-  '/vault-files/' + path.split('/').map(encodeURIComponent).join('/')
 
 /** The bytes of an attachment. */
 export async function readVaultFile(path: string): Promise<ArrayBuffer> {

@@ -809,7 +809,8 @@ func (e *Engine) runEach(ctx context.Context, env *Env, t Type, node *Node, sc s
 // Next queues the nodes whose turn has come (jobs.Executor). A node waits
 // for the nodes in its after; it is canceled when one of them failed
 // (unless that one continues on error), skipped when all of them were
-// skipped or its condition says so.
+// skipped or its condition says so. An exit its choice did not take counts
+// as a skipped node.
 func (e *Engine) Next(run jobs.Run, steps []jobs.Step) ([]jobs.StepChange, *jobs.RunChange) {
 	spec, err := SpecOf(run)
 	if err != nil {
@@ -902,10 +903,13 @@ func (e *Engine) decide(run jobs.Run, spec *Spec, name string, byName map[string
 		return jobs.StepChange{Name: name, Status: jobs.Canceled, Error: "not in the pipeline", Finished: now}, true
 	}
 	ready, blocked, allSkipped := true, "", len(node.After) > 0
-	for _, d := range node.After {
-		switch byName[d].Status {
+	for _, entry := range node.After {
+		d, exit := splitAfter(entry)
+		switch st := byName[d]; st.Status {
 		case jobs.Done:
-			allSkipped = false
+			if !missed(st, exit) {
+				allSkipped = false
+			}
 		case jobs.Skipped:
 		case jobs.Failed:
 			allSkipped = false

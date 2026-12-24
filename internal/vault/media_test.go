@@ -1,6 +1,9 @@
 package vault
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 const sampleMediaNote = `---
 title: Diagramma plancia
@@ -40,13 +43,13 @@ func TestMediaRefForNote_FlagGating(t *testing.T) {
 	}
 
 	// Flag off (default): a type:image note is treated as ordinary markdown.
-	if ref, kind := v.MediaRefForNote(n.Path, n.Content); kind != "" || ref != nil {
+	if ref, kind := v.MediaRefForNote(n.Path, n.Content, nil); kind != "" || ref != nil {
 		t.Fatalf("flag off: want (nil,\"\"), got (%+v,%q)", ref, kind)
 	}
 
 	// Flag on: the pointer resolves to the image attachment.
 	v.SetMediaNotes(true)
-	ref, kind := v.MediaRefForNote(n.Path, n.Content)
+	ref, kind := v.MediaRefForNote(n.Path, n.Content, nil)
 	if kind != "image" {
 		t.Fatalf("flag on: kind = %q, want image", kind)
 	}
@@ -77,7 +80,7 @@ func TestMediaRefForNote_NonMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 	n, _ := v.Load("proj/plain.md")
-	if ref, kind := v.MediaRefForNote(n.Path, n.Content); kind != "" || ref != nil {
+	if ref, kind := v.MediaRefForNote(n.Path, n.Content, nil); kind != "" || ref != nil {
 		t.Fatalf("non-media note: want (nil,\"\"), got (%+v,%q)", ref, kind)
 	}
 
@@ -86,7 +89,7 @@ func TestMediaRefForNote_NonMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 	nb, _ := v.Load("proj/bare.md")
-	if _, kind := v.MediaRefForNote(nb.Path, nb.Content); kind != "" {
+	if _, kind := v.MediaRefForNote(nb.Path, nb.Content, nil); kind != "" {
 		t.Error("note without frontmatter must not be a media note")
 	}
 }
@@ -110,7 +113,7 @@ func TestMediaRefForNote_BrokenPointers(t *testing.T) {
 				t.Fatal(err)
 			}
 			n, _ := v.Load(tc.file)
-			ref, kind := v.MediaRefForNote(n.Path, n.Content)
+			ref, kind := v.MediaRefForNote(n.Path, n.Content, nil)
 			if kind != "image" {
 				t.Fatalf("a type:image note must be recognised (kind=image) even with a broken pointer, got %q", kind)
 			}
@@ -118,6 +121,32 @@ func TestMediaRefForNote_BrokenPointers(t *testing.T) {
 				t.Errorf("expected Broken=true, got %+v", ref)
 			}
 		})
+	}
+}
+
+// A pointer the reader may not follow gives what a missing file gives; one
+// they may is as without the check.
+func TestMediaRefForNote_Visible(t *testing.T) {
+	v := New(t.TempDir())
+	v.SetMediaNotes(true)
+	write(t, v.Root, "secret/attachments/a.png", "bytes")
+	ref := func(file string, visible func(string) bool) MediaRef {
+		t.Helper()
+		r, kind := v.MediaRefForNote("proj/n.md", []byte("---\ntype: image\nmedia: ./secret//attachments/"+file+"\n---\n"), visible)
+		if kind != "image" {
+			t.Fatalf("kind %q", kind)
+		}
+		return *r
+	}
+	var asked string
+	no := func(p string) bool { asked = p; return false }
+	there, gone := ref("a.png", no), ref("b.png", nil)
+	gone.Path, gone.URL = strings.Replace(gone.Path, "b.png", "a.png", 1), strings.Replace(gone.URL, "b.png", "a.png", 1)
+	if there != gone || asked != "secret/attachments/a.png" {
+		t.Errorf("not visible %+v, missing %+v, asked for %q", there, gone, asked)
+	}
+	if yes := ref("a.png", func(string) bool { return true }); yes != ref("a.png", nil) || yes.Broken || yes.Size != 5 {
+		t.Errorf("visible %+v", yes)
 	}
 }
 
@@ -136,12 +165,12 @@ func TestMediaRefForNote_TableNotes(t *testing.T) {
 	// table_notes off (default): ordinary markdown, even with media_notes on —
 	// the two flags gate independently.
 	v.SetMediaNotes(true)
-	if ref, kind := v.MediaRefForNote(n.Path, n.Content); kind != "" || ref != nil {
+	if ref, kind := v.MediaRefForNote(n.Path, n.Content, nil); kind != "" || ref != nil {
 		t.Fatalf("flag off: want (nil,\"\"), got (%+v,%q)", ref, kind)
 	}
 
 	v.SetTableNotes(true)
-	ref, kind := v.MediaRefForNote(n.Path, n.Content)
+	ref, kind := v.MediaRefForNote(n.Path, n.Content, nil)
 	if kind != "table" {
 		t.Fatalf("kind = %q, want table", kind)
 	}
@@ -163,7 +192,7 @@ func TestMediaRefForNote_TableNotes(t *testing.T) {
 		t.Fatal(err)
 	}
 	nb, _ := v.Load("proj/t2.md")
-	ref, kind = v.MediaRefForNote(nb.Path, nb.Content)
+	ref, kind = v.MediaRefForNote(nb.Path, nb.Content, nil)
 	if kind != "table" || !ref.Broken {
 		t.Fatalf("non-csv pointer: want (broken, table), got (%+v,%q)", ref, kind)
 	}
@@ -183,7 +212,7 @@ func TestMediaRefForNote_TypeByTheIndexRule(t *testing.T) {
 		{"type: memory\ntags: [type:image]", ""}, {"tags: [proj, type:table]", "table"},
 	} {
 		content := "---\ntitle: x\n" + c.meta + "\nmedia: proj/attachments/abc.png\n---\n\nbody\n"
-		if _, kind := v.MediaRefForNote("proj/x.md", []byte(content)); kind != c.want {
+		if _, kind := v.MediaRefForNote("proj/x.md", []byte(content), nil); kind != c.want {
 			t.Errorf("%q: kind %q, want %q", c.meta, kind, c.want)
 		}
 	}

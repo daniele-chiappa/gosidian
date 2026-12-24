@@ -1,4 +1,5 @@
 import client from './client'
+import { encodePath } from './paths'
 
 /** The pipelines and their runs (IMP-166, docs/pipelines.md). Every route
  *  answers 404 while the server runs no pipelines
@@ -67,6 +68,17 @@ export interface StepView {
   not_before?: string
   /** Why a queued step waits: the steps before it, a full resource. */
   queue?: StepQueue
+  /** Why a skipped step was (IMP-187). */
+  skip?: StepSkip
+}
+
+/** exit: the choice took the exit `taken`, not one of `after` it starts from;
+ *  after: all it waits for was skipped; condition: its own when or unless. */
+export interface StepSkip {
+  reason: 'exit' | 'after' | 'condition'
+  choice?: string
+  taken?: string
+  after?: string[]
 }
 
 export interface StepQueue {
@@ -105,9 +117,6 @@ export interface RunDetail {
 /** A run that ended: nothing more happens to it. */
 export const runEnded = (s: RunStatus): boolean => s === 'done' || s === 'failed' || s === 'canceled'
 
-/** A vault path as URL segments, each escaped. */
-const segments = (path: string): string => path.split('/').map(encodeURIComponent).join('/')
-
 export async function listPipelines(project = ''): Promise<PipelineInfo[]> {
   const { data } = await client.get<{ pipelines: PipelineInfo[] }>('/pipelines', {
     params: project ? { project } : {},
@@ -144,7 +153,7 @@ export async function getRun(id: string): Promise<RunDetail> {
 
 /** Starts the pipeline as the signed-in account (trigger manual). */
 export async function startRun(path: string, input?: Record<string, unknown>): Promise<RunBrief> {
-  const { data } = await client.post<{ run: RunBrief }>(`/pipelines/${segments(path)}/runs`, input ? { input } : {})
+  const { data } = await client.post<{ run: RunBrief }>(`/pipelines/${encodePath(path)}/runs`, input ? { input } : {})
   return data.run
 }
 

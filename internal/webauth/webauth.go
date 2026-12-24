@@ -448,9 +448,11 @@ func (s *Store) Setup(username, password string, withTOTP bool, issuer string) (
 	if err != nil {
 		return "", err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
+	unlock, err := s.lock()
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	for i := range s.file.Users {
 		cur := &s.file.Users[i]
 		if cur.Username != username {
@@ -494,9 +496,11 @@ func (s *Store) Replace(username, password string, withTOTP bool, issuer string)
 	if err != nil {
 		return "", err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
+	unlock, err := s.lock()
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	s.file = AccountsFile{Version: accountsVersion, Users: []User{u}}
 	return otpURI, s.saveOwnerLocked()
 }
@@ -539,9 +543,11 @@ func newOwner(username, password string, withTOTP bool, issuer string) (User, st
 // Disable removes all accounts + invites. Used by tests and by the CLI
 // `gosidian user disable --all`.
 func (s *Store) Disable() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	s.file = AccountsFile{}
 	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -852,15 +858,17 @@ func newLocalUser(username, password string, role Role) (User, error) {
 // outside the lock. With reclaim, a disabled account holding the username is
 // renamed out of the way in the same save.
 func (s *Store) addUser(u User, reclaim bool) (*User, *User, error) {
-	s.mu.Lock()
-	s.reloadLocked()
+	unlock, err := s.lock()
+	if err != nil {
+		return nil, nil, err
+	}
 	held := -1
 	for i, existing := range s.file.Users {
 		if existing.Username != u.Username {
 			continue
 		}
 		if !reclaim || existing.Enabled() {
-			s.mu.Unlock()
+			unlock()
 			return nil, nil, fmt.Errorf("username %q already exists", u.Username)
 		}
 		held = i
@@ -874,7 +882,7 @@ func (s *Store) addUser(u User, reclaim bool) (*User, *User, error) {
 		if held >= 0 {
 			s.file.Users[held].Username = u.Username
 		}
-		s.mu.Unlock()
+		unlock()
 		return nil, nil, err
 	}
 	var archived *User
@@ -883,7 +891,7 @@ func (s *Store) addUser(u User, reclaim bool) (*User, *User, error) {
 		archived = &cp
 	}
 	fn := s.onUserCreated
-	s.mu.Unlock()
+	unlock()
 	if fn != nil {
 		fn(u, archived)
 	}
@@ -929,9 +937,11 @@ func (s *Store) SetRestricted(id string, restricted bool) error {
 // (BUG-111), and saves when fn says it changed it; "user %q not found"
 // when there is none.
 func (s *Store) updateUser(id string, fn func(u *User) (changed bool, err error)) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	for i := range s.file.Users {
 		if s.file.Users[i].ID != id {
 			continue
@@ -961,8 +971,10 @@ func (s *Store) SetCanCreateProjects(id string, can bool) error {
 // DisableUser marks the user as disabled and invokes the cascade hook. An
 // owner cannot be disabled (guards against lock-out).
 func (s *Store) DisableUser(id string) error {
-	s.mu.Lock()
-	s.reloadLocked()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
 	var fn func(string)
 	var found bool
 	for i := range s.file.Users {
@@ -970,11 +982,11 @@ func (s *Store) DisableUser(id string) error {
 			continue
 		}
 		if s.file.Users[i].Role == RoleOwner {
-			s.mu.Unlock()
+			unlock()
 			return errors.New("cannot disable the owner")
 		}
 		if !s.file.Users[i].Enabled() {
-			s.mu.Unlock()
+			unlock()
 			return nil // already disabled
 		}
 		now := time.Now().UTC()
@@ -983,15 +995,15 @@ func (s *Store) DisableUser(id string) error {
 		break
 	}
 	if !found {
-		s.mu.Unlock()
+		unlock()
 		return fmt.Errorf("user %q not found", id)
 	}
 	if err := s.saveLocked(); err != nil {
-		s.mu.Unlock()
+		unlock()
 		return err
 	}
 	fn = s.onUserDisabled
-	s.mu.Unlock()
+	unlock()
 	if fn != nil {
 		fn(id)
 	}
@@ -1198,9 +1210,11 @@ func (s *Store) CreateInvite(creatorID string, ttl time.Duration) (Invite, error
 		CreatedAt: now,
 		ExpiresAt: now.Add(ttl),
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
+	unlock, err := s.lock()
+	if err != nil {
+		return Invite{}, err
+	}
+	defer unlock()
 	s.file.Invites = append(s.file.Invites, inv)
 	if err := s.saveLocked(); err != nil {
 		s.file.Invites = s.file.Invites[:len(s.file.Invites)-1]
@@ -1241,8 +1255,10 @@ func (s *Store) RedeemInvite(token, username, password string) (*User, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	s.reloadLocked()
+	unlock, err := s.lock()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrAccountsSave, err)
+	}
 	inv := -1
 	for i := range s.file.Invites {
 		if s.file.Invites[i].Token == token {
@@ -1251,11 +1267,11 @@ func (s *Store) RedeemInvite(token, username, password string) (*User, error) {
 		}
 	}
 	if inv < 0 || !s.file.Invites[inv].Pending() {
-		s.mu.Unlock()
+		unlock()
 		return nil, ErrInviteInvalid
 	}
 	if s.usernameTakenLocked(u.Username) {
-		s.mu.Unlock()
+		unlock()
 		return nil, fmt.Errorf("username %q already exists", u.Username)
 	}
 	now := time.Now().UTC()
@@ -1266,11 +1282,11 @@ func (s *Store) RedeemInvite(token, username, password string) (*User, error) {
 		s.file.Users = s.file.Users[:len(s.file.Users)-1]
 		s.file.Invites[inv].ConsumedBy = ""
 		s.file.Invites[inv].ConsumedAt = nil
-		s.mu.Unlock()
+		unlock()
 		return nil, fmt.Errorf("%w: %v", ErrAccountsSave, err)
 	}
 	fn := s.onUserCreated
-	s.mu.Unlock()
+	unlock()
 	if fn != nil {
 		fn(u, nil)
 	}
@@ -1281,9 +1297,11 @@ func (s *Store) RedeemInvite(token, username, password string) (*User, error) {
 // RevokeInvite deletes an invite (owner action). Consumed invites are still
 // deletable as a housekeeping operation.
 func (s *Store) RevokeInvite(token string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	for i := range s.file.Invites {
 		if s.file.Invites[i].Token == token {
 			s.file.Invites = append(s.file.Invites[:i], s.file.Invites[i+1:]...)
@@ -1301,6 +1319,23 @@ func (s *Store) ListInvites() []Invite {
 	out := make([]Invite, len(s.file.Invites))
 	copy(out, s.file.Invites)
 	return out
+}
+
+// lock starts a change: the file's lock among processes, then s.mu, then the
+// file read again when it is no longer the one held (BUG-176). A change
+// the CLI made between the reload and the save was lost. The file's lock comes
+// first, so what only reads never waits for another process.
+func (s *Store) lock() (unlock func(), err error) {
+	release, err := statefile.Lock(s.path)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.reloadLocked()
+	return func() {
+		s.mu.Unlock()
+		release()
+	}, nil
 }
 
 // saveLocked writes the accounts JSON to disk. Caller must hold s.mu.Lock().

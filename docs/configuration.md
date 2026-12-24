@@ -40,6 +40,10 @@ among them; only `GOSIDIAN_LDAP_BIND_PASSWORD` and
 | `GOSIDIAN_MCP_MAX_PLUGIN_RESULT` | `mcp.max_plugin_result` | `1048576` (1 MiB: the bytes of a plugin tool's result an agent gets; a plugin's own cap goes up with it, such as the database plugin's `limits.max_result`) |
 | `GOSIDIAN_MCP_PLUGIN_TOOL_TIMEOUT` | `mcp.plugin_tool_timeout` | `2m` (the longest an agent waits for a plugin's tool, within the plugin's own `timeout`) |
 | `GOSIDIAN_MCP_MAX_STEP_OUTPUT_SHOWN` | `mcp.max_step_output_shown` | `4096` (the bytes of a step's output `memory_pipelines` shows; the whole output stays in the run) |
+| `GOSIDIAN_MCP_IMAGES_MAX` | `mcp.images_max` | `10` (the images one `memory_get` with [`media: "images"`](mcp/tools.md#images-of-a-note) gives) |
+| `GOSIDIAN_MCP_IMAGES_MAX_BYTES` | `mcp.images_max_bytes` | `4194304` (4 MiB: the bytes of those images together, as JPEG; in the answer base64 makes them a third larger) |
+| `GOSIDIAN_MCP_IMAGES_MAX_SIDE` | `mcp.images_max_side` | `1280` (the pixels of the longest side they are scaled down to; a model may scale a larger one down again) |
+| `GOSIDIAN_MCP_IMAGES_MAX_PIXELS` | `mcp.images_max_pixels` | `50000000` (the pixels, width × height, of an image the server decodes for them, one at a time: a photo takes some 2 to 4 bytes a pixel while it is, the worst progressive JPEG some 15) |
 | `GOSIDIAN_MCP_PACKAGE_MAX_FILES` | `mcp.package_max_files` | `500` (files of a `memory_ingest` package) |
 | `GOSIDIAN_MCP_PACKAGE_MAX_BYTES` | `mcp.package_max_bytes` | `20971520` (20 MiB, a package unpacked) |
 | `GOSIDIAN_MCP_SHRINK_GUARD_PERCENT` | `mcp.shrink_guard_percent` | `10` (`memory_update`, and `memory_ingest` with `overwrite`, refuse a content under this percentage of the note's size unless the call passes `allow_shrink: true`: a placeholder written over a note by mistake; `0` turns the guard off) |
@@ -112,7 +116,7 @@ among them; only `GOSIDIAN_LDAP_BIND_PASSWORD` and
 | `GOSIDIAN_AGENTS_MAX_TASKS` | `agents.max_tasks` | `50` (the most sub-tasks an objective may have; from 1 to 1000) |
 | `GOSIDIAN_AGENTS_MAX_REPORT` | `agents.max_report` | `65536` (the bytes of an agent's report a task's note keeps; from 4096 to 1048576) |
 | `GOSIDIAN_AGENTS_MAX_PROMPT_REPORT` | `agents.max_prompt_report` | unset: `16384`, or `max_report` when lower (the bytes of another task's report in an agent's prompt; from 1024 to `max_report`) |
-| `GOSIDIAN_AGENTS_MAX_PROMPT_NOTES` | `agents.max_prompt_notes` | `65536` (the bytes of a role's guides and skills in its agent's system prompt; from 1024 to 1048576) |
+| `GOSIDIAN_AGENTS_MAX_PROMPT_NOTES` | `agents.max_prompt_notes` | `65536` (the bytes of a role's guides and skills in its agent's system prompt, and of its sub-agents, counted apart, the guides once for each; from 1024 to 1048576) |
 | `GOSIDIAN_AGENTS_HOLD_MAX` | `agents.hold_max` | `1h` (the longest a task's step held by its plugin or its provider waits before it tries again; from `1m` to `24h`) |
 | `GOSIDIAN_WEB_GRAPH_DEFAULT_NODES` | `web.graph_default_nodes` | `2000` (the most linked nodes a graph asked without a limit keeps; at most `graph_max_nodes`) |
 | `GOSIDIAN_WEB_GRAPH_MAX_NODES` | `web.graph_max_nodes` | `5000` (the most nodes a graph, a `graph` block or a plugin's graph may have) |
@@ -258,7 +262,7 @@ max_tasks = 50     # the sub-tasks of an objective
 hold_max = "1h"    # the longest wait between two tries of a held step
 max_report = 65536         # bytes of an agent's report in its task's note
 max_prompt_report = 16384  # bytes of another task's report in a prompt (unset: 16384, or max_report when lower)
-max_prompt_notes = 65536   # bytes of a role's guides and skills in its system prompt
+max_prompt_notes = 65536   # bytes of a role's guides and skills in its system prompt, and of its sub-agents (the guides once for each)
 ```
 
 A value out of range (a negative `max_running`, a `lease` under `1m` or

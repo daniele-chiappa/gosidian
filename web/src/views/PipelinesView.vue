@@ -22,7 +22,6 @@ import {
   listRuns,
   resumeRun,
   runEnded,
-  runStateOf,
   startRun,
   type RunDetail,
   type PipelineInfo,
@@ -42,12 +41,12 @@ import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 import DateTime from '@/components/primitives/DateTime.vue'
 import { getNote } from '@/api/notes'
 import { usePipelineCatalog } from '@/composables/pipelineCatalog'
-import { useDiagramLabels } from '@/components/domain/diagramLabels'
+import { usePipelineWords } from '@/components/domain/pipelineWords'
 
 // The open run drawn (IMP-169, F4): the pipeline as its note has it now,
 // each node with how it went.
 const PipelineView = defineAsyncComponent(() => import('@/components/domain/diagramView').then((m) => m.PipelineView))
-const pipelineLabels = useDiagramLabels().pipeline
+const { labels: pipelineLabels, stepNote, runState } = usePipelineWords()
 const { catalog, load: loadCatalog } = usePipelineCatalog()
 
 const { t } = useI18n()
@@ -532,7 +531,7 @@ onMounted(() => {
               v-if="runSource && detail && detail.run.id === r.id"
               :source="runSource"
               :catalog="catalog?.nodes ?? []"
-              :run="runStateOf(detail)"
+              :run="runState(detail)"
               :labels="pipelineLabels"
               :height="280"
             />
@@ -546,6 +545,7 @@ onMounted(() => {
                   {{ t('runs.waits_until') }} <DateTime :value="s.wait_until" />
                 </span>
                 <span v-if="s.status === 'queued' && s.queue" class="text-text-muted" data-step-queue>{{ waitReason(s) }}</span>
+                <span v-if="stepNote(s)" class="text-text-muted" data-step-note>{{ stepNote(s) }}</span>
               </div>
               <p v-if="s.error" class="text-danger break-words mt-0.5">{{ s.error }}</p>
               <pre

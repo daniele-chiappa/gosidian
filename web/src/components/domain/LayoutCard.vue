@@ -5,13 +5,13 @@
  * PDF kept beside the note is the one of what readers see: the pinned
  * version's, or the draft's; who can edit sees the draft's too (IMP-229).
  */
-import { computed, inject, onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useWindowsStore, type OpenSpec } from 'plancia'
 import { LayoutTemplate } from 'lucide-vue-next'
 import { appForType } from '@/composables/pluginApps'
-import { planciaKey, base } from '@/composables/planciaKey'
-import { vaultFileHref, type PluginApp } from '@/api/layouts'
+import { planciaKey, base, useOpenWindow } from '@/composables/planciaKey'
+import type { PluginApp } from '@/api/layouts'
+import { vaultFileHref } from '@/api/paths'
 import { DRAFT_PDF, type NotePdf } from '@/composables/layoutBridge'
 
 const props = defineProps<{
@@ -25,8 +25,7 @@ const props = defineProps<{
   canEdit?: boolean
 }>()
 const { t } = useI18n()
-const store = useWindowsStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
+const openWindow = useOpenWindow()
 
 const app = ref<PluginApp | null>(null)
 

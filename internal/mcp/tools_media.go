@@ -9,6 +9,7 @@ import (
 
 	"github.com/gosidian/gosidian/internal/attach"
 	"github.com/gosidian/gosidian/internal/audit"
+	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -33,6 +34,39 @@ func (s *Server) handleCreateMediaNote(ctx context.Context, req mcp.CallToolRequ
 	if !s.vault.MediaNotesEnabled() {
 		return mcp.NewToolResultError("media notes are disabled on this instance: " + formatTurnOn("media_notes") + ". Meanwhile the image can still be stored as a plain attachment (memory_ingest or memory_upload_attachment)"), nil
 	}
+	return s.createFileNote(ctx, req, fileNote{
+		kind: "image",
+		file: "image",
+		none: "provide an image via attachment (already-uploaded path), bridge_filename, source_path, or data (with filename)",
+		check: func(ext string) error {
+			_, isImage, err := attach.ValidateExt(ext)
+			if err == nil && !isImage {
+				err = fmt.Errorf("media notes support images only; %q is not an image type", ext)
+			}
+			return err
+		},
+		render: func(title, media, project, caption string, _ map[string]any) (string, *mcp.CallToolResult) {
+			return buildMediaNote(title, media, project, caption), nil
+		},
+		noCaption: "empty caption: this media note has no searchable text (FTS). Add a caption describing the image so an agent can retrieve it.",
+	})
+}
+
+// fileNote is a note made with the file it shows: an image, or a CSV table.
+type fileNote struct {
+	kind string // the note's type
+	file string // what the file is, in an error
+	none string // the refusal of a call without a file
+	// check refuses a file by its extension, before anything is stored.
+	check func(ext string) error
+	// render is the note for the stored file; it may add to the result.
+	render    func(title, media, project, caption string, out map[string]any) (string, *mcp.CallToolResult)
+	noCaption string // the warning of a note without one
+}
+
+// createFileNote stores the file of the call, or takes one stored already
+// (attachment), and creates the note that shows it.
+func (s *Server) createFileNote(ctx context.Context, req mcp.CallToolRequest, kind fileNote) (*mcp.CallToolResult, error) {
 	project, err := req.RequireString("project")
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
@@ -46,45 +80,29 @@ func (s *Server) handleCreateMediaNote(ctx context.Context, req mcp.CallToolRequ
 	sourcePath := req.GetString("source_path", "")
 	filename := req.GetString("filename", "")
 	caption := req.GetString("caption", "")
-	title := strings.TrimSpace(req.GetString("title", ""))
-	explicitPath := strings.TrimSpace(req.GetString("path", ""))
 	bridgeFilename := strings.TrimSpace(req.GetString("bridge_filename", ""))
 	attachment := strings.TrimSpace(req.GetString("attachment", ""))
 
-	// Resolve the image extension up front so a non-image is rejected before any
-	// storage or note write happens. With attachment/source_path/bridge_filename
-	// and no filename, the basename supplies the extension.
-	fnForExt := filename
-	if fnForExt == "" && sourcePath != "" {
-		fnForExt = filepath.Base(sourcePath)
+	// The file's name, from whichever source is there: its extension is
+	// checked before anything is stored.
+	name := filename
+	for _, from := range []string{sourcePath, bridgeFilename, attachment} {
+		if name == "" && from != "" {
+			name = filepath.Base(from)
+		}
 	}
-	if fnForExt == "" && bridgeFilename != "" {
-		fnForExt = filepath.Base(bridgeFilename)
+	if name == "" {
+		return mcp.NewToolResultError(kind.none), nil
 	}
-	if fnForExt == "" && attachment != "" {
-		fnForExt = filepath.Base(attachment)
+	if err := kind.check(strings.ToLower(filepath.Ext(name))); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if fnForExt == "" {
-		return mcp.NewToolResultError("provide an image via attachment (already-uploaded path), bridge_filename, source_path, or data (with filename)"), nil
-	}
-	ext := strings.ToLower(filepath.Ext(fnForExt))
-	mime, isImage, extErr := attach.ValidateExt(ext)
-	if extErr != nil {
-		return mcp.NewToolResultError(extErr.Error()), nil
-	}
-	if !isImage {
-		return mcp.NewToolResultErrorf("media notes support images only; %q is not an image type", ext), nil
-	}
-
-	// Default the title from the filename stem; used both for the note title and
-	// (when no explicit path) the derived slug.
-	stem := strings.TrimSuffix(filepath.Base(fnForExt), filepath.Ext(fnForExt))
+	title := strings.TrimSpace(req.GetString("title", ""))
 	if title == "" {
-		title = stem
+		title = strings.TrimSuffix(filepath.Base(name), filepath.Ext(name))
 	}
 
-	// Resolve and validate the note path (explicit or derived).
-	notePath := explicitPath
+	notePath := strings.TrimSpace(req.GetString("path", ""))
 	if notePath == "" {
 		notePath = project + "/" + slugifyFilename(title) + ".md"
 	}
@@ -108,69 +126,81 @@ func (s *Server) handleCreateMediaNote(ctx context.Context, req mcp.CallToolRequ
 		return mcp.NewToolResultErrorf("note %q already exists", rel), nil
 	}
 
-	// Obtain the image: reference an already-uploaded attachment (e.g. from
-	// POST /mcp/upload) when `attachment` is set, otherwise upload it now.
 	var res *attach.Result
-	var size int64
 	if attachment != "" {
-		aRel, aErr := s.vault.Rel(attachment)
-		if aErr != nil {
-			return mcp.NewToolResultErrorFromErr("invalid attachment path", aErr), nil
-		}
-		if !tok.AllowsPath(aRel) {
-			return mcp.NewToolResultErrorf("attachment %q is outside the token's scope", aRel), nil
-		}
-		abs, aErr := s.vault.Abs(aRel)
-		if aErr != nil {
-			return mcp.NewToolResultErrorFromErr("resolve attachment", aErr), nil
-		}
-		fi, statErr := os.Stat(abs)
-		if statErr != nil || fi.IsDir() {
-			return mcp.NewToolResultErrorf("attachment %q not found", aRel), nil
-		}
-		res = &attach.Result{Path: aRel}
-		size = fi.Size()
+		res, errRes = s.storedAttachment(tok, attachment)
 	} else {
-		var errRes *mcp.CallToolResult
-		res, size, errRes = s.storeAttachmentFromRequest(ctx, project, filename, dataB64, sourcePath, bridgeFilename)
-		if errRes != nil {
-			return errRes, nil
-		}
+		res, errRes = s.storeAttachmentFromRequest(ctx, project, filename, dataB64, sourcePath, bridgeFilename)
+	}
+	if errRes != nil {
+		return errRes, nil
 	}
 
-	// Assemble and write the note.
-	content := buildMediaNote(title, res.Path, project, caption)
+	out := map[string]any{
+		"path": rel,
+		"kind": kind.kind,
+		"media": map[string]any{
+			"path": res.Path,
+			"url":  attach.FileURL(res.Path),
+			"mime": attach.InfoOf(name).MIME,
+			"size": res.Size,
+		},
+	}
+	content, errRes := kind.render(title, res.Path, project, caption, out)
+	if errRes != nil {
+		return errRes, nil
+	}
 	if _, werr := s.writeNote(ctx, tok, noteWrite{
 		rel: rel, mode: writeCreate, content: fixedContent([]byte(content)), action: audit.ActionCreate,
 		locked: true, // held since the exists-probe above
 	}); werr != nil {
 		if werr.kind == writeFailed {
-			// The attachment is content-addressed (dedup by hash) and orphan GC
-			// is tracked separately (IMP-033), so we leave it and surface its
-			// path so a retry can reference it instead of re-uploading.
-			return mcp.NewToolResultErrorf("note %s (image stored at %q)", werr.msg, res.Path), nil
+			// The attachment is content-addressed and has its own orphan
+			// collector (IMP-033): it stays, and a retry can name it
+			// instead of uploading again.
+			return mcp.NewToolResultErrorf("note %s (%s stored at %q)", werr.msg, kind.file, res.Path), nil
 		}
 		return werr.result(), nil
 	}
-	s.arrived(ctx, res.Path, fnForExt, rel)
+	s.arrived(ctx, res.Path, name, rel)
 
-	out := map[string]any{
-		"path": rel,
-		"kind": "image",
-		"media": map[string]any{
-			"path": res.Path,
-			"url":  "/vault-files/" + res.Path,
-			"mime": mime,
-			"size": size,
-		},
-	}
 	if strings.TrimSpace(caption) == "" {
-		out["warning"] = "empty caption: this media note has no searchable text (FTS). Add a caption describing the image so an agent can retrieve it."
+		out["warning"] = kind.noCaption
 	}
 	if h := s.bridgeHint(dataB64); h != "" {
 		out["hint"] = h
 	}
 	return mcp.NewToolResultJSON(out)
+}
+
+// storedAttachment is the file at p, already in the vault, as storing it
+// would give it.
+func (s *Server) storedAttachment(tok *auth.Token, p string) (*attach.Result, *mcp.CallToolResult) {
+	rel, abs, errRes := s.attachmentFile(tok, p)
+	if errRes != nil {
+		return nil, errRes
+	}
+	fi, err := os.Stat(abs)
+	if err != nil || fi.IsDir() {
+		return nil, mcp.NewToolResultErrorf("attachment %q not found", rel)
+	}
+	return &attach.Result{Path: rel, Size: fi.Size()}, nil
+}
+
+// attachmentFile is the clean path of the attachment p of a call, in the
+// token's scope, and its file.
+func (s *Server) attachmentFile(tok *auth.Token, p string) (rel, abs string, errRes *mcp.CallToolResult) {
+	rel, err := s.vault.Rel(p)
+	if err != nil {
+		return "", "", mcp.NewToolResultErrorFromErr("invalid attachment path", err)
+	}
+	if !tok.AllowsPath(rel) {
+		return "", "", mcp.NewToolResultErrorf("attachment %q is outside the token's scope", rel)
+	}
+	if abs, err = s.vault.Abs(rel); err != nil {
+		return "", "", mcp.NewToolResultErrorFromErr("resolve attachment", err)
+	}
+	return rel, abs, nil
 }
 
 // slugifyFilename turns a title into a safe, lowercase note-file stem: runs of

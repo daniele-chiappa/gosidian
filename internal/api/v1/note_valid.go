@@ -381,7 +381,7 @@ func (r *Router) setVersion(w http.ResponseWriter, req *http.Request, rel string
 	r.publishNoteEvent(events.TopicNote, rel, "update", fresh)
 
 	unlock()
-	out := validResponse{Note: r.toNoteResponse(fresh)}
+	out := validResponse{Note: r.toNoteResponse(req, fresh)}
 	out.Note.Valid = r.validOf(rel, fresh.Content)
 	out.MCP = r.mcpOf(rel, fresh.Content)
 	if tag.Name != "" && tag.Name != vault.FollowValid {

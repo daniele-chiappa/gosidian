@@ -1,4 +1,4 @@
-package mcp
+package initprompt
 
 import "testing"
 
@@ -27,7 +27,7 @@ func TestAnchorInputFromNote(t *testing.T) {
 		"  model: sonnet\n" +
 		"tags: [type:agent]\n" +
 		"---\n\nbody\n")
-	in := anchorInputFromNote("p/agents/x.md", content)
+	in := AnchorInputOf("p/agents/x.md", content)
 	if in.Slug != "x" || in.Name != "x" {
 		t.Errorf("slug/name = %q/%q", in.Slug, in.Name)
 	}
@@ -63,7 +63,7 @@ func TestAnchorInputFromNote_ToolsAll(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			in := anchorInputFromNote("p/agents/x.md", note(tc.tools))
+			in := AnchorInputOf("p/agents/x.md", note(tc.tools))
 			if in.ToolsAll != tc.wantAll {
 				t.Errorf("ToolsAll = %v, want %v", in.ToolsAll, tc.wantAll)
 			}
@@ -92,7 +92,7 @@ func TestAnchorInputFromNote_MaterializeOptOut(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := anchorInputFromNote("p/agents/x.md", note(tc.harness)).Materialize; got != tc.want {
+			if got := AnchorInputOf("p/agents/x.md", note(tc.harness)).Materialize; got != tc.want {
 				t.Errorf("materialize = %v, want %v", got, tc.want)
 			}
 		})

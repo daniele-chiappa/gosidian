@@ -1,6 +1,8 @@
 package v1
 
 import (
+	"errors"
+	"io/fs"
 	"net/http"
 	"path"
 	"slices"
@@ -13,6 +15,7 @@ import (
 	"github.com/gosidian/gosidian/internal/index"
 	"github.com/gosidian/gosidian/internal/jobs"
 	"github.com/gosidian/gosidian/internal/parser"
+	"github.com/gosidian/gosidian/internal/pipeline"
 	"github.com/gosidian/gosidian/internal/vault"
 )
 
@@ -58,11 +61,26 @@ type officeNote struct {
 	NotSkill bool `json:"not_skill,omitempty"`
 }
 
+// officeSubAgent is a note a role names as a sub-agent (IMP-244).
+type officeSubAgent struct {
+	officeAgent
+	// NotAgent: the note is no note type: agent.
+	NotAgent bool `json:"not_agent,omitempty"`
+	// Problems are what else is wrong with it, as the role's run would say.
+	Problems []string `json:"problems,omitempty"`
+}
+
 type officeRole struct {
 	State string       `json:"state"`
 	Agent *officeAgent `json:"agent,omitempty"`
 	// Notes are the guides and skills its agent receives, in their order.
 	Notes []officeNote `json:"notes"`
+	// SubAgents are apart from Notes: a map that does not know them shows
+	// every kind it does not know as a guide.
+	SubAgents []officeSubAgent `json:"sub_agents,omitempty"`
+	// SubAgentProblems are those of all of them: an executor that takes
+	// none, their texts over the limit.
+	SubAgentProblems []string `json:"sub_agent_problems,omitempty"`
 	// Unexposed are the tools the role names whose plugin is not exposed
 	// in the project: its agent cannot call them (IMP-233).
 	Unexposed []string `json:"unexposed_tools,omitempty"`
@@ -222,11 +240,13 @@ func profilesOf(load noteLoader) fleet.Profiles {
 }
 
 // officeEngine is what the map reads of the pipeline engine: why tasks
-// wait, what the team spent today, by task, and the clock.
+// wait, what the team spent today, by task, what is wrong with a role's
+// sub-agents, and the clock.
 type officeEngine interface {
 	TaskWaits(project string) map[string]string
 	TeamSpend(project, team string) (jobs.Spend, error)
 	TeamSpendByTask(project, team string) (map[string]jobs.Spend, error)
+	SubAgentProblems(team fleet.Team, role fleet.Role, read pipeline.ReadNoteFunc) []pipeline.SubAgentProblem
 	Now() time.Time
 }
 
@@ -241,6 +261,48 @@ func officeNoteOf(p, project string, load noteLoader) (officeAgent, string) {
 	}
 	a.Title = n.DisplayTitle()
 	return a, parser.ExtractFrontmatterRaw(n.Content)
+}
+
+// officeReader reads the notes of project with load as a run of its
+// pipelines would.
+func officeReader(project string, load noteLoader) pipeline.ReadNoteFunc {
+	return func(p string) (pipeline.NoteData, error) {
+		if projectOf(p) != project {
+			return pipeline.NoteData{}, pipeline.ErrNoNote
+		}
+		n, err := load(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			return pipeline.NoteData{}, pipeline.ErrNoNote
+		}
+		if err != nil {
+			return pipeline.NoteData{}, err
+		}
+		nd := noteData(n)
+		nd.Title = n.DisplayTitle()
+		return nd, nil
+	}
+}
+
+// officeSubAgents are the sub-agents of ro in or, with what is wrong with
+// them. What says a flag of its own, a note missing or no agent, is not
+// said again.
+func officeSubAgents(or *officeRole, team fleet.Team, ro fleet.Role, eng officeEngine, load noteLoader) {
+	project := team.Project()
+	for _, p := range ro.Agents {
+		a, raw := officeNoteOf(p, project, load)
+		or.SubAgents = append(or.SubAgents, officeSubAgent{officeAgent: a, NotAgent: !a.Missing && !parser.HasType(raw, fleet.AgentType)})
+	}
+	if eng == nil || len(ro.Agents) == 0 {
+		return
+	}
+	for _, pr := range eng.SubAgentProblems(team, ro, officeReader(project, load)) {
+		i := slices.IndexFunc(or.SubAgents, func(a officeSubAgent) bool { return a.Path == pr.Path })
+		if i < 0 {
+			or.SubAgentProblems = append(or.SubAgentProblems, pr.Msg)
+		} else if a := &or.SubAgents[i]; !a.Missing && !a.NotAgent {
+			a.Problems = append(a.Problems, pr.Msg)
+		}
+	}
 }
 
 // officeState fills the roles of out: each one's agent, open tasks, state
@@ -269,6 +331,7 @@ func (r *Router) officeState(out *officeTeam, team fleet.Team, eng officeEngine,
 			}
 			or.Notes = append(or.Notes, n)
 		}
+		officeSubAgents(or, team, ro, eng, load)
 		if r.deps.Plugins != nil {
 			for _, tl := range ro.Tools {
 				plugin, _, _ := strings.Cut(tl, "_")

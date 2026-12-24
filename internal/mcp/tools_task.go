@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -172,7 +173,14 @@ func (s *Server) handleTasks(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	tasks, err := s.fleetTasks(project)
+	listed := func(st string) bool {
+		return status == "all" || status == "open" && !fleet.Ended(st) || st == status
+	}
+	want := listed
+	if board != "" {
+		want = func(string) bool { return true } // its columns count every card
+	}
+	tasks, err := s.fleetTasksIn(project, want)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
@@ -186,10 +194,7 @@ func (s *Server) handleTasks(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	}
 	rows := []row{}
 	for _, t := range tasks {
-		switch {
-		case team != "" && t.Team != team, board != "" && t.Board != board, role != "" && t.Assignee != role:
-			continue
-		case status == "open" && fleet.Ended(t.Status), status != "open" && status != "all" && t.Status != status:
+		if team != "" && t.Team != team || board != "" && t.Board != board || role != "" && t.Assignee != role || !listed(t.Status) {
 			continue
 		}
 		r := row{Task: t}
@@ -335,9 +340,17 @@ func (s *Server) handleTaskCreate(ctx context.Context, req mcp.CallToolRequest) 
 	if req.GetBool("hold", false) {
 		n.Status = fleet.InputRequired
 	}
-	tasks, err := s.fleetTasks(project)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
+	if parent != "" {
+		// Two sub-tasks at once do not both take the last place; before
+		// the board's lock (subCard). By project: parent is not checked
+		// yet, and might name that board.
+		defer s.lockBoard(project + "/" + fleet.Folder)()
+	}
+	var tasks []fleet.Task
+	if parent != "" || len(req.GetStringSlice("depends_on", nil)) > 0 {
+		if tasks, err = s.fleetTasks(project); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 	}
 	byPath := map[string]fleet.Task{}
 	for _, t := range tasks {
@@ -529,18 +542,19 @@ func (s *Server) handleTaskClaim(ctx context.Context, req mcp.CallToolRequest) (
 		return res, nil
 	}
 	project, _, _ := strings.Cut(rel, "/")
-	tasks, err := s.fleetTasks(project)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	byPath := map[string]fleet.Task{}
-	for _, t := range tasks {
-		byPath[t.Path] = t
-	}
 	now := time.Now()
 	lease := now.Add(s.taskLease())
 	t, err := s.fleetUpdate(ctx, taskWrite{tok: tok}, rel, func(cur fleet.Task, content []byte) ([]byte, error) {
-		if w := cur.Waits(byPath, now); w != "" {
+		deps := map[string]fleet.Task{}
+		for _, d := range cur.DependsOn {
+			if !strings.HasPrefix(d, project+"/") || path.Clean(d) != d {
+				continue // a task waits for its project's
+			}
+			if t, _, err := s.fleetRead(d); err == nil {
+				deps[d] = t
+			}
+		}
+		if w := cur.Waits(deps, now); w != "" {
 			return nil, fmt.Errorf("the task does not start: %s", w)
 		}
 		return fleet.Set(content, map[string]any{fleet.KeyStatus: fleet.Working, fleet.KeyClaimedBy: holder,

@@ -2,10 +2,8 @@ package mcp
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"github.com/gosidian/gosidian/internal/pkgimport"
 	"io"
 	"net/http"
 	"net/url"
@@ -16,7 +14,8 @@ import (
 	"time"
 
 	"github.com/gosidian/gosidian/internal/attach"
-	"github.com/gosidian/gosidian/internal/audit"
+	"github.com/gosidian/gosidian/internal/auth"
+	"github.com/gosidian/gosidian/internal/pkgimport"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -72,10 +71,7 @@ func formatTurnOn(key string) string {
 // degradation; an explicit `as` never degrades — the delegated handler
 // rejects with its own teaching error.
 func (s *Server) resolveIngestKind(as, ext string) (ingestKind, string, *mcp.CallToolResult) {
-	isImage := false
-	if info, ok := attach.AllowedExt[ext]; ok {
-		isImage = info.IsImage
-	}
+	isImage := attach.InfoOf(ext).IsImage
 	isNoteExt := ext == ".md" || ext == ".html"
 
 	switch as {
@@ -252,7 +248,7 @@ func (s *Server) handleIngest(ctx context.Context, req mcp.CallToolRequest) (*mc
 		if attachment != "" {
 			return mcp.NewToolResultError("the source is already an attachment; nothing to ingest (pass attachment only to promote it into a table/media note)"), nil
 		}
-		res, size, errRes := s.storeAttachmentFromRequest(ctx, project, filename, dataB64, sourcePath, bridgeFilename)
+		res, errRes := s.storeAttachmentFromRequest(ctx, project, filename, dataB64, sourcePath, bridgeFilename)
 		if errRes != nil {
 			return errRes, nil
 		}
@@ -261,7 +257,7 @@ func (s *Server) handleIngest(ctx context.Context, req mcp.CallToolRequest) (*mc
 			"path":     res.Path,
 			"kind":     string(ingestAttachment),
 			"markdown": res.Markdown,
-			"size":     size,
+			"size":     res.Size,
 		}
 		if warning != "" {
 			out["warning"] = warning
@@ -282,66 +278,38 @@ func (s *Server) ingestNoteFromSource(ctx context.Context, project, ext, fnForEx
 		return mcp.NewToolResultError("a note cannot be created from an attachment path (.md/.html are not attachable); provide bridge_filename, source_path, or data"), nil
 	}
 
-	// Acquire the body server-side.
-	var content []byte
-	var consumeStaged string
-	var err error
-	dataB64 := req.GetString("data", "")
-	sourcePath := strings.TrimSpace(req.GetString("source_path", ""))
-	bridgeFilename := strings.TrimSpace(req.GetString("bridge_filename", ""))
-	switch {
-	case bridgeFilename != "":
-		staged, pathErr := s.bridgePath(bridgeFilename)
-		if pathErr != nil {
-			return mcp.NewToolResultError(pathErr.Error()), nil
+	notePath := strings.TrimSpace(req.GetString("note_path", ""))
+	content, staged, errRes := s.ingestFile(ctx, req, "provide the note body via bridge_filename, source_path, or data (base64)", func(size int64) *mcp.CallToolResult {
+		if s.maxNoteBytes <= 0 || size <= s.maxNoteBytes {
+			return nil
 		}
-		content, err = os.ReadFile(staged)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return mcp.NewToolResultErrorf("bridge file %q not found in the bridge dir", filepath.Base(bridgeFilename)), nil
-			}
-			return mcp.NewToolResultErrorFromErr("read bridge file", err), nil
+		if _, _, errRes := s.ingestedNotePath(ctx, project, ext, fnForExt, notePath); errRes != nil {
+			return errRes
 		}
-		consumeStaged = staged
-	case sourcePath != "":
-		real, srcErr := s.checkSourceFile(ctx, sourcePath)
-		if srcErr != nil {
-			return mcp.NewToolResultError(srcErr.Error()), nil
-		}
-		content, err = os.ReadFile(real)
-		if err != nil {
-			return mcp.NewToolResultErrorFromErr("read source file", err), nil
-		}
-	case dataB64 != "":
-		content, err = base64.StdEncoding.DecodeString(dataB64)
-		if err != nil {
-			return mcp.NewToolResultError("invalid base64: " + err.Error()), nil
-		}
-	default:
-		return mcp.NewToolResultError("provide the note body via bridge_filename, source_path, or data (base64)"), nil
+		return s.checkWriteLimits(ctx, nil, int(size))
+	})
+	if errRes != nil {
+		return errRes, nil
 	}
 
 	hint := ""
-	if dataB64 != "" && len(content) > getBodySoftCap {
+	if req.GetString("data", "") != "" && len(content) > getBodySoftCap {
 		hint = fmt.Sprintf("this note body traveled base64 through the context (~%d KiB ≈ that many tokens). Cheaper next time: write the file to disk and stage it in the bridge dir (bridge_filename), or use source_path inside an allowed upload root.", len(content)>>10)
 	}
 
-	res, errOut := s.writeIngestedNote(ctx, project, ext, fnForExt,
-		strings.TrimSpace(req.GetString("note_path", "")), content,
+	res, errOut := s.writeIngestedNote(ctx, project, ext, fnForExt, notePath, content,
 		req.GetBool("overwrite", false), req.GetBool("allow_shrink", false), req.GetString("if_match", ""), hint)
-	if errOut == nil && res != nil && !res.IsError && consumeStaged != "" {
-		_ = os.Remove(consumeStaged) // consume the staging copy (best-effort)
+	if errOut == nil && res != nil && !res.IsError && staged != "" {
+		_ = os.Remove(staged) // consume the staging copy (best-effort)
 	}
 	return res, errOut
 }
 
-// writeIngestedNote is the note-kind write core shared by the MCP sources
-// (ingestNoteFromSource) and the raw-bytes entrypoints (url fetch, ticket
-// redemption): path resolution, flag/authz/limit checks, create-vs-overwrite
-// with CAS, synchronous index, audit and event publish.
-func (s *Server) writeIngestedNote(ctx context.Context, project, ext, fnForExt, notePath string, content []byte, overwrite, allowShrink bool, ifMatch, hint string) (*mcp.CallToolResult, error) {
+// ingestedNotePath is where an ingested note goes, notePath or the file's
+// name in the project, with the token that may write there.
+func (s *Server) ingestedNotePath(ctx context.Context, project, ext, fnForExt, notePath string) (string, *auth.Token, *mcp.CallToolResult) {
 	if ext == ".html" && !s.vault.HTMLNotesEnabled() {
-		return mcp.NewToolResultError("html notes are disabled on this instance: " + formatTurnOn("html_notes")), nil
+		return "", nil, mcp.NewToolResultError("html notes are disabled on this instance: " + formatTurnOn("html_notes"))
 	}
 	if notePath == "" {
 		notePath = project + "/" + filepath.Base(fnForExt)
@@ -350,15 +318,24 @@ func (s *Server) writeIngestedNote(ctx context.Context, project, ext, fnForExt, 
 	case ext:
 		// already consistent
 	case ".md", ".html":
-		return mcp.NewToolResultErrorf("note_path extension %q does not match the source extension %q", destExt, ext), nil
+		return "", nil, mcp.NewToolResultErrorf("note_path extension %q does not match the source extension %q", destExt, ext)
 	default:
 		notePath += ext
 	}
 	rel, err := s.vault.Rel(notePath)
 	if err != nil {
-		return mcp.NewToolResultErrorFromErr("invalid note path", err), nil
+		return "", nil, mcp.NewToolResultErrorFromErr("invalid note path", err)
 	}
 	tok, errRes := s.authorizeWrite(ctx, rel)
+	return rel, tok, errRes
+}
+
+// writeIngestedNote is the note-kind write core shared by the MCP sources
+// (ingestNoteFromSource) and the raw-bytes entrypoints (url fetch, ticket
+// redemption): path resolution, flag/authz/limit checks, create-vs-overwrite
+// with CAS, synchronous index, audit and event publish.
+func (s *Server) writeIngestedNote(ctx context.Context, project, ext, fnForExt, notePath string, content []byte, overwrite, allowShrink bool, ifMatch, hint string) (*mcp.CallToolResult, error) {
+	rel, tok, errRes := s.ingestedNotePath(ctx, project, ext, fnForExt, notePath)
 	if errRes != nil {
 		return errRes, nil
 	}
@@ -454,17 +431,12 @@ func (s *Server) ingestRaw(ctx context.Context, in ingestIntent, data []byte) (*
 	if refusal != nil {
 		return mcp.NewToolResultError(refusal.Error()), nil
 	}
-	// Locked until the record: git sync leaves the file for the commit
-	// after it (BUG-148).
-	held := attach.Hold(s.vault, s.vault)
-	res, err := attach.Store(held, data, in.Filename, in.Project)
+	res, err := s.storeUpload(ctx, refund, func(v attach.Saver) (*attach.Result, error) {
+		return attach.Store(v, data, in.Filename, in.Project)
+	})
 	if err != nil {
-		held.Release()
-		refund()
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	s.auditWrite(ctx, audit.ActionUploadAttachment, res.Path, "", int64(len(data)))
-	held.Release()
 
 	switch kind {
 	case ingestTable, ingestMedia:

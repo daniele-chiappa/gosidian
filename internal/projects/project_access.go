@@ -57,9 +57,11 @@ func (s *Store) SetAccess(name string, a Access) error {
 			return fmt.Errorf("invalid member grant %q:%q", m.UserID, m.Level)
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	restore := s.snapshotLocked(name)
 	if a.Flags == (Flags{}) {
 		delete(s.data, name)

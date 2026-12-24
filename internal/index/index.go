@@ -606,7 +606,7 @@ func reresolveLinks(tx prepTx, query string, args ...any) (int, int64, error) {
 		key := [2]string{ownFolder(l.from), l.target}
 		now, ok := resolved[key]
 		if !ok {
-			now = resolveTarget(tx, l.from, l.target)
+			now = resolveTarget(tx, l.from, l.target, nil)
 			resolved[key] = now
 		}
 		if now == l.was {
@@ -755,7 +755,7 @@ func upsertTx(tx prepTx, e Extracted, resolve bool) error {
 		if resolve {
 			// Read through tx: it sees this note's new row, so a link to
 			// the note itself (by path, title or basename) resolves too.
-			targetPath = nullable(resolveTarget(tx, n.Path, l.Target))
+			targetPath = nullable(resolveTarget(tx, n.Path, l.Target, nil))
 		}
 		if _, err := tx.Exec(`INSERT INTO links(src_id, target, target_key, target_path, alias, field) VALUES(?,?,?,?,?,?)`,
 			id, l.Target, targetKey(l.Target), targetPath, l.Alias, nullable(l.Field)); err != nil {
@@ -833,7 +833,14 @@ func (i *Index) Delete(path string) error {
 // table. Of from only the project counts: "p/_" resolves as a note of p
 // would, "" as one of no project.
 func (i *Index) Resolve(from, target string) string {
-	return resolveTarget(prepDB{i.stmts}, from, target)
+	return resolveTarget(prepDB{i.stmts}, from, target, nil)
+}
+
+// ResolveVisible is Resolve for a reader who sees the notes visible lets
+// through (nil, every one): a note it does not see is passed over as one that
+// is not there, and the target reaches the next that answers it (BUG-179).
+func (i *Index) ResolveVisible(from, target string, visible func(path string) bool) string {
+	return resolveTarget(prepDB{i.stmts}, from, target, visible)
 }
 
 // ownFolder is the folder of the project of the note at p, with its slash:
@@ -843,7 +850,7 @@ func ownFolder(p string) string { return p[:strings.IndexByte(p, '/')+1] }
 // rowQuerier is what resolveTarget reads through: the database, or the
 // transaction of an Upsert, which sees the note being written.
 type rowQuerier interface {
-	QueryRow(query string, args ...any) *sql.Row
+	Query(query string, args ...any) (*sql.Rows, error)
 }
 
 // The queries of resolveTarget, one per step. Each one is served by an
@@ -851,23 +858,49 @@ type rowQuerier interface {
 // write, and a scan of notes there made each write cost more as the vault
 // grew (BUG-121). notes_title_lower serves the title, notes_name the file
 // name, which the basename match needs before its LIKE. Of the notes that
-// match, the first by path, those in the folder given last (twice) before
-// the others: every note is in "".
+// match, in the order of their paths, those in the folder given (twice)
+// before the others: every note is in "". The last argument is how many, -1
+// for all of them (firstNote).
 const (
-	qNoteByPath  = `SELECT path FROM notes WHERE path = ?`
+	qNoteByPath  = `SELECT path FROM notes WHERE path = ? LIMIT ?`
 	qNoteByTitle = `SELECT path FROM notes WHERE lower(title) = lower(?)
-		ORDER BY substr(path, 1, length(?)) = ? DESC, path LIMIT 1`
+		ORDER BY substr(path, 1, length(?)) = ? DESC, path LIMIT ?`
 	qNoteByName = `SELECT path FROM notes WHERE name = ? AND (lower(path) LIKE ? ESCAPE '\' OR lower(path) = ?)
-		ORDER BY substr(path, 1, length(?)) = ? DESC, path LIMIT 1`
+		ORDER BY substr(path, 1, length(?)) = ? DESC, path LIMIT ?`
 )
+
+// firstNote is the first note that query, one of the above, gives and
+// visible lets through (nil, any), "" for none.
+func firstNote(q rowQuerier, visible func(path string) bool, query string, args ...any) string {
+	limit := 1
+	if visible != nil {
+		limit = -1
+	}
+	rows, err := q.Query(query, append(args, limit)...)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return ""
+		}
+		if visible == nil || visible(p) {
+			return p
+		}
+	}
+	return ""
+}
 
 // resolveTarget maps the target of a [[wiki-link]] in the note at from to a
 // note path. Matches by exact path, title (case-insensitive), or basename
 // (case-insensitive). A title or a basename reaches the notes of from's
 // project first, by either, then the other projects' (BUG-169): names such
 // as README or log are in every project, and the link went to the first of
-// them all.
-func resolveTarget(q rowQuerier, from, target string) string {
+// them all. A note visible does not let through is as one that is not there;
+// nil lets every one through.
+func resolveTarget(q rowQuerier, from, target string, visible func(path string) bool) string {
 	// [[note#heading]] links to a heading INSIDE the note (Obsidian
 	// semantics): resolve the path part, the fragment is presentation-level.
 	// Without this strip every fragment link stayed unresolved — invisible to
@@ -885,20 +918,15 @@ func resolveTarget(q rowQuerier, from, target string) string {
 		tryPaths = append(tryPaths, t+e)
 	}
 	for _, p := range tryPaths {
-		var got string
-		if err := q.QueryRow(qNoteByPath, p).Scan(&got); err == nil {
+		if got := firstNote(q, visible, qNoteByPath, p); got != "" {
 			return got
 		}
 	}
 	// 2. title match
 	own := ownFolder(from)
-	var elsewhere string // the first match in another project
-	var got string
-	if err := q.QueryRow(qNoteByTitle, t, own, own).Scan(&got); err == nil {
-		if strings.HasPrefix(got, own) {
-			return got
-		}
-		elsewhere = got
+	elsewhere := firstNote(q, visible, qNoteByTitle, t, own, own) // the first match in another project
+	if elsewhere != "" && strings.HasPrefix(elsewhere, own) {
+		return elsewhere
 	}
 	// 3. basename match across note extensions (.md before .html). "_" and
 	// "%" are literal characters in a link target, so they are escaped for
@@ -910,13 +938,12 @@ func resolveTarget(q rowQuerier, from, target string) string {
 	likeT := likeEscaper.Replace(lowerT)
 	lastT := lowerT[strings.LastIndexByte(lowerT, '/')+1:]
 	for _, e := range noteExts {
-		if err := q.QueryRow(qNoteByName, lastT+e, "%/"+likeT+e, lowerT+e, own, own).Scan(&got); err == nil {
-			if strings.HasPrefix(got, own) {
-				return got
-			}
-			if elsewhere == "" {
-				elsewhere = got
-			}
+		got := firstNote(q, visible, qNoteByName, lastT+e, "%/"+likeT+e, lowerT+e, own, own)
+		if got != "" && strings.HasPrefix(got, own) {
+			return got
+		}
+		if elsewhere == "" {
+			elsewhere = got
 		}
 	}
 	return elsewhere

@@ -121,7 +121,11 @@ function markBar(b: CutBlock): string {
   return m ? `border-r-4 pr-2 ${MARK_BAR[m.color] ?? ''}` : ''
 }
 
-const html = (s: string) => sanitizePreviewHtml(s)
+// A section shows its heading, a paragraph its text: sanitized once for the
+// view, not each time a set of marks is shown or hidden.
+const safe = computed(
+  () => new Map(props.view.blocks.map((b) => [b.id, sanitizePreviewHtml((b.level === 1 ? b.head : b.html) ?? '')])),
+)
 const proseClass = computed(
   () =>
     `gosidian-preview ${props.compact ? 'prose prose-sm' : 'prose'} max-w-none prose-pre:bg-bg-elevated prose-pre:border prose-pre:border-border prose-code:before:hidden prose-code:after:hidden`,
@@ -203,7 +207,7 @@ const { onClick } = usePreviewLinks(root, () => props.notePath)
           data-mark
         >{{ m.label || m.set }}</span>
       </p>
-      <div v-if="g.block.head" :class="proseClass" v-html="html(g.block.head)" />
+      <div v-if="g.block.head" :class="proseClass" v-html="safe.get(g.block.id)" />
       <div
         v-for="p in g.paras"
         :key="p.id"
@@ -226,7 +230,7 @@ const { onClick } = usePreviewLinks(root, () => props.notePath)
             data-mark
           >{{ m.label || m.set }}</span>
         </p>
-        <div :class="proseClass" v-html="html(p.html)" />
+        <div :class="proseClass" v-html="safe.get(p.id)" />
       </div>
     </section>
   </div>

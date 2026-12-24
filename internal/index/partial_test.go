@@ -215,7 +215,7 @@ func fullOnly(t *testing.T, idx *Index, q string, opts SearchOptions) []SearchHi
 	queries := distinctQueries(q, opts.Variants)
 	var hits []rankedHit
 	if len(queries) == 1 {
-		full, err := idx.rankedMatch(idx.matchExpr(q), q, opts, opts.Limit)
+		full, err := idx.rankedMatch(idx.queryParts(q), " AND ", q, opts, opts.Limit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -224,7 +224,7 @@ func fullOnly(t *testing.T, idx *Index, q string, opts SearchOptions) []SearchHi
 		depth := min(max(opts.Limit*3, minFusedDepth), maxPool)
 		var lists [][]rankedHit
 		for _, query := range queries {
-			full, err := idx.rankedMatch(idx.matchExpr(query), query, opts, depth)
+			full, err := idx.rankedMatch(idx.queryParts(query), " AND ", query, opts, depth)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -274,5 +274,26 @@ func TestSearchWith_VariantsPartialAfterTheFused(t *testing.T) {
 	}
 	if len(hits) != 5 {
 		t.Errorf("hits = %v, want 5", paths(hits))
+	}
+}
+
+func TestFold(t *testing.T) {
+	for in, want := range map[string]string{
+		"cache": "cache", "Cache": "cache", "PORTÉE": "portee", "Portée": "portee", "À": "a", "Straße": "straße",
+	} {
+		if got := fold(in); got != want {
+			t.Errorf("fold(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestTokenize(t *testing.T) {
+	text := "L'eau — à portée: INC-204, x_y 3.5"
+	var got []string
+	for _, s := range tokenize(text) {
+		got = append(got, text[s.start:s.end])
+	}
+	if want := []string{"L", "eau", "à", "portée", "INC", "204", "x", "y", "3", "5"}; strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("tokens = %q, want %q", got, want)
 	}
 }

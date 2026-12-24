@@ -40,7 +40,7 @@ func TestMaintenanceCounts_BrokenLinks(t *testing.T) {
 		{"pax", nil, 2},
 		{"none", suffixes, 0},
 	} {
-		broken, _, err := idx.MaintenanceCounts(tc.project, 0, tc.suffixes)
+		broken, _, err := idx.MaintenanceCounts(tc.project, 0, tc.suffixes, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -74,7 +74,7 @@ func BenchmarkMaintenanceCounts(b *testing.B) {
 	for _, project := range []string{"p0", "all"} {
 		b.Run(project, func(b *testing.B) {
 			for b.Loop() {
-				if _, _, err := idx.MaintenanceCounts(project, 0, exts); err != nil {
+				if _, _, err := idx.MaintenanceCounts(project, 0, exts, nil); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -128,7 +128,7 @@ func TestProjectQueries_BackslashInTheName(t *testing.T) {
 	if stale, err := idx.StaleNotes(p, 10, 10, false); err != nil || len(stale) != 1 || stale[0].Path != `a\b/x.md` {
 		t.Errorf("StaleNotes: %+v %v", stale, err)
 	}
-	if broken, stale, err := idx.MaintenanceCounts(p, 10, nil); err != nil || broken != 1 || stale != 1 {
+	if broken, stale, err := idx.MaintenanceCounts(p, 10, nil, nil); err != nil || broken != 1 || stale != 1 {
 		t.Errorf("MaintenanceCounts: %d broken, %d stale, %v", broken, stale, err)
 	}
 }

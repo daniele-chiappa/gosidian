@@ -62,7 +62,9 @@ and the initial YAML frontmatter block.
 
 `memory_lint(project, rules?)` ships with five baseline rules:
 
-- `broken-wikilink` (warning) — `[[target]]` that doesn't resolve
+- `broken-wikilink` (warning) — `[[target]]` that doesn't resolve, for
+  whoever asks: a note of a project the token does not read counts as one
+  that is not there
 - `orphan-note` (info) — note with no backlinks nor outlinks
   (README.md, hot.md, log.md, and `docs/*` are exempt by default)
 - `frontmatter-missing` (error) — note without YAML frontmatter

@@ -3,6 +3,7 @@ package pipeline
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -10,7 +11,8 @@ import (
 
 // The expressions of a pipeline are kept small on purpose (IMP-167): a
 // reference to a value, {{ convert.markdown }}, {{ trigger.file }},
-// {{ item.path }}, {{ images.0.text }}. Anything more is the job of a
+// {{ item.path }}, {{ images.0.text }}, or one comparison,
+// {{ trigger.kind == "icons" }} (IMP-187). Anything more is the job of a
 // starlark node, so the pipeline does not grow a second language.
 
 var exprRe = regexp.MustCompile(`\{\{\s*([^{}]*?)\s*\}\}`)
@@ -34,13 +36,134 @@ func parseRef(src string) (ref, error) {
 	segs := strings.Split(src, ".")
 	for _, s := range segs {
 		if !segRe.MatchString(s) {
-			return ref{}, fmt.Errorf("{{ %s }}: %q is not a name or an index (only references like node.field.0 are allowed; use a starlark node for more)", src, s)
+			return ref{}, fmt.Errorf("{{ %s }}: %q is not a name or an index (only references like node.field.0, and one == or != between two, are allowed; use a starlark node for more)", src, s)
 		}
 	}
 	if _, err := strconv.Atoi(segs[0]); err == nil {
 		return ref{}, fmt.Errorf("{{ %s }}: it must start with a name", src)
 	}
 	return ref{root: segs[0], path: segs[1:]}, nil
+}
+
+// operand is a side of a comparison: a reference, or a value as written.
+type operand struct {
+	ref *ref
+	val any
+}
+
+func (o operand) eval(sc scope) (any, error) {
+	if o.ref == nil {
+		return o.val, nil
+	}
+	return sc.lookup(*o.ref)
+}
+
+// expr is what a {{ }} holds: left alone, a reference, or left and right
+// compared by op (== or !=).
+type expr struct {
+	left, right operand
+	op          string
+}
+
+// eval is the reference's value, or whether the comparison holds.
+func (x expr) eval(sc scope) (any, error) {
+	l, err := x.left.eval(sc)
+	if err != nil || x.op == "" {
+		return l, err
+	}
+	r, err := x.right.eval(sc)
+	if err != nil {
+		return nil, err
+	}
+	return same(l, r) == (x.op == "=="), nil
+}
+
+// parseExpr reads what a {{ }} holds. Without an operator it is a
+// reference, never a value alone: a node may be called true.
+func parseExpr(src string) (expr, error) {
+	left, op, right := cutCompare(src)
+	if op == "" {
+		r, err := parseRef(src)
+		return expr{left: operand{ref: &r}}, err
+	}
+	if _, again, _ := cutCompare(right); again != "" {
+		return expr{}, fmt.Errorf("{{ %s }}: one comparison, not two: use a starlark node for more", src)
+	}
+	x := expr{op: op}
+	var err error
+	if x.left, err = parseOperand(left, src); err != nil {
+		return expr{}, err
+	}
+	x.right, err = parseOperand(right, src)
+	return x, err
+}
+
+// cutCompare cuts src at its first == or != outside a quoted text; op is
+// empty when it has none.
+func cutCompare(src string) (left, op, right string) {
+	quote := byte(0)
+	for i := 0; i < len(src); i++ {
+		switch c := src[i]; {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case (c == '=' || c == '!') && strings.HasPrefix(src[i+1:], "="):
+			return src[:i], src[i : i+2], src[i+2:]
+		}
+	}
+	return src, "", ""
+}
+
+var numberRe = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
+
+// parseOperand reads a side of the comparison src: a text in quotes (as
+// written, without escapes), a number, true, false, null, or a reference.
+func parseOperand(s, src string) (operand, error) {
+	s = strings.TrimSpace(s)
+	switch s {
+	case "":
+		return operand{}, fmt.Errorf("{{ %s }}: a side of the comparison is missing", src)
+	case "true", "false":
+		return operand{val: s == "true"}, nil
+	case "null":
+		return operand{}, nil
+	}
+	if q := s[0]; q == '"' || q == '\'' {
+		if len(s) < 2 || strings.IndexByte(s[1:], q) != len(s)-2 {
+			return operand{}, fmt.Errorf("{{ %s }}: %s is not a text in quotes", src, s)
+		}
+		return operand{val: s[1 : len(s)-1]}, nil
+	}
+	if numberRe.MatchString(s) {
+		n, err := strconv.ParseFloat(s, 64)
+		return operand{val: n}, err
+	}
+	r, err := parseRef(s)
+	return operand{ref: &r}, err
+}
+
+// same says whether two values are equal, of the same kind: 3 is not "3",
+// and a missing value is null, not "".
+func same(a, b any) bool {
+	x, isNum := asNumber(a)
+	if !isNum {
+		return reflect.DeepEqual(a, b)
+	}
+	y, isNum := asNumber(b)
+	return isNum && x == y
+}
+
+func asNumber(v any) (float64, bool) {
+	switch t := v.(type) {
+	case float64:
+		return t, true
+	case int:
+		return float64(t), true
+	}
+	return 0, false
 }
 
 // refsIn returns the references in a setting value: strings, and the
@@ -52,11 +175,15 @@ func refsIn(v any) ([]ref, error) {
 		switch t := v.(type) {
 		case string:
 			for _, m := range exprRe.FindAllStringSubmatch(t, -1) {
-				r, err := parseRef(m[1])
+				x, err := parseExpr(m[1])
 				if err != nil {
 					return err
 				}
-				out = append(out, r)
+				for _, o := range []operand{x.left, x.right} {
+					if o.ref != nil {
+						out = append(out, *o.ref)
+					}
+				}
 			}
 		case []any:
 			for _, e := range t {
@@ -119,19 +246,19 @@ func (sc scope) eval(v any) (any, error) {
 	switch t := v.(type) {
 	case string:
 		if m := exprRe.FindStringSubmatchIndex(t); m != nil && m[0] == 0 && m[1] == len(t) {
-			r, err := parseRef(t[m[2]:m[3]])
+			x, err := parseExpr(t[m[2]:m[3]])
 			if err != nil {
 				return nil, err
 			}
-			return sc.lookup(r)
+			return x.eval(sc)
 		}
 		var firstErr error
 		out := exprRe.ReplaceAllStringFunc(t, func(s string) string {
 			m := exprRe.FindStringSubmatch(s)
-			r, err := parseRef(m[1])
+			x, err := parseExpr(m[1])
 			if err == nil {
 				var val any
-				val, err = sc.lookup(r)
+				val, err = x.eval(sc)
 				if err == nil {
 					return render(val)
 				}

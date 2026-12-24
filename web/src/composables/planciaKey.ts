@@ -16,7 +16,8 @@
  * either the bare type (singleton) or `type:<encodeURIComponent(arg)>`; parsing
  * splits on the FIRST `:` so an encoded path (no raw `:`) round-trips cleanly.
  */
-import { createArgCodec, type ArgTypeSpec, type PlanciaCodec, type WindowInstance } from 'plancia'
+import { inject } from 'vue'
+import { createArgCodec, useWindowsStore, type ArgTypeSpec, type OpenSpec, type PlanciaCodec, type WindowInstance } from 'plancia'
 import { i18n } from '@/locales'
 
 // Window titles in the user's language (IMP-155, M2), read when a window
@@ -36,15 +37,20 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : nul
 /** Note path → display title: last segment without the `.md` or `.html` suffix. */
 export const base = (p: string): string => (p.split('/').pop() ?? p).replace(/\.(md|html)$/i, '')
 
-/** Note path → its deep link, `/notes/<path>` with each segment escaped. */
-export const noteHref = (p: string): string => '/notes/' + p.split('/').map(encodeURIComponent).join('/')
-
 /** Stable de-dup key (decoded). Use this when opening windows from the app so a
  *  hydrated window de-dups against a later open of the same target. Mirrors the
  *  codec's own `key()` so host opens and URL hydration agree. */
 export function planciaKey(type: string, arg?: string | null): string {
   return arg ? `${type}:${arg}` : type
 }
+
+/** The window of a note, for an open: named by its path unless told its title. */
+export const noteWindow = (path: string, title = base(path)): OpenSpec => ({
+  type: 'note',
+  key: planciaKey('note', path),
+  title,
+  props: { path },
+})
 
 /** Windows whose URL arg is the note path, with `base()` as the title. */
 const PATH_TYPE = (): ArgTypeSpec => ({
@@ -410,4 +416,9 @@ export function retitle(win: WindowInstance, from: string, to: string): string |
   return k && win.title.startsWith(k)
     ? kind(addressTitle(win, to)) + win.title.slice(k.length)
     : null
+}
+
+/** The open of the shell the component is in; outside one, the plancia's. */
+export function useOpenWindow(): (spec: OpenSpec) => string {
+  return inject<(spec: OpenSpec) => string>('openWindow', (spec) => useWindowsStore().open(spec))
 }

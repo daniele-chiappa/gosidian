@@ -1,6 +1,9 @@
 package index
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // targets maps the links of the note at path to the notes they reach.
 func targets(t *testing.T, idx *Index, path string) map[string]string {
@@ -111,4 +114,41 @@ func TestResolve_OwnProjectNoteWrittenLater(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantTargets(t, idx, "b/links.md", map[string]string{"squat": "a/squat.md", "a/squat": "a/squat.md", "Deep Squat": ""})
+}
+
+// For a reader who does not see a project, a link resolves as if its notes
+// were not there: by path, by title and by name, to the next note that
+// answers, and the count of the broken links follows (BUG-179).
+func TestResolveVisible(t *testing.T) {
+	idx := openTest(t)
+	upsert(t, idx, "a/plan.md", "Plan", "# a")
+	upsert(t, idx, "a/old.md", "Shared", "# a")
+	upsert(t, idx, "b/plan.md", "Plan of b", "# b")
+	upsert(t, idx, "b/new.md", "Shared", "# b")
+	upsert(t, idx, "b/a/plan.md", "Nested", "# b")
+	upsert(t, idx, "p/links.md", "links", "[[a/plan]] [[plan]] [[shared]] [[old]] [[old.png]] [[links]]")
+	notA := func(p string) bool { return !strings.HasPrefix(p, "a/") }
+	for target, want := range map[string][2]string{
+		"a/plan": {"a/plan.md", "b/a/plan.md"},
+		"plan":   {"a/plan.md", "b/a/plan.md"},
+		"shared": {"a/old.md", "b/new.md"},
+		"old#x":  {"a/old.md", ""},
+		"links":  {"p/links.md", "p/links.md"},
+		"":       {"", ""},
+	} {
+		if got := idx.ResolveVisible("p/links.md", target, nil); got != want[0] || got != idx.Resolve("p/links.md", target) {
+			t.Errorf("[[%s]] reaches %q, want %q", target, got, want[0])
+		}
+		if got := idx.ResolveVisible("p/links.md", target, notA); got != want[1] {
+			t.Errorf("[[%s]] without a reaches %q, want %q", target, got, want[1])
+		}
+	}
+	for _, c := range []struct {
+		visible func(string) bool
+		want    int
+	}{{nil, 1}, {notA, 2}, {func(p string) bool { return strings.HasPrefix(p, "p/") }, 5}} {
+		if broken, _, err := idx.MaintenanceCounts("p", 0, nil, c.visible); err != nil || broken != c.want {
+			t.Errorf("broken links: %d, %v, want %d", broken, err, c.want)
+		}
+	}
 }

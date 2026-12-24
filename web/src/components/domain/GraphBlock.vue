@@ -8,12 +8,11 @@
  * The canvas loads on first use; a block that does not read shows its
  * code and why.
  */
-import { computed, defineAsyncComponent, inject, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { fetchGraph, type GraphResponse } from '@/api/graph'
 import { errorText } from '@/api/errors'
-import { useWindowsStore, type OpenSpec } from 'plancia'
-import { planciaKey, base } from '@/composables/planciaKey'
+import { planciaKey, noteWindow, useOpenWindow } from '@/composables/planciaKey'
 import { graphQuery, isPluginSource, parseGraphBlock } from '@/components/graph/graphSpec'
 import GraphList from '@/components/graph/GraphList.vue'
 
@@ -23,12 +22,11 @@ const { t } = useI18n()
 const GraphCanvas = defineAsyncComponent(() => import('@/components/graph/GraphCanvas.vue'))
 const Graph3DCanvas = defineAsyncComponent(() => import('@/components/graph/Graph3DCanvas.vue'))
 
-const store = useWindowsStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
+const openWindow = useOpenWindow()
 
 const parsed = computed(() => parseGraphBlock(props.source))
 const noteProject = computed(() => props.notePath?.split('/')[0] ?? '')
-const data = ref<GraphResponse | null>(null)
+const data = shallowRef<GraphResponse | null>(null)
 const error = ref<string | null>(null)
 const loading = ref(false)
 const showCode = ref(false)
@@ -64,7 +62,7 @@ async function load() {
 watch(() => JSON.stringify(query.value), () => void load(), { immediate: true })
 
 function openNote(path: string) {
-  openWindow({ type: 'note', key: planciaKey('note', path), title: base(path), props: { path } })
+  openWindow(noteWindow(path))
 }
 
 function onNode(id: string) {
@@ -208,47 +206,9 @@ function openInGraph() {
   </div>
 </template>
 
+<style scoped src="./block.css"></style>
 <style scoped>
-.gosidian-diagram {
-  position: relative;
-  margin: 1.25em 0;
-}
 .gosidian-diagram__tools {
-  display: flex;
-  justify-content: flex-end;
   align-items: center;
-  gap: 0.25rem;
-  margin-bottom: 0.25rem;
-}
-.gosidian-diagram__button {
-  height: 26px;
-  padding: 0 0.5rem;
-  border: 1px solid rgb(var(--color-border));
-  border-radius: 0.25rem;
-  background: rgb(var(--color-surface));
-  color: rgb(var(--color-text-muted));
-  font-size: 0.75rem;
-  line-height: 1;
-}
-.gosidian-diagram__button:hover,
-.gosidian-diagram__button:focus-visible {
-  color: rgb(var(--color-text));
-  border-color: rgb(var(--color-accent));
-}
-.gosidian-diagram__code {
-  margin: 0;
-  padding: 0.75rem;
-  overflow: auto;
-  border: 1px solid rgb(var(--color-border));
-  border-radius: 0.375rem;
-  background: rgb(var(--color-bg-elevated));
-  font-family: ui-monospace, monospace;
-  font-size: 0.8125rem;
-  white-space: pre;
-}
-.gosidian-diagram__status {
-  margin: 0.25rem 0;
-  font-size: 0.75rem;
-  color: rgb(var(--color-text-muted));
 }
 </style>

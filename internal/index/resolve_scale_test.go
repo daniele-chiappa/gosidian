@@ -112,9 +112,9 @@ func TestResolveQueriesUseIndexes(t *testing.T) {
 		name, sql, index string
 		args             []any
 	}{
-		{"path", qNoteByPath, "sqlite_autoindex_notes_1", []any{"p/a.md"}},
-		{"title", qNoteByTitle, "notes_title_lower", []any{"a", "p/", "p/"}},
-		{"name", qNoteByName, "notes_name", []any{"a.md", "%/a.md", "a.md", "p/", "p/"}},
+		{"path", qNoteByPath, "sqlite_autoindex_notes_1", []any{"p/a.md", 1}},
+		{"title", qNoteByTitle, "notes_title_lower", []any{"a", "p/", "p/", 1}},
+		{"name", qNoteByName, "notes_name", []any{"a.md", "%/a.md", "a.md", "p/", "p/", 1}},
 		{"inbound", inboundQuery(len(keys)), "links_target_key", append(inboundArgs, "p/", "p/", "p/", "p/")},
 	} {
 		rows, err := idx.db.Query(`EXPLAIN QUERY PLAN `+q.sql, q.args...)

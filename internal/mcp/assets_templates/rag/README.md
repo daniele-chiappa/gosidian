@@ -24,7 +24,9 @@ questions from them, citing its sources.
    [[{{PROJECT}}/pipelines/cut]] cuts each one again into paragraphs
    ([[{{PROJECT}}/pipelines/cut-note]]) and stores them in the
    collection `documents` of the database plugin. A deleted note's
-   paragraphs go away.
+   paragraphs go away. To keep the paragraphs of before, with their
+   dates, turn `keep_versions` on in [[{{PROJECT}}/pipelines/cut]]: each
+   note then goes through [[{{PROJECT}}/pipelines/cut-versions]].
 3. **A question** goes to [[{{PROJECT}}/pipelines/answer]]: the
    paragraphs most like it, then the model of the server, which answers
    only from them and cites them as [n]. The bot

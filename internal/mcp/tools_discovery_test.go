@@ -296,3 +296,22 @@ func TestMCP_Plans_StatusFromTag(t *testing.T) {
 		t.Error("the status field (done) must win over the draft tag")
 	}
 }
+
+// An excerpt is cut between two letters, not inside one.
+func TestTruncateExcerpt(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		max  int
+		want string
+	}{
+		{" short ", 10, "short"},
+		{"one two three", 9, "one two…"},
+		{"abcdefghij", 4, "abcd…"},
+		{"èèèè", 5, "èè…"},
+		{"a 日本語", 6, "a 日…"},
+	} {
+		if got := truncateExcerpt(c.in, c.max); got != c.want {
+			t.Errorf("%q at %d: %q, want %q", c.in, c.max, got, c.want)
+		}
+	}
+}

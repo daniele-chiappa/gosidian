@@ -102,6 +102,22 @@ func (i *Index) Outlinks(path string) ([]Outlink, error) {
 	return out, rows.Err()
 }
 
+// OutlinksVisible is Outlinks for a reader who sees the notes visible lets
+// through (nil, every one): a link that reaches another note is resolved as
+// if that note were not there (BUG-179).
+func (i *Index) OutlinksVisible(path string, visible func(path string) bool) ([]Outlink, error) {
+	outs, err := i.Outlinks(path)
+	if err != nil || visible == nil {
+		return outs, err
+	}
+	for k, o := range outs {
+		if o.TargetPath != "" && !visible(o.TargetPath) {
+			outs[k].TargetPath = i.ResolveVisible(path, o.Target, visible)
+		}
+	}
+	return outs, nil
+}
+
 // GraphNode is a note of the graph view (GraphData).
 type GraphNode struct {
 	Path    string
@@ -400,7 +416,10 @@ func (i *Index) adjacency() (map[string][]string, error) {
 // endpoints. Returns nil (and no error) when the two notes exist but are not
 // connected within maxDepth. maxDepth <= 0 means unbounded. A missing endpoint
 // is a typed error (so callers can distinguish "not found" from "no path").
-func (i *Index) BFSPath(from, to string, maxDepth int) ([]string, error) {
+// The path goes only through the notes visible lets through (nil, any): cut
+// off after it was found, one through another note hid a longer one the
+// reader may see, which told that the other note is there (BUG-179).
+func (i *Index) BFSPath(from, to string, maxDepth int, visible func(path string) bool) ([]string, error) {
 	fn, err := i.Note(from)
 	if err != nil {
 		return nil, err
@@ -414,6 +433,9 @@ func (i *Index) BFSPath(from, to string, maxDepth int) ([]string, error) {
 	}
 	if tn == nil {
 		return nil, fmt.Errorf("note %q not found", to)
+	}
+	if visible != nil && !(visible(from) && visible(to)) {
+		return nil, nil
 	}
 	if from == to {
 		return []string{from}, nil
@@ -432,7 +454,7 @@ func (i *Index) BFSPath(from, to string, maxDepth int) ([]string, error) {
 			continue
 		}
 		for _, nb := range adj[cur] {
-			if _, seen := prev[nb]; seen {
+			if _, seen := prev[nb]; seen || visible != nil && !visible(nb) {
 				continue
 			}
 			prev[nb] = cur

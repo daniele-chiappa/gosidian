@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gosidian/gosidian/internal/attach"
 	"github.com/gosidian/gosidian/internal/projects"
 )
 
@@ -49,6 +50,14 @@ func TestHTTP_ABodyPastFourMiBReachesTheTool(t *testing.T) {
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"isError":true`) {
 		t.Errorf("a package of %d bytes in base64: %d %.300s", len(data), rec.Code, rec.Body.String())
 	}
+
+	// An attachment larger than a package raises it.
+	t.Cleanup(func() { attach.SetMaxBytes(0) })
+	attach.SetMaxBytes(60 << 20)
+	if got, want := f.s.requestBodyCap(), int64(80<<20); got < want {
+		t.Errorf("the bound is %d, under the %d of an attachment in base64", got, want)
+	}
+	attach.SetMaxBytes(0)
 
 	over := strings.Repeat("A", int(f.s.requestBodyCap()))
 	rec = postMCP(t, h, plain, session, rpcToolCall(3, "memory_ingest", map[string]any{

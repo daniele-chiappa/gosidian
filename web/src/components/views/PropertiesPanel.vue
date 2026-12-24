@@ -15,12 +15,12 @@
  * row's fields, and a line of their own above any other note's body,
  * which a reader who may not write sees only when there are tags.
  */
-import { computed, inject, nextTick, ref, useId, watch } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useWindowsStore, type OpenSpec } from 'plancia'
 import { getRowFields, type FieldValue, type RowFields } from '@/api/notes'
 import type { ViewColumn, ViewRow } from '@/api/preview'
-import { planciaKey, noteHref, base } from '@/composables/planciaKey'
+import { noteHref } from '@/api/paths'
+import { base, noteWindow, useOpenWindow } from '@/composables/planciaKey'
 import { isEditable } from './cellValue'
 import { commitField } from './fieldSave'
 import FieldEditor from './FieldEditor.vue'
@@ -34,7 +34,7 @@ const { t } = useI18n()
 // Fields and values in the reader's language, the keys in the tooltips
 // (IMP-220, F-23).
 const { fieldName } = useFieldNames()
-const openWindow = inject<((spec: OpenSpec) => string) | null>('openWindow', null)
+const openWindow = useOpenWindow()
 
 const data = ref<RowFields | null>(null)
 const editing = ref<{ col: string; from: FieldValue } | null>(null)
@@ -126,14 +126,7 @@ function openDatabase(e: MouseEvent) {
   const path = data.value?.database
   if (!path || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return
   e.preventDefault()
-  const spec: OpenSpec = {
-    type: 'note',
-    key: planciaKey('note', path),
-    title: databaseTitle.value,
-    props: { path },
-  }
-  if (openWindow) openWindow(spec)
-  else useWindowsStore().open(spec)
+  openWindow(noteWindow(path, databaseTitle.value))
 }
 
 function startEdit(col: ViewColumn) {

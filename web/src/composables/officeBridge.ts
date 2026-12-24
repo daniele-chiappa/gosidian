@@ -11,20 +11,13 @@
  * the team by itself.
  */
 
+import { serverError } from '@/api/errors'
+import { createFrameBridge, openable, type FrameDeps } from '@/composables/frameBridge'
+
 export const OFFICE_BRIDGE = 'office/1'
 
 /** maxOps caps a draft, as the server does. */
 const MAX_OPS = 200
-
-export interface OfficeMessage {
-  data: unknown
-  origin: string
-  source: unknown
-}
-
-export interface OfficeTarget {
-  postMessage(message: unknown, targetOrigin: string): void
-}
 
 /** A change of the team's block, as POST /api/v1/fleet/teams/{path} takes
  *  it: the server checks the rest. */
@@ -59,33 +52,16 @@ export interface OfficeDraftState {
   error: string
 }
 
-export interface OfficeBridgeDeps {
+export interface OfficeBridgeDeps extends FrameDeps {
   /** The team's note. */
   path: string
-  /** The origin of the app's page: its messages come only from there. */
-  readonly origin: string
-  frame: () => OfficeTarget | null
   read: (path: string) => Promise<unknown>
   /** edit checks a draft, or saves it. */
   edit?: (path: string, body: OfficeEditBody) => Promise<OfficeEditAnswer>
   open: (path: string) => void
-  theme: () => 'light' | 'dark'
-  lang: () => string
   errorText: (e: unknown) => string
   /** onDraft hears every change of the draft's state. */
   onDraft?: (s: OfficeDraftState) => void
-}
-
-/** openable says whether the page may have the window open path: a note of
- *  the team's project, by a plain path. */
-export function openable(path: unknown, project: string): path is string {
-  return (
-    typeof path === 'string' &&
-    path.length < 1024 &&
-    path.startsWith(`${project}/`) &&
-    /\.md$/i.test(path) &&
-    !path.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
-  )
 }
 
 /** asOp is a change the page sent, a plain object with its kind: the
@@ -102,29 +78,15 @@ function asOp(v: unknown): OfficeOp | null {
   }
 }
 
-interface ErrorLike {
-  response?: { status?: number; data?: { error?: { message?: string; details?: { op?: unknown } } } }
-}
-
-function statusOf(e: unknown): number | undefined {
-  return (e as ErrorLike)?.response?.status
-}
-
 /** refusedOp is the index of the change the server refused, -1 for none. */
 function refusedOp(e: unknown): number {
-  const op = (e as ErrorLike)?.response?.data?.error?.details?.op
-  return statusOf(e) === 422 && typeof op === 'number' && Number.isInteger(op) ? op : -1
-}
-
-function serverMessage(e: unknown, fallback: (e: unknown) => string): string {
-  return (e as ErrorLike)?.response?.data?.error?.message || fallback(e)
+  const { status, details } = serverError(e)
+  const op = details.op
+  return status === 422 && typeof op === 'number' && Number.isInteger(op) ? op : -1
 }
 
 export function createOfficeBridge(deps: OfficeBridgeDeps) {
   const project = deps.path.split('/')[0] ?? ''
-  let ready = false
-  let reading = false
-  let again = false
   // The draft (phase C): on while the page edits; its changes, and the
   // version of the note they are checked on.
   let editing = false
@@ -136,10 +98,7 @@ export function createOfficeBridge(deps: OfficeBridgeDeps) {
   let rebased = false
   const draft: OfficeDraftState = { ops: 0, saving: false, savedAt: 0, error: '' }
 
-  const post = (msg: Record<string, unknown>) => {
-    const target = deps.frame()
-    if (target && deps.origin) target.postMessage({ bridge: OFFICE_BRIDGE, ...msg }, deps.origin)
-  }
+  const { post, handle, refresh, forget } = createFrameBridge(deps, { name: OFFICE_BRIDGE, send, hear })
 
   function tell(over: Partial<OfficeDraftState> = {}) {
     Object.assign(draft, over, { ops: ops.length })
@@ -147,7 +106,6 @@ export function createOfficeBridge(deps: OfficeBridgeDeps) {
   }
 
   async function send() {
-    if (!ready || !deps.frame() || !deps.origin) return
     const base = { theme: deps.theme(), lang: deps.lang() }
     if (!editing || !deps.edit) {
       try {
@@ -186,32 +144,13 @@ export function createOfficeBridge(deps: OfficeBridgeDeps) {
       } catch (e) {
         const i = refusedOp(e)
         if (i < 0 || i >= ops.length) {
-          post({ type: 'error', message: serverMessage(e, deps.errorText) })
+          post({ type: 'error', message: serverError(e).message || deps.errorText(e) })
           return
         }
         const [op] = ops.splice(i, 1)
         tell()
-        post({ type: 'refused', index: i, op, message: serverMessage(e, deps.errorText) })
+        post({ type: 'refused', index: i, op, message: serverError(e).message || deps.errorText(e) })
       }
-    }
-  }
-
-  /** refresh reads the team and hands it to the page; one read at a time,
-   *  and the asks that come during it make one more. */
-  async function refresh() {
-    if (!ready) return
-    if (reading) {
-      again = true
-      return
-    }
-    reading = true
-    try {
-      do {
-        again = false
-        await send()
-      } while (again)
-    } finally {
-      reading = false
     }
   }
 
@@ -229,7 +168,8 @@ export function createOfficeBridge(deps: OfficeBridgeDeps) {
       void refresh()
       return true
     } catch (e) {
-      const error = statusOf(e) === 412 ? 'conflict' : serverMessage(e, deps.errorText)
+      const { status, message } = serverError(e)
+      const error = status === 412 ? 'conflict' : message || deps.errorText(e)
       tell({ saving: false, error })
       post({ type: 'saved', ok: false, error })
       void refresh()
@@ -237,19 +177,8 @@ export function createOfficeBridge(deps: OfficeBridgeDeps) {
     }
   }
 
-  /** handle takes a message of the window: true when it was the page's. */
-  function handle(e: OfficeMessage): boolean {
-    if (!deps.origin || e.origin !== deps.origin || e.source !== deps.frame()) return false
-    const d = e.data as Record<string, unknown> | null
-    if (!d || typeof d !== 'object' || d.bridge !== OFFICE_BRIDGE) return false
+  function hear(d: Record<string, unknown>) {
     switch (d.type) {
-      case 'ready':
-        ready = true
-        void refresh()
-        break
-      case 'refresh':
-        void refresh()
-        break
       case 'open':
         if (openable(d.path, project)) deps.open(d.path)
         break
@@ -290,20 +219,14 @@ export function createOfficeBridge(deps: OfficeBridgeDeps) {
         }
         break
     }
-    return true
   }
 
   return {
     handle,
     refresh,
     save,
-    /** forget is a new page coming: it says ready again. The draft stays. */
-    forget() {
-      ready = false
-    },
-    get ready() {
-      return ready
-    },
+    /** A new page comes: the draft stays. */
+    forget,
     get editing() {
       return editing
     },

@@ -716,7 +716,7 @@ func TestLint_TemplatePlaceholdersNotFlagged(t *testing.T) {
 	if len(issues) != 1 || !strings.Contains(issues[0].Message, "proj/nowhere") {
 		t.Errorf("only the real broken link should be flagged, got: %+v", issues)
 	}
-	if broken, _, err := idx.MaintenanceCounts("proj", 0, nil); err != nil || broken != 1 {
+	if broken, _, err := idx.MaintenanceCounts("proj", 0, nil, nil); err != nil || broken != 1 {
 		t.Errorf("MaintenanceCounts broken = %d (err %v), want 1: placeholders do not count", broken, err)
 	}
 }

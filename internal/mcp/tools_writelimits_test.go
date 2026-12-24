@@ -44,7 +44,7 @@ func TestHTTPUpload_HonoursWriteLimiter(t *testing.T) {
 func TestMintIngestTicket_CapPerToken(t *testing.T) {
 	s, ctx := newScopedServer(t, "proj", []string{auth.ScopeRead, auth.ScopeWrite})
 	s.SetWriteLimits(1000, 0)
-	for i := 0; i < maxIngestTicketsPerToken; i++ {
+	for i := 0; i < maxTicketsPerToken; i++ {
 		res, _ := s.handleIngest(ctx, call(map[string]any{"project": "proj", "transfer": "http"}))
 		if res.IsError {
 			t.Fatalf("mint %d: %s", i+1, expectError(t, res))

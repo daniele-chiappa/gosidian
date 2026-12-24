@@ -28,21 +28,19 @@
  * a PATCH of its frontmatter that checks the values seen; the draft never
  * changes. A row changed elsewhere reloads the times.
  */
-import { computed, defineAsyncComponent, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useWindowsStore, type OpenSpec } from 'plancia'
+import { useWindowsStore } from 'plancia'
 import type { CalendarLoad, CalendarRange, CalendarState } from 'plancia-calendar'
 import type { CalendarTime } from 'plancia-calendar'
-import { getNote, patchFrontmatter, updateNote, type Note } from '@/api/notes'
+import { patchFrontmatter } from '@/api/notes'
 import { calendarTimes, forCalendar, rowMove } from '@/api/calendar'
 import { calendarLink, importICS, type CalendarLink, type ImportResult } from '@/api/calendarLinks'
 import { renderPreviewData } from '@/api/preview'
-import { isConcurrencyConflict } from '@/api/client'
 import { errorText } from '@/api/errors'
-import { useAccessStore } from '@/stores/access'
-import { noteChanges } from '@/composables/noteChanges'
-import { useSSE } from '@/composables/useSSE'
+import { useBlockEditor } from '@/composables/useBlockEditor'
 import { planciaKey, base } from '@/composables/planciaKey'
+import { useOpenNote } from '@/components/domain/usePreviewLinks'
 import { useCalendarLabels } from '@/components/domain/calendarLabels'
 import { useExtraCatalog } from '@/composables/useExtraCatalog'
 import {
@@ -61,9 +59,8 @@ const props = defineProps<{ path: string; index: number; state?: string }>()
 const emit = defineEmits<{ title: [string]; dirty: [boolean]; close: [] }>()
 
 const { t } = useI18n()
-const access = useAccessStore()
 const store = useWindowsStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
+const openNote = useOpenNote()
 const { labels, where } = useCalendarLabels()
 // The calendar's words come with it, out of the first load: the window's
 // title is the web UI's own.
@@ -75,17 +72,6 @@ const CalendarView = defineAsyncComponent(() =>
 
 let lib: Lib | null = null
 const root = ref<HTMLElement | null>(null)
-const note = ref<Note | null>(null)
-// The block as the note has it, and the draft the editor changes.
-const saved = ref('')
-const draft = ref('')
-const loading = ref(true)
-const saving = ref(false)
-const error = ref<string | null>(null)
-const missing = ref(false)
-const conflict = ref(false)
-const remoteChanged = ref(false)
-const savedAt = ref<string | null>(null)
 // The zone the server read the calendar in: its own, or the instance's.
 const zone = ref<string | undefined>(undefined)
 // The view and the day shown, as the address keeps them.
@@ -99,109 +85,41 @@ const linksOn = ref(false)
 const link = ref<CalendarLink | null>(null)
 const showLink = ref(false)
 
-const dirty = computed(() => draft.value !== saved.value)
-watch(dirty, (d) => emit('dirty', d))
-const writable = computed(() => access.canWrite(props.path))
+const { note, saved, draft, loading, saving, error, missing, conflict, remoteChanged, savedAt, dirty, writable, load, save, overwrite, onKey } =
+  useBlockEditor({
+    path: () => props.path,
+    prepare: openView,
+    find: (content) => findFencedBlocks(content, 'calendar')[props.index] ?? null,
+    put: writeFencedBlock,
+    loaded: () => emit('title', t('calendar.window_title', { name: base(props.path) })),
+    onDirty: (d) => emit('dirty', d),
+    saveFailed: () => t('calendar.save_failed'),
+    onEvent: onRowEvent,
+  })
 // The comments written by hand that a save would drop: said once the draft changes.
 const dropsComments = computed(() => dirty.value && hasComment(saved.value))
 
-function blockOf(content: string) {
-  return findFencedBlocks(content, 'calendar')[props.index] ?? null
-}
-
-async function load() {
-  loading.value = true
-  error.value = null
-  missing.value = false
-  try {
-    const [l, n] = await Promise.all([lib ?? import('@/components/domain/calendarView'), getNote(props.path)])
-    lib = l
-    // The view and day of the address, or the list in a narrow window, the month otherwise.
-    if (!shown.value.view) {
-      const width = root.value?.clientWidth ?? 0
-      shown.value = (props.state && l.decodeCalendarState(props.state)) || {
-        view: width > 0 && width < 600 ? 'list' : 'month',
-      }
-    }
-    note.value = n
-    const b = blockOf(n.content)
-    if (!b) {
-      missing.value = true
-      saved.value = draft.value = ''
-    } else {
-      saved.value = draft.value = b.source
-    }
-    conflict.value = false
-    remoteChanged.value = false
-    emit('title', t('calendar.window_title', { name: base(props.path) }))
-    void loadLink()
-  } catch (e) {
-    error.value = errorText(e, t, t('note.load_failed'))
-  } finally {
-    loading.value = false
+/** The view and day of the address, or the list in a narrow window, the month otherwise. */
+async function openView() {
+  const l = (lib ??= await import('@/components/domain/calendarView'))
+  if (shown.value.view) return
+  const width = root.value?.clientWidth ?? 0
+  shown.value = (props.state && l.decodeCalendarState(props.state)) || {
+    view: width > 0 && width < 600 ? 'list' : 'month',
   }
 }
 
-/** Writes the draft in place of the block of `into`, a version of the note. */
-async function write(into: Note, ifMatch: string) {
-  const b = blockOf(into.content)
-  if (!b) {
-    missing.value = true
-    return
-  }
-  const sent = draft.value
-  const updated = await updateNote(props.path, { content: writeFencedBlock(into.content, b, sent), ifMatch })
-  note.value = updated
-  saved.value = blockOf(updated.content)?.source ?? sent
-  // What was changed while the save ran stays a draft.
-  if (draft.value === sent) draft.value = saved.value
-  savedAt.value = new Date().toLocaleTimeString()
-  conflict.value = false
-  remoteChanged.value = false
-}
-
-async function save() {
-  if (!note.value || !dirty.value || saving.value || !writable.value) return
-  saving.value = true
-  error.value = null
-  try {
-    await write(note.value, note.value.etag)
-  } catch (e) {
-    if (isConcurrencyConflict(e)) conflict.value = true
-    else error.value = errorText(e, t, t('calendar.save_failed'))
-  } finally {
-    saving.value = false
-    changes.release()
-  }
-}
-
-/** The draft into the note as it is now: the note's other changes stay. */
-async function overwrite() {
-  saving.value = true
-  error.value = null
-  try {
-    const fresh = await getNote(props.path)
-    await write(fresh, fresh.etag)
-  } catch (e) {
-    if (isConcurrencyConflict(e)) conflict.value = true
-    else error.value = errorText(e, t, t('calendar.save_failed'))
-  } finally {
-    saving.value = false
-    changes.release()
-  }
-}
-
-/** Whether the instance gives links, and the account's link of the note. */
-async function loadLink() {
+// Whether the instance gives links, and the account's link of the note:
+// asked once, no change of the note's text changes it.
+onMounted(async () => {
   try {
     const got = await calendarLink(props.path)
     linksOn.value = got.enabled
-    // A link just made keeps its address on screen.
-    if (!link.value?.url || got.feed?.id !== link.value.id) link.value = got.feed
+    link.value = got.feed
   } catch {
     linksOn.value = false
   }
-}
+})
 
 /** An .ics file, its events added to the draft: Save writes them. */
 async function onFile(e: Event) {
@@ -276,13 +194,6 @@ function remember(next: Partial<CalendarState>) {
   if (state !== props.state) store.identify(w.id, w.key, { path: props.path, index: props.index, state })
 }
 
-function openNote(path: string, anchor: string | null) {
-  const k = planciaKey('note', path)
-  const p = anchor ? { path, anchor, anchorAt: Date.now() } : { path }
-  const id = openWindow({ type: 'note', key: k, title: base(path), props: p })
-  if (anchor && id) store.identify(id, k, p)
-}
-
 /**
  * Opens an event's note: an address in a tab, a [[note]] as the server
  * resolves it for the reader, as the links of a note's calendars are.
@@ -305,44 +216,13 @@ async function openLink(link: string) {
   }
 }
 
-function openTheNote() {
-  openWindow({ type: 'note', key: planciaKey('note', props.path), title: base(props.path), props: { path: props.path } })
-}
-
-const sse = useSSE(['note'])
-const changes = noteChanges({
-  path: () => props.path,
-  etag: () => note.value?.etag,
-  saving: () => saving.value,
-  changed: () => {
-    if (dirty.value) remoteChanged.value = true
-    else void load()
-  },
-})
-function onNoteEvent(p: { path?: string; etag?: string; action?: string }) {
-  if (p.path && p.path !== props.path && rowPaths.has(p.path)) {
-    calendarView.value?.reload()
-    return
-  }
+function onRowEvent(p: { path?: string; action?: string }): boolean {
   // The stream was down: a row's note may have changed, its event lost. The
   // times are read again; the calendar's own note only if its etag moved.
-  if (p.action === 'resync') calendarView.value?.reload()
-  changes.onEvent(p)
+  const row = !!p.path && p.path !== props.path && rowPaths.has(p.path)
+  if (row || p.action === 'resync') calendarView.value?.reload()
+  return row
 }
-
-function onKey(e: KeyboardEvent) {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-    e.preventDefault()
-    void save()
-  }
-}
-
-let unsubscribe: (() => void) | null = null
-onMounted(() => {
-  void load()
-  unsubscribe = sse.on('note', onNoteEvent)
-})
-onBeforeUnmount(() => unsubscribe?.())
 </script>
 
 <template>
@@ -361,7 +241,7 @@ onBeforeUnmount(() => unsubscribe?.())
         <button
           type="button"
           class="rounded border border-border px-2 py-1 hover:bg-surface-hover"
-          @click="openTheNote"
+          @click="openNote(path, null)"
         >
           {{ t('calendar.open_note') }}
         </button>

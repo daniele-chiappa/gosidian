@@ -165,7 +165,7 @@ func (r *Router) patchFrontmatter(w http.ResponseWriter, req *http.Request, rel 
 		r.publishNoteEvent(events.TopicNote, rel, "update", fresh)
 	}
 	w.Header().Set("ETag", quoteETag(fresh.ETag()))
-	WriteJSON(w, http.StatusOK, r.toNoteResponse(fresh))
+	WriteJSON(w, http.StatusOK, r.toNoteResponse(req, fresh))
 }
 
 // orderedFields lists the keys of set in the order a new key is written
@@ -572,6 +572,6 @@ func (r *Router) patchCard(w http.ResponseWriter, req *http.Request, user *Reque
 	WriteJSON(w, http.StatusOK, struct {
 		noteResponse
 		Warning string `json:"warning,omitempty"`
-	}{r.toNoteResponse(fresh), warning})
+	}{r.toNoteResponse(req, fresh), warning})
 	return true
 }

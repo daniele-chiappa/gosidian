@@ -9,10 +9,10 @@
  * whoever is logged in. The editor has no bar of its own there: the
  * window's has its buttons, which reach it over the same bridge.
  */
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CircleHelp, Download, ImagePlus, Save } from 'lucide-vue-next'
-import { useWindowsStore, type OpenSpec } from 'plancia'
+import { useWindowsStore } from 'plancia'
 import { getNote } from '@/api/notes'
 import type { NoteTag, ValidVersion } from '@/api/history'
 import {
@@ -27,15 +27,15 @@ import {
   readVaultFile,
   reorderPieces,
   saveLayout,
-  vaultFileHref,
   type AttachmentInfo,
   type Piece,
   type PluginApp,
 } from '@/api/layouts'
+import { vaultFileHref } from '@/api/paths'
 import { fontFiles } from '@/api/fonts'
 import { attachFile } from '@/api/attach'
 import { errorText } from '@/api/errors'
-import { base, planciaKey } from '@/composables/planciaKey'
+import { base, planciaKey, useOpenWindow } from '@/composables/planciaKey'
 import { useSSE } from '@/composables/useSSE'
 import {
   createLayoutBridge,
@@ -49,6 +49,8 @@ import { useAccessStore } from '@/stores/access'
 import NoteVersionButton from '@/components/domain/NoteVersionButton.vue'
 import PieceEditor from '@/components/domain/PieceEditor.vue'
 import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
+import AppReferences from '@/components/domain/AppReferences.vue'
+import { APP_ALLOW, APP_SANDBOX, appSrc } from '@/components/domain/appPage'
 import OfficeAppFrame from '@/components/domain/OfficeAppFrame.vue'
 import { OFFICE_BRIDGE } from '@/composables/officeBridge'
 import ToolsAppFrame from '@/components/domain/ToolsAppFrame.vue'
@@ -61,12 +63,9 @@ const props = defineProps<{ path: string; version?: string }>()
 const emit = defineEmits<{ title: [string]; dirty: [boolean]; close: [] }>()
 const { t, locale } = useI18n()
 const store = useWindowsStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
+const openWindow = useOpenWindow()
 const sse = useSSE(['note'])
 
-/** Every app is framed the same way: a plugin does not choose these. */
-const SANDBOX = 'allow-scripts allow-same-origin allow-downloads allow-popups'
-const ALLOW = 'fullscreen; clipboard-read; clipboard-write'
 /** The contracts this window speaks: layout/2 here, office/1, tools/1 and
  *  block/1 in frames of their own (IMP-233, IMP-256, IMP-260). */
 const BRIDGES = new Set([LAYOUT_BRIDGE, OFFICE_BRIDGE, TOOLS_BRIDGE, BLOCK_BRIDGE])
@@ -109,15 +108,7 @@ const refuse = () => Promise.reject(new Error(t('plugin_app.read_only_refused'))
 // language reloaded the frame and lost what the app had not saved. A reload
 // takes the language of then.
 const appLang = ref(String(locale.value))
-const src = computed(() => {
-  if (!app.value) return ''
-  const q = new URLSearchParams({
-    host: 'gosidian',
-    origin: window.location.origin,
-    lang: appLang.value,
-  })
-  return `${app.value.url}?${q}`
-})
+const src = computed(() => (app.value ? appSrc(app.value.url, appLang.value) : ''))
 
 const errorMessage = computed(() => {
   switch (state.error) {
@@ -360,19 +351,8 @@ const exportedName = computed(() =>
   state.exportedLabel === DRAFT_PDF ? t('plugin_app.pdf_draft_name') : state.exportedLabel,
 )
 
-// The references of the project: a page of the app, beside its own, in a
-// frame that runs nothing.
 const about = ref(false)
-const aboutEl = ref<HTMLElement | null>(null)
 const aboutButton = ref<HTMLElement | null>(null)
-const aboutSrc = computed(() => (app.value ? new URL('about', app.value.url).href : ''))
-
-async function showAbout() {
-  about.value = true
-  await nextTick()
-  aboutEl.value?.querySelector<HTMLElement>('[data-about-close]')?.focus()
-}
-
 function hideAbout() {
   about.value = false
   aboutButton.value?.focus()
@@ -560,7 +540,7 @@ onBeforeUnmount(() => {
           :title="t('plugin_app.references')"
           :aria-label="t('plugin_app.references')"
           data-app-references
-          @click="showAbout"
+          @click="about = true"
         >
           <CircleHelp class="h-3.5 w-3.5" />
         </button>
@@ -667,8 +647,8 @@ onBeforeUnmount(() => {
       ref="frame"
       :src="src"
       :title="t('plugin_app.frame_title', { app: app.title, name: base(path) })"
-      :sandbox="SANDBOX"
-      :allow="ALLOW"
+      :sandbox="APP_SANDBOX"
+      :allow="APP_ALLOW"
       class="min-h-0 w-full flex-1 border-0"
       data-app-frame
     />
@@ -679,37 +659,11 @@ onBeforeUnmount(() => {
       {{ t('plugin_app.loading') }}
     </p>
 
-    <div
-      v-if="about"
-      ref="aboutEl"
-      class="absolute inset-0 z-10 flex flex-col gap-3 bg-surface p-4"
-      role="dialog"
-      aria-modal="true"
-      :aria-label="t('plugin_app.references')"
-      data-app-about
-      @keydown.esc.prevent="hideAbout"
-    >
-      <div class="flex items-center gap-2">
-        <h2 class="text-sm font-semibold">
-          {{ t('plugin_app.references') }}
-        </h2>
-        <span class="flex-1" />
-        <button
-          type="button"
-          class="rounded border border-border px-2 py-1 text-sm hover:bg-surface-hover"
-          data-about-close
-          @click="hideAbout"
-        >
-          {{ t('common.dismiss') }}
-        </button>
-      </div>
-      <iframe
-        :src="aboutSrc"
-        :title="t('plugin_app.references')"
-        sandbox="allow-popups allow-popups-to-escape-sandbox"
-        class="min-h-0 w-full flex-1 border-0"
-      />
-    </div>
+    <AppReferences
+      v-if="about && app"
+      :url="app.url"
+      @close="hideAbout"
+    />
 
     <PieceEditor
       v-if="editing"

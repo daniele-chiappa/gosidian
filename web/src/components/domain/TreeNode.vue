@@ -27,7 +27,7 @@ import { TREE_OPEN_PREFIX } from '@/composables/useSessionReset'
 import { useOpenFocused } from '@/composables/useOpenFocused'
 import { useAccessStore } from '@/stores/access'
 import { visibilityHelp } from '@/api/access'
-import { planciaKey } from '@/composables/planciaKey'
+import { planciaKey, noteWindow } from '@/composables/planciaKey'
 import { useTreeMenu } from '@/composables/useTreeMenu'
 import { formatSize } from '@/api/format'
 import NoteLabel from '@/components/domain/NoteLabel.vue'
@@ -75,12 +75,7 @@ function openNote() {
   // The window starts with the title the row shows (F-19).
   const title = props.node.title || props.node.name.replace(/\.md$/, '')
   recents.record(props.node.path, title)
-  openWindow({
-    type: 'note',
-    key: planciaKey('note', props.node.path),
-    title,
-    props: { path: props.node.path },
-  })
+  openWindow(noteWindow(props.node.path, title))
 }
 
 function openIN() {

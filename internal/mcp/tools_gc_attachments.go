@@ -2,11 +2,15 @@ package mcp
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path"
 	"sort"
 	"time"
 
+	"github.com/gosidian/gosidian/internal/attach"
 	"github.com/gosidian/gosidian/internal/audit"
+	"github.com/gosidian/gosidian/internal/trash"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -18,6 +22,8 @@ type gcOrphan struct {
 	Size     int64   `json:"size"`
 	AgeHours float64 `json:"age_hours"`
 	TrashID  string  `json:"trash_id,omitempty"`
+
+	modTime time.Time // when listed
 }
 
 // handleGCAttachments implements memory_gc_attachments (IMP-033): the
@@ -33,12 +39,6 @@ func (s *Server) handleGCAttachments(ctx context.Context, req mcp.CallToolReques
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if project == "" {
-		return mcp.NewToolResultError("project is required"), nil
-	}
-	if !tok.AllowsPath(project + "/attachments/x") {
-		return mcp.NewToolResultErrorf("project %q is outside the token's scope", project), nil
-	}
 	dryRun := req.GetBool("dry_run", true)
 	minAge := req.GetFloat("min_age_hours", 24)
 	if minAge < 0 {
@@ -53,7 +53,7 @@ func (s *Server) handleGCAttachments(ctx context.Context, req mcp.CallToolReques
 		}
 	}
 
-	atts, err := s.vault.ProjectAttachments(project, allowedExtSet())
+	atts, err := s.vault.ProjectAttachments(project, attach.ExtSet())
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("list attachments", err), nil
 	}
@@ -82,11 +82,30 @@ func (s *Server) handleGCAttachments(ctx context.Context, req mcp.CallToolReques
 			young++
 			continue
 		}
-		orphans = append(orphans, gcOrphan{Path: a.Path, Size: a.Size, AgeHours: float64(int(age*10)) / 10})
+		orphans = append(orphans, gcOrphan{Path: a.Path, Size: a.Size, AgeHours: float64(int(age*10)) / 10, modTime: a.ModTime})
 		bytes += a.Size
 	}
 	sort.Slice(orphans, func(i, j int) bool { return orphans[i].Path < orphans[j].Path })
 
+	removed := 0
+	var failed []string
+	if !dryRun {
+		found := orphans
+		orphans = nil
+		for _, o := range found {
+			switch err := s.removeOrphan(ctx, &o, s.trash); {
+			case errors.Is(err, errUploadedAgain):
+				young++
+				bytes -= o.Size
+				continue
+			case err != nil:
+				failed = append(failed, o.Path+": "+err.Error())
+			default:
+				removed++
+			}
+			orphans = append(orphans, o)
+		}
+	}
 	out := map[string]any{
 		"project":       project,
 		"dry_run":       dryRun,
@@ -98,15 +117,6 @@ func (s *Server) handleGCAttachments(ctx context.Context, req mcp.CallToolReques
 		"trash":         s.trash != nil,
 	}
 	if !dryRun {
-		removed := 0
-		var failed []string
-		for i := range orphans {
-			if err := s.removeOrphan(ctx, &orphans[i]); err != nil {
-				failed = append(failed, orphans[i].Path+": "+err.Error())
-				continue
-			}
-			removed++
-		}
 		out["removed"] = removed
 		if len(failed) > 0 {
 			out["failed"] = failed
@@ -123,18 +133,30 @@ func (s *Server) handleGCAttachments(ctx context.Context, req mcp.CallToolReques
 	return mcp.NewToolResultJSON(out)
 }
 
-// removeOrphan moves o to the trash, or deletes it with the trash off, and
+var errUploadedAgain = errors.New("uploaded again")
+
+// removeOrphan moves o to the trash bin, or deletes it for a nil one, and
 // records it, holding its lock until the record: git sync leaves the file
-// for the commit after it (BUG-148).
-func (s *Server) removeOrphan(ctx context.Context, o *gcOrphan) error {
+// for the commit after it (BUG-148). A file uploaded again since the listing
+// stays, with errUploadedAgain: a file is named by its content, so an upload
+// of the same bytes only renews its time (vault.SaveAttachment), and its
+// caller is about to link it.
+func (s *Server) removeOrphan(ctx context.Context, o *gcOrphan, bin *trash.Bin) error {
 	defer s.vault.LockPath(o.Path)()
-	if s.trash != nil {
-		id, err := s.trash.DiscardNote(o.Path)
+	abs, err := s.vault.Abs(o.Path)
+	if err != nil {
+		return err
+	}
+	if fi, err := os.Stat(abs); err == nil && !fi.ModTime().Equal(o.modTime) {
+		return errUploadedAgain
+	}
+	if bin != nil {
+		id, err := bin.DiscardNote(o.Path)
 		if err != nil {
 			return err
 		}
 		o.TrashID = id
-	} else if err := s.vault.DeleteAttachment(o.Path, allowedExtSet()); err != nil {
+	} else if err := s.vault.DeleteAttachment(o.Path, attach.ExtSet()); err != nil {
 		return err
 	}
 	s.auditWrite(ctx, audit.ActionDeleteAttachment, o.Path, o.TrashID, o.Size)

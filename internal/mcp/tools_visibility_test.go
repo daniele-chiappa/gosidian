@@ -129,3 +129,37 @@ func TestMCP_HiddenProjectFiltersRecentAndBacklinks(t *testing.T) {
 		t.Errorf("backlinks = %+v, want Visible/v.md only", back.Backlinks)
 	}
 }
+
+// The attachments of a project hidden from MCP stay out of the listing, as
+// its notes do, and its notes out of who names an attachment.
+func TestMCP_HiddenProjectFiltersAttachments(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	ctx := context.Background()
+	const file = "Visible/attachments/0011223344556677.txt"
+	putFile(t, s, "Hidden/attachments/8899aabbccddeeff.txt", []byte("x"))
+	putFile(t, s, file, []byte("y"))
+	for _, p := range []string{"Hidden/n.md", "Visible/n.md"} {
+		resultText(t, mustRes(s.handleCreate(ctx, call(map[string]any{"path": p, "content": "[f](/vault-files/" + file + ")\n"}))))
+	}
+	ps, err := projects.Open(filepath.Join(t.TempDir(), "projects.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ps.Set("Hidden", projects.Flags{HiddenFromMCP: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.SetProjects(ps)
+
+	var list struct{ Attachments []struct{ Path string } }
+	decodeResult(t, mustRes(s.handleListAttachments(ctx, call(map[string]any{}))), &list)
+	if len(list.Attachments) != 1 || list.Attachments[0].Path != file {
+		t.Errorf("attachments %+v, want the visible one", list.Attachments)
+	}
+	var info struct {
+		ReferencedBy []string `json:"referenced_by"`
+	}
+	decodeResult(t, mustRes(s.handleAttachmentInfo(ctx, call(map[string]any{"path": file}))), &info)
+	if len(info.ReferencedBy) != 1 || info.ReferencedBy[0] != "Visible/n.md" {
+		t.Errorf("referenced by %v, want the visible note", info.ReferencedBy)
+	}
+}

@@ -39,9 +39,8 @@
  * The iframe still has no network and no same-origin access.
  */
 import { useI18n } from 'vue-i18n'
-import { inject, ref, watch, onMounted, onBeforeUnmount } from 'vue'
-import { useWindowsStore, type OpenSpec } from 'plancia'
-import { planciaKey, base } from '@/composables/planciaKey'
+import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { noteWindow, useOpenWindow } from '@/composables/planciaKey'
 import { hasScheme, linkTarget, resolveRelative } from './noteLinks'
 import { buildSrcdoc as buildDoc } from './htmlNoteDoc'
 import { inlinedImages } from './dataUrlCache'
@@ -50,8 +49,7 @@ const { t } = useI18n()
 
 const props = defineProps<{ html: string; path?: string }>()
 
-const store = useWindowsStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
+const openWindow = useOpenWindow()
 const frame = ref<HTMLIFrameElement | null>(null)
 
 // Match <img> src attributes: /vault-files/ paths, and relative ones that
@@ -72,11 +70,7 @@ function vaultImageURL(src: string): string | null {
   return p && `/${p}`.includes('/attachments/') ? `/vault-files/${p}` : null
 }
 
-const dataUrlCache = inlinedImages
-
-async function toDataUrl(url: string): Promise<string | null> {
-  const cached = dataUrlCache.get(url)
-  if (cached) return cached
+async function fetchDataUrl(url: string): Promise<string | null> {
   try {
     // The server returns the data: URI directly (?inline), with an immutable
     // Cache-Control — content-addressed images never change, so the browser
@@ -86,32 +80,20 @@ async function toDataUrl(url: string): Promise<string | null> {
     if (!res.ok) return null
     const dataUrl = (await res.text()).trim()
     if (!dataUrl.startsWith('data:')) return null
-    dataUrlCache.set(url, dataUrl)
+    inlinedImages.set(url, dataUrl)
     return dataUrl
   } catch {
     return null
   }
 }
 
-async function inlineVaultImages(html: string): Promise<string> {
-  const urls = new Set<string>()
-  for (const m of html.matchAll(imgSrcRe)) {
-    const u = m[3] ? vaultImageURL(m[3]) : null
-    if (u) urls.add(u)
-  }
-  if (urls.size === 0) return html
-  const resolved = new Map<string, string>()
-  await Promise.all(
-    [...urls].map(async (u) => {
-      const d = await toDataUrl(u)
-      if (d) resolved.set(u, d)
-    }),
-  )
-  return html.replace(imgSrcRe, (full, pre, quote, src) => {
-    const u = vaultImageURL(src)
-    const d = u ? resolved.get(u) : undefined
+/** The page of the note's HTML, the vault images of `have` inlined. */
+function pageOf(html: string, have: Map<string, string>): string {
+  const inlined = html.replace(imgSrcRe, (full, pre, quote, src) => {
+    const d = have.get(vaultImageURL(src) ?? '')
     return d ? `${pre}${quote}${d}${quote}` : full
   })
+  return buildDoc(inlined, cspNonce())
 }
 
 /** Opens a link of the note: a note in a window, anything else in a new tab. */
@@ -129,12 +111,7 @@ function followLink(href: string) {
     return
   }
   if (target.kind !== 'note') return
-  openWindow({
-    type: 'note',
-    key: planciaKey('note', target.path),
-    title: base(target.path),
-    props: { path: target.path },
-  })
+  openWindow(noteWindow(target.path))
 }
 
 // Only messages from this note's own iframe, sent while the user is
@@ -154,33 +131,40 @@ function onMessage(e: MessageEvent) {
 function cspNonce(): string {
   return document.querySelector('meta[name="csp-nonce"]')?.getAttribute('content') ?? ''
 }
-const buildSrcdoc = (html: string) => buildDoc(html, cspNonce())
 
-// Render immediately (text/layout show at once), then swap in the inlined
-// version once the vault images have been fetched + converted. Only the
-// last rebuild lands: an older one, slower to fetch its images, put a
-// previous version of the note back (BUG-117, S7-12).
-const srcdoc = ref(buildSrcdoc(props.html ?? ''))
+// The page shows at once, with the images already here: only one that lacks
+// some is loaded again, once they are fetched. Only the last render lands:
+// an older one, slower to fetch its images, put a previous version of the
+// note back (BUG-117, S7-12).
+const srcdoc = ref('')
 let generation = 0
 
-async function rebuild() {
+async function render() {
   const mine = ++generation
-  const inlined = await inlineVaultImages(props.html ?? '')
-  if (mine === generation) srcdoc.value = buildSrcdoc(inlined)
+  const { html } = props
+  const have = new Map<string, string>()
+  const missing: string[] = []
+  const urls = new Set([...html.matchAll(imgSrcRe)].map((m) => vaultImageURL(m[3] ?? '')))
+  for (const u of urls) {
+    if (!u) continue
+    const d = inlinedImages.get(u)
+    if (d) have.set(u, d)
+    else missing.push(u)
+  }
+  srcdoc.value = pageOf(html, have)
+  if (!missing.length) return
+  await Promise.all(
+    missing.map(async (u) => {
+      const d = await fetchDataUrl(u)
+      if (d) have.set(u, d)
+    }),
+  )
+  if (mine === generation) srcdoc.value = pageOf(html, have)
 }
+watch(() => [props.html, props.path], render, { immediate: true })
 
-onMounted(() => {
-  window.addEventListener('message', onMessage)
-  void rebuild()
-})
+onMounted(() => window.addEventListener('message', onMessage))
 onBeforeUnmount(() => window.removeEventListener('message', onMessage))
-watch(
-  () => [props.html, props.path],
-  () => {
-    srcdoc.value = buildSrcdoc(props.html ?? '')
-    void rebuild()
-  },
-)
 </script>
 
 <template>

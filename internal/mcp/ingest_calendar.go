@@ -2,14 +2,13 @@ package mcp
 
 import (
 	"context"
-	"encoding/base64"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/gosidian/gosidian/internal/calendar"
 	"github.com/gosidian/gosidian/internal/vault"
 )
@@ -43,71 +42,60 @@ func calendarIntentOf(project, filename string, req mcp.CallToolRequest) calenda
 // ingestCalendarFromSource reads the .ics of a memory_ingest source and
 // imports it.
 func (s *Server) ingestCalendarFromSource(ctx context.Context, project, fnForExt string, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	var data []byte
-	var consume string
-	var err error
-	dataB64 := req.GetString("data", "")
-	sourcePath := strings.TrimSpace(req.GetString("source_path", ""))
-	bridgeFilename := strings.TrimSpace(req.GetString("bridge_filename", ""))
-	attachment := strings.TrimSpace(req.GetString("attachment", ""))
-	switch {
-	case bridgeFilename != "":
-		staged, pathErr := s.bridgePath(bridgeFilename)
-		if pathErr != nil {
-			return mcp.NewToolResultError(pathErr.Error()), nil
+	in := calendarIntentOf(project, fnForExt, req)
+	tooBig := func(size int64) *mcp.CallToolResult {
+		err := calendar.CheckICSSize(size)
+		if err == nil {
+			return nil
 		}
-		if data, err = os.ReadFile(staged); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return mcp.NewToolResultErrorf("bridge file %q not found in the bridge dir", filepath.Base(bridgeFilename)), nil
-			}
-			return mcp.NewToolResultErrorFromErr("read bridge file", err), nil
+		if _, _, errRes := s.calendarNotePath(ctx, in); errRes != nil {
+			return errRes
 		}
-		consume = staged
-	case sourcePath != "":
-		real, srcErr := s.checkSourceFile(ctx, sourcePath)
-		if srcErr != nil {
-			return mcp.NewToolResultError(srcErr.Error()), nil
-		}
-		if data, err = os.ReadFile(real); err != nil {
-			return mcp.NewToolResultErrorFromErr("read source file", err), nil
-		}
-	case attachment != "":
-		rel, relErr := s.vault.Rel(attachment)
-		if relErr != nil {
-			return mcp.NewToolResultErrorFromErr("invalid attachment path", relErr), nil
-		}
-		tok, errRes := s.authorizeRead(ctx)
-		if errRes != nil {
-			return errRes, nil
-		}
-		if !tok.AllowsPath(rel) {
-			return mcp.NewToolResultErrorf("attachment %q is outside the token's scope", rel), nil
-		}
-		abs, absErr := s.vault.Abs(rel)
-		if absErr != nil {
-			return mcp.NewToolResultErrorFromErr("resolve attachment", absErr), nil
-		}
-		if data, err = os.ReadFile(abs); err != nil {
-			return mcp.NewToolResultErrorf("attachment %q not found", rel), nil
-		}
-	case dataB64 != "":
-		if data, err = base64.StdEncoding.DecodeString(dataB64); err != nil {
-			return mcp.NewToolResultError("invalid base64: " + err.Error()), nil
-		}
-	default:
-		return mcp.NewToolResultError("provide the .ics via bridge_filename, source_path, attachment or data (base64)"), nil
+		return mcp.NewToolResultError(err.Error())
 	}
-	res, errOut := s.importCalendar(ctx, calendarIntentOf(project, fnForExt, req), data)
-	if errOut == nil && res != nil && !res.IsError && consume != "" && !req.GetBool("dry_run", false) {
-		_ = os.Remove(consume)
+	var data []byte
+	var staged string
+	var errRes *mcp.CallToolResult
+	attachment := strings.TrimSpace(req.GetString("attachment", ""))
+	if attachment != "" && !namesServerFile(req) {
+		data, errRes = s.readAttachment(ctx, attachment, tooBig)
+	} else {
+		data, staged, errRes = s.ingestFile(ctx, req, "provide the .ics via bridge_filename, source_path, attachment or data (base64)", tooBig)
+	}
+	if errRes != nil {
+		return errRes, nil
+	}
+	res, errOut := s.importCalendar(ctx, in, data)
+	if errOut == nil && res != nil && !res.IsError && staged != "" && !in.DryRun {
+		_ = os.Remove(staged)
 	}
 	return res, errOut
 }
 
-// importCalendar adds the events of an .ics file to the note: to its first
-// calendar, or to a calendar at its end; a note that does not exist is made,
-// type: calendar.
-func (s *Server) importCalendar(ctx context.Context, in calendarIntent, data []byte) (*mcp.CallToolResult, error) {
+// readAttachment reads an attachment already in the vault, unless tooBig
+// refuses it (ingestFile).
+func (s *Server) readAttachment(ctx context.Context, attachment string, tooBig func(size int64) *mcp.CallToolResult) ([]byte, *mcp.CallToolResult) {
+	tok, errRes := s.authorizeRead(ctx)
+	if errRes != nil {
+		return nil, errRes
+	}
+	rel, abs, errRes := s.attachmentFile(tok, attachment)
+	if errRes != nil {
+		return nil, errRes
+	}
+	if errRes := refuseBig(abs, tooBig); errRes != nil {
+		return nil, errRes
+	}
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return nil, mcp.NewToolResultErrorf("attachment %q not found", rel)
+	}
+	return data, nil
+}
+
+// calendarNotePath is where an .ics import goes, note_path or the file's
+// name in the project, with the token that may write there.
+func (s *Server) calendarNotePath(ctx context.Context, in calendarIntent) (string, *auth.Token, *mcp.CallToolResult) {
 	notePath := in.NotePath
 	if notePath == "" {
 		stem := strings.TrimSuffix(filepath.Base(in.Filename), filepath.Ext(in.Filename))
@@ -121,13 +109,21 @@ func (s *Server) importCalendar(ctx context.Context, in calendarIntent, data []b
 	case "":
 		notePath += ".md"
 	default:
-		return mcp.NewToolResultErrorf("note_path %q: a calendar goes into a .md note", notePath), nil
+		return "", nil, mcp.NewToolResultErrorf("note_path %q: a calendar goes into a .md note", notePath)
 	}
 	rel, err := s.vault.Rel(notePath)
 	if err != nil {
-		return mcp.NewToolResultErrorFromErr("invalid note path", err), nil
+		return "", nil, mcp.NewToolResultErrorFromErr("invalid note path", err)
 	}
 	tok, errRes := s.authorizeWrite(ctx, rel)
+	return rel, tok, errRes
+}
+
+// importCalendar adds the events of an .ics file to the note: to its first
+// calendar, or to a calendar at its end; a note that does not exist is made,
+// type: calendar.
+func (s *Server) importCalendar(ctx context.Context, in calendarIntent, data []byte) (*mcp.CallToolResult, error) {
+	rel, tok, errRes := s.calendarNotePath(ctx, in)
 	if errRes != nil {
 		return errRes, nil
 	}
@@ -153,17 +149,18 @@ func (s *Server) importCalendar(ctx context.Context, in calendarIntent, data []b
 		imp.Block += strings.Count(head, "\n")
 		return imp, nil
 	}
-	var imp *calendar.NoteImport
 	if in.DryRun {
 		var existing *vault.Note
 		if n, err := s.vault.Load(rel); err == nil {
 			existing = n
 		}
-		if imp, err = build(existing); err != nil {
+		imp, err := build(existing)
+		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return mcp.NewToolResultJSON(calendarImportOut(rel, imp, existing == nil, true, ""))
 	}
+	var imp *calendar.NoteImport
 	created := false
 	res, werr := s.writeNote(ctx, tok, noteWrite{
 		rel: rel, mode: writeUpsert, ifMatch: in.IfMatch, schemaCheck: true,

@@ -10,6 +10,134 @@ This file is the single source for per-release notes — each GitHub Release
 pulls its body from the matching section below. There are no separate
 `RELEASE_NOTES_*` files.
 
+## [2.196.0] — 2026-12-24 — "choices"
+
+A choice with named exits in the pipelines, sub-agents for a role of a
+team, a note's images for an agent, faster searches, and less said of
+what a reader cannot read (2.195.1 to 2.196.0). Pull the image and
+restart; nothing to migrate and nothing read again. MCP clients see the
+new words of `memory_get` once they reconnect.
+
+### Added
+- **A choice in a pipeline, with named exits**
+  ([pipelines](docs/pipelines.md#a-choice)): a `choice` node takes the
+  first of its `cases` that is true, or its `default`, and the nodes after
+  it start from an exit, `after: [kind.icons]`; those of the other exits
+  are skipped. An exit that does not exist, or that leads nowhere without
+  `end` saying so, is an error that names the node and the exit. The Runs
+  window, the REST API and `memory_pipelines` say why a step was skipped
+  (`skip`), and the pipeline window draws the choice as a rhombus with its
+  exits, to edit there too.
+- **Comparisons in a pipeline's expressions**: `==` and `!=` between two
+  references, or a reference and a text in quotes, a number, `true`,
+  `false` or `null`. The expressions valid before read the same.
+- **Sub-agents for a role of a team**
+  ([teams of agents](docs/agents.md#sub-agents)): a role, or its profile,
+  names notes `type: agent` in `agents`, and its agent may hand them
+  pieces of its work. A sub-agent has the role's model, at most its tools
+  and MCP token, and the team's and the role's guides; its time and cost
+  count in the role's run. A note that is missing or no agent, or an
+  executor that takes none, stops the run before the agent and says why; a
+  guide that does not fit is left out and the task's report says so. It
+  needs `gosidian-claude` 0.6.0 with its manifest accepted; the map of
+  `gosidian-office` 0.2.0 shows and changes them. Roles without `agents`
+  run as before.
+- **An agent sees a note's images**
+  ([tools](docs/mcp/tools.md#images-of-a-note)): `memory_get` with `media:
+  "images"` returns the text and, after it, the images the note shows as
+  MCP image blocks: JPEG, PNG and GIF, scaled down to 1280 pixels on the
+  longest side, upright, and without the EXIF data, a phone's GPS position
+  included. `images` lists the ones given and the ones left out, with the
+  reason; WebP, HEIC, AVIF and SVG are not converted. The caps are settings
+  ([configuration](docs/configuration.md)): `mcp.images_max`,
+  `images_max_bytes`, `images_max_side` and `images_max_pixels`.
+- **The `rag` template can keep the versions of its chunks**
+  ([pipelines](docs/pipelines.md#versions-of-the-chunks-and-pruning-them)):
+  with `keep_versions: true` in its `pipelines/cut` a paragraph that
+  changes or goes away stays in the archive, `superseded`, with the dates
+  it held, and the bot answers from the others; `prune_after_months`
+  removes them after that many months. The page gives the same two nodes
+  for a pipeline of your own. With `gosidian-database` 0.7.0 the graphs
+  `chunks` and `docs` show the active chunks, and the option `status` the
+  others.
+- **Words left out of the `rag` template's search**: `exclude`, a list in
+  the node `words` of its `pipelines/answer`, for a word every document
+  holds, such as a product's name. The model still reads the question as
+  it is. This and the versions above are off as they come, and a project
+  made before keeps its own notes.
+
+### Changed
+- **Searches are faster**: gosidian cuts every snippet itself, in one pass
+  over the note. On 3,000 notes from 1 KB to 3 MB the 95th percentile of a
+  search goes from 212 to 61 ms with 10 hits and from 586 to 119 with 50;
+  on 3,000 notes under 8 KB the median goes from 1.2 to 1.0 ms and from 2.7
+  to 1.9. The hits, their order and the snippets do not change; only in
+  notes of 256 KB or more a snippet can start a few words off
+  ([benchmark](docs/benchmark.md#the-snippet-in-go-2026-12-24)).
+- **The lists of tasks and handoffs read only what they show**: on 5,600
+  notes the open tasks take 3.8 ms instead of 14.7, a new task 8.6 instead
+  of 24.0, all the handoffs of a project 4.8 instead of 10.4.
+- **The web UI draws less and asks less while it is used**: a card dragged
+  over a board, a canvas moved or zoomed, the marks of the cut view and the
+  picture of a large graph no longer draw again what did not change. An
+  HTML note with images of the vault loads its page once per change, and a
+  window that closes drops the requests it was waiting to make.
+
+### Fixed
+- **A change made from the CLI while the server runs is kept**: the CLI and
+  the server each read a state file, change it and write it whole, and of
+  two changes in the same instant the last one written dropped the other.
+  Of 20 `gosidian plugin accept` at once 6 were kept, and a token revoked
+  with `gosidian token revoke` could come back with the last use the server
+  was recording. The changes to the tokens, the web sessions, the accounts,
+  the projects, the secrets and `plugins.json` now hold a lock among
+  processes, on an empty `<file>.lock` beside it. Not on Windows, nor on a
+  filesystem without locks.
+- **A package import that stops leaves no attachments behind**: when a note
+  could not be written, `memory_ingest` with `as: "package"` took back the
+  notes only. The attachments it created now go too, with their bytes of
+  the quota; a file that was there before stays, as does one a note names.
+- **An attachment sent as base64 `data` follows the attachments' limit
+  only**, not `mcp.max_note_bytes` too, as every other way of uploading.
+- **`memory_ingest` refuses a file too large before it reads it**, not
+  after reading it whole in memory.
+- **The status tag of a handoff follows its status however the tags are
+  written**, in a list on several lines too, whose style, order and comments
+  stay.
+- **Tasks created at the same instant are all created**, each with its own
+  path, and calls at once no longer take an objective past `[agents]
+  max_tasks`.
+- **`memory_gc_attachments` leaves a file uploaded again** between the scan
+  and its removal.
+- **The excerpts of handoffs and skills end on a whole letter** in a text
+  without spaces, such as Chinese.
+
+### Security
+- **Whether a note or a file of an unreadable project exists**: whoever may
+  write a note could learn it, never the content, from a link or an embed
+  to it, in `memory_outlinks`, `memory_lint`, the bootstrap's broken
+  links, `memory_path`, a note moved to another project, and the `media` of
+  an image or table note. These now answer as for one that is not there. An
+  agent held to one project may see more broken links than before, those
+  into projects it cannot read; so may any token for the links into a
+  project hidden from MCP.
+- **The attachments of a project hidden from MCP stay out of the listings**
+  of `memory_list_attachments` and `memory_attachment_info`.
+- **A package's attachments respect the folders a token writes in**: a token
+  held to some folders could put them in the project's `attachments/`. Such
+  a package is now refused, with nothing written.
+- **The names in a handoff are data**: a line break in `from_agent`,
+  `to_agent` or the token's name could write keys of its own in the note's
+  frontmatter.
+- **es-toolkit 1.53.2 in the web UI**: CVE-2026-144776 (high), code
+  injection through the options of `template()`. mermaid brings the library
+  and does not use that function: it was never in the web UI's build.
+- **The rag preset on docling 0.5.12 and images 0.2.10**
+  ([deployment](docs/deployment.md#presets)): transformers 5.25.0
+  (GHSA-p9cj-vqc4-6qf6, high) and GLib 2.88.4-r1 (CVE-2026-58016). Neither
+  plugin runs the code the two are about. gosidian accepts the two new
+  manifests by itself.
+
 ## [2.195.0] — 2026-12-21 — "mentions"
 
 Discussions, continued (2.193.0 to 2.195.0): a woken agent resumes its

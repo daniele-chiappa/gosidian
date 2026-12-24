@@ -3,6 +3,7 @@ package index
 import (
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -366,7 +367,12 @@ func (i *Index) NotesOfType(t, project string) ([]NoteRow, error) {
 // ([[#heading]], see IsSelfLink) and scaffold placeholders in templates
 // ([[{{PROJECT}}/...]], see IsPlaceholder) are unresolved by design too and
 // never count. A suffix is literal text, not empty, matched in any case.
-func (i *Index) MaintenanceCounts(project string, staleBefore int64, excludeSuffixes []string) (brokenLinks, staleCount int, err error) {
+//
+// For a reader who sees only the notes visible lets through (nil, every one),
+// a link that reaches another note counts as one that reaches none
+// (BUG-179): of the project's links, those into other projects are resolved
+// again.
+func (i *Index) MaintenanceCounts(project string, staleBefore int64, excludeSuffixes []string, visible func(path string) bool) (brokenLinks, staleCount int, err error) {
 	like := likeUnder(project)
 
 	// The project's notes first, then their links (CROSS JOIN keeps that
@@ -394,6 +400,18 @@ func (i *Index) MaintenanceCounts(project string, staleBefore int64, excludeSuff
 	if err = i.db.QueryRow(brokenQ, args...).Scan(&brokenLinks); err != nil {
 		return 0, 0, err
 	}
+	if visible != nil {
+		unseen, err := i.unseenLinks(project, visible)
+		if err != nil {
+			return 0, 0, err
+		}
+		for _, target := range unseen {
+			low := strings.ToLower(target)
+			if !slices.ContainsFunc(excludeSuffixes, func(suf string) bool { return strings.HasSuffix(low, strings.ToLower(suf)) }) {
+				brokenLinks++
+			}
+		}
+	}
 
 	if err = i.db.QueryRow(
 		`SELECT COUNT(*) FROM notes n
@@ -403,4 +421,40 @@ func (i *Index) MaintenanceCounts(project string, staleBefore int64, excludeSuff
 		return 0, 0, err
 	}
 	return brokenLinks, staleCount, nil
+}
+
+// unseenLinks returns the targets of the project's links that reach a note
+// only for who sees the notes visible does not let through.
+func (i *Index) unseenLinks(project string, visible func(path string) bool) ([]string, error) {
+	like := likeUnder(project)
+	rows, err := i.db.Query(`SELECT notes.path, links.target, links.target_path
+		 FROM notes CROSS JOIN links ON links.src_id = notes.id
+		 WHERE notes.path LIKE ? ESCAPE '\' AND links.target_path NOT LIKE ? ESCAPE '\'`, like, like)
+	if err != nil {
+		return nil, err
+	}
+	type link struct{ from, target string }
+	var hidden []link
+	for rows.Next() {
+		var l link
+		var path string
+		if err := rows.Scan(&l.from, &l.target, &path); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if !visible(path) && !IsPlaceholder(l.target) {
+			hidden = append(hidden, l)
+		}
+	}
+	rows.Close() // before the resolutions, which take a connection each
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, l := range hidden {
+		if i.ResolveVisible(l.from, l.target, visible) == "" {
+			out = append(out, l.target)
+		}
+	}
+	return out, nil
 }

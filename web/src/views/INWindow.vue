@@ -17,14 +17,12 @@
  * on when the window closes. An upload a reload cut short shows here, and
  * resumes when the same files are chosen again.
  */
-import { computed, inject, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useDebounceFn } from '@vueuse/core'
-import { useWindowsStore, type OpenSpec } from 'plancia'
+import { useDebounced } from '@/composables/useDebounced'
 import { ChevronRight, Cloud, Download, FileArchive, FileText, Folder, FolderUp, Inbox, Play, RefreshCw, RotateCcw, Search, Trash2, EyeOff, FolderInput, Upload } from 'lucide-vue-next'
 import {
   deleteIN,
-  inFileHref,
   IN_STATUSES,
   listIN,
   moveIN,
@@ -38,13 +36,14 @@ import {
   type INSource,
   type INStatus,
 } from '@/api/in'
+import { vaultFileHref } from '@/api/paths'
 import { exportFolder } from '@/api/folders'
 import { listPipelines, type PipelineInfo } from '@/api/pipelines'
 import { errorText } from '@/api/errors'
 import { formatDateTime, formatSize } from '@/api/format'
 import { confirmAction } from '@/composables/useConfirm'
 import { useSSE } from '@/composables/useSSE'
-import { planciaKey } from '@/composables/planciaKey'
+import { planciaKey, useOpenWindow } from '@/composables/planciaKey'
 import { useAccessStore } from '@/stores/access'
 import { useUIStore } from '@/stores/ui'
 import { projectOfPath, useTreeStore } from '@/stores/tree'
@@ -61,8 +60,7 @@ const { t } = useI18n()
 const access = useAccessStore()
 const ui = useUIStore()
 const treeStore = useTreeStore()
-const store = useWindowsStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
+const openWindow = useOpenWindow()
 const sse = useSSE()
 
 const root = computed(() => `${props.project}/IN`)
@@ -453,7 +451,7 @@ async function loadPipelines() {
 // closer than the pause, as a long upload sends, held it back (BUG-146). With
 // as many files as the list shows: it went back to its first page at every
 // upload or run, and a folder scrolled past More lost its place.
-const reload = useDebounceFn(() => load(shownAndAsked()), 200, { maxWait: 2000 })
+const reload = useDebounced(() => load(shownAndAsked()), 200, { maxWait: 2000 })
 sse.on('tree', (p) => {
   if (p.action !== 'in' || p.project !== props.project) return
   void reload()
@@ -461,7 +459,7 @@ sse.on('tree', (p) => {
 
 // The search after a pause in the typing, as the search window does: each
 // key asked the whole list again.
-const searchSoon = useDebounceFn(loadIfChanged, 300)
+const searchSoon = useDebounced(loadIfChanged, 300)
 watch(search, () => void searchSoon())
 watch(status, loadIfChanged)
 // The access of a member arrives after a reload opens the window: what
@@ -825,7 +823,7 @@ onMounted(() => {
           </td>
           <td class="py-1 text-right">
             <a
-              :href="inFileHref(f.path)"
+              :href="vaultFileHref(f.path)"
               class="inline-flex rounded p-0.5 text-text-muted hover:text-text"
               :title="t('tree.menu.download')"
               :aria-label="t('tree.menu.download')"

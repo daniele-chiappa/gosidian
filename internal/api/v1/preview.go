@@ -177,9 +177,9 @@ func (pr previewResolver) resolveFrom(from, target string) string {
 	// p/docs/improvements/IMP-124.md, whose title says more. Backlinks, graph
 	// and lint count such a link, so the preview must not show it dangling
 	// (BUG-090), nor show another note than theirs: from's project comes
-	// first (BUG-169). A note the principal may not see leaves the link to
-	// the titles below.
-	if p := r.deps.Index.Resolve(from, target); p != "" && r.canSee(pr.p, p) {
+	// first (BUG-169). A note the principal may not see is passed over as one
+	// that is not there (BUG-179).
+	if p := r.deps.Index.ResolveVisible(from, target, r.pathsFor(pr.p)); p != "" {
 		return p
 	}
 	// A note inside a folder named target, by its title (the paths were
@@ -222,7 +222,7 @@ func (pr previewResolver) ResolveImage(target string) string {
 	}
 	if path := pr.Resolve(target); path != "" {
 		if note, err := r.deps.Vault.Load(path); err == nil {
-			if ref, kind := r.deps.Vault.MediaRefForNote(note.Path, note.Content); kind == "image" && !ref.Broken {
+			if ref, kind := r.deps.Vault.MediaRefForNote(note.Path, note.Content, r.pathsFor(pr.p)); kind == "image" && !ref.Broken {
 				return ref.URL
 			}
 		}

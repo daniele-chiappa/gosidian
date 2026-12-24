@@ -1,4 +1,5 @@
 import client from './client'
+import type { ListResp } from './listResp'
 import { downloadFile } from './download'
 
 import type { AccessLevel, Visibility } from './access'
@@ -60,11 +61,6 @@ export interface Project {
   links?: { rewritten: number; not_rewritten: number }
 }
 
-export interface ProjectListResponse {
-  items: Project[]
-  total: number
-}
-
 export interface UpdateProjectRequest {
   new_name?: string
   hidden_from_mcp?: boolean
@@ -83,7 +79,7 @@ export interface UpdateProjectRequest {
 }
 
 export async function listProjects(): Promise<Project[]> {
-  const { data } = await client.get<ProjectListResponse>('/projects')
+  const { data } = await client.get<ListResp<Project>>('/projects')
   return data.items
 }
 

@@ -37,8 +37,10 @@ const (
 	Lang     = "team"
 	TeamType = "team"
 	TaskType = "task"
-	// SkillType is the type of the notes a role's skills name.
+	// SkillType is the type of the notes a role's skills name, AgentType
+	// of those its agents do.
 	SkillType = "skill"
+	AgentType = "agent"
 	// ProfileType is the type of a profile's note, ProfileLang the fence
 	// of its block, ProfileFolder where a profile named by its name is
 	// (IMP-233).
@@ -79,7 +81,7 @@ const (
 	maxList       = 50
 	maxRoundsCap  = 50
 	defaultRounds = 5
-	maxSkills     = 20
+	maxSkills     = 20 // and as many agents, the plugins' most
 	maxRooms      = 10
 )
 
@@ -204,6 +206,10 @@ type Role struct {
 	// team's project.
 	Guide  string   `json:"guide,omitempty"`
 	Skills []string `json:"skills,omitempty"`
+	// Agents are notes type: agent its agent may hand work to, as
+	// sub-agents with a context of their own (IMP-244), when its executor
+	// has them. Notes of the team's project too.
+	Agents []string `json:"agents,omitempty"`
 	// Profile is the note of the profile whose fields the role takes where
 	// it writes none (IMP-233); "" for none.
 	Profile string `json:"profile,omitempty"`
@@ -379,6 +385,7 @@ type rawRole struct {
 	Review      bool      `yaml:"review"`
 	Guide       string    `yaml:"guide"`
 	Skills      []string  `yaml:"skills"`
+	Agents      []string  `yaml:"agents"`
 	Tools       *[]string `yaml:"tools"`
 	Profile     string    `yaml:"profile"`
 }
@@ -397,10 +404,11 @@ type rawProfile struct {
 	Review     bool      `yaml:"review"`
 	Guide      string    `yaml:"guide"`
 	Skills     []string  `yaml:"skills"`
+	Agents     []string  `yaml:"agents"`
 	Tools      *[]string `yaml:"tools"`
 }
 
-const profileFields = "agent, run, model, effort, max_turns, max_seconds, max_tokens, access, review, guide, skills, tools"
+const profileFields = "agent, run, model, effort, max_turns, max_seconds, max_tokens, access, review, guide, skills, agents, tools"
 
 type rawTeam struct {
 	Coordinator string `yaml:"coordinator"`
@@ -422,7 +430,7 @@ type rawTeam struct {
 const teamFields = "coordinator, split, budget, max_agents, max_rounds, reopen_on, alert, approvers, guide, rooms, roles"
 
 // roleFields are the fields of a role, as a problem lists them.
-const roleFields = "profile, agent, run, model, effort, max_turns, max_seconds, max_tokens, access, repo, host, paths, forbid, checks, preview, writes, delegates_to, approve, review, guide, skills, tools"
+const roleFields = "profile, agent, run, model, effort, max_turns, max_seconds, max_tokens, access, repo, host, paths, forbid, checks, preview, writes, delegates_to, approve, review, guide, skills, agents, tools"
 
 // Profiles reads the block of the profile note at path, a note of the
 // team's project (ProfilesFrom).
@@ -677,6 +685,9 @@ func parseRoles(n *yaml.Node, project string, profiles Profiles) ([]Role, []Prob
 		}
 		if ro.Skills, err = projectNotes(rr.Skills, project); err != nil {
 			bad("skills: %v", err)
+		}
+		if ro.Agents, err = projectNotes(rr.Agents, project); err != nil {
+			bad("agents: %v", err)
 		}
 		if rr.Tools != nil {
 			if ro.Tools, err = cleanTools(*rr.Tools); err != nil {

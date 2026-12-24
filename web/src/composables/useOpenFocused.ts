@@ -14,8 +14,8 @@
  * An open with `focus: false` leaves the focus alone, and so do the windows
  * the address or the browser brings back at load, which the plancia opens
  * from its store; a view that takes the focus itself (a new note, in its
- * editor: props.editorFocus) is left to it. AppShell provides it as
- * 'openWindow', the key the views inject; the shell's own gestures call it
+ * editor: props.editorFocus) is left to it. AppShell provides it, and the
+ * views take it with useOpenWindow (planciaKey); the shell's own gestures call it
  * directly.
  */
 import { provide } from 'vue'

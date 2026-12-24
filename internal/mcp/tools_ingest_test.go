@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gosidian/gosidian/internal/auth"
@@ -285,6 +289,77 @@ func TestFormatOff_MessagesNameTheInstanceConfig(t *testing.T) {
 			if strings.Contains(c.msg, wrong) {
 				t.Errorf("%s: the message speaks of %q: %s", c.name, wrong, c.msg)
 			}
+		}
+	}
+}
+
+// A file on the server past what a note, or a calendar, may be is refused
+// by its size, not after it is read whole in memory.
+func TestIngest_BigFileIsNotRead(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	s.SetWriteLimits(100, 1<<20)
+	bridge := t.TempDir()
+	s.SetBridgeDir(bridge)
+	const size = 200 << 20
+	for name, want := range map[string]string{
+		"big.md":  "note size 209715200 exceeds limit of 1048576 bytes",
+		"big.ics": "the file is 209715200 bytes, at most 10485760",
+	} {
+		file := filepath.Join(bridge, name)
+		if err := os.WriteFile(file, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(file, size); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range []map[string]any{{"bridge_filename": name}, {"source_path": file}} {
+			args["project"] = "p"
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			msg := expectError(t, mustRes(s.handleIngest(context.Background(), call(args))))
+			runtime.ReadMemStats(&after)
+			if !strings.Contains(msg, want) {
+				t.Errorf("%v: %q", args, msg)
+			}
+			if got := after.TotalAlloc - before.TotalAlloc; got > size/4 {
+				t.Errorf("%v: %d MiB allocated", args, got>>20)
+			}
+			reader := &auth.Token{ID: "r", Name: "r", Project: "p", Scopes: []string{auth.ScopeRead}}
+			if msg := expectError(t, mustRes(s.handleIngest(ctxWithToken(reader), call(args)))); msg != "token lacks write scope" {
+				t.Errorf("%v, a reader: %q", args, msg)
+			}
+		}
+	}
+}
+
+// Of many files ingested at once to the same note one creates it, and the
+// others are told that it exists: no file is lost over another.
+func TestIngest_SamePathConcurrently(t *testing.T) {
+	s, ctx := newScopedServer(t, "", []string{auth.ScopeRead, auth.ScopeWrite})
+	s.vault.SetTableNotes(true)
+	for _, c := range []struct{ file, path, body string }{
+		{"in.md", "p/in.md", "# In\n\nfile %d\n"},
+		{"log.csv", "p/log.md", "a,b\n1,%d\n"},
+	} {
+		var wg sync.WaitGroup
+		var made atomic.Int32
+		for i := range 12 {
+			wg.Go(func() {
+				res, err := s.handleIngest(ctx, call(map[string]any{"project": "p", "filename": c.file, "note_path": c.path,
+					"data": b64(fmt.Sprintf(c.body, i))}))
+				switch {
+				case err != nil:
+					t.Error(err)
+				case !res.IsError:
+					made.Add(1)
+				case !strings.Contains(res.Content[0].(mcplib.TextContent).Text, "exists"):
+					t.Errorf("%s: %+v", c.file, res.Content)
+				}
+			})
+		}
+		wg.Wait()
+		if made.Load() != 1 {
+			t.Errorf("%s: %d ingests created %s, want 1", c.file, made.Load(), c.path)
 		}
 	}
 }

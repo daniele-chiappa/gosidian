@@ -47,7 +47,21 @@
           }
         },
         "mcp": {"enum": ["none", "read", "write"], "default": "none", "description": "gosidian's MCP for the call, with a token of the run's project."},
-        "session": {"type": "string", "description": "Keep the agent's session: new, or the id of a session an earlier step of the project kept (output session.id), which the step resumes; one that is not there any more starts a new one. Only a plugin whose input_schema lists it."}
+        "session": {"type": "string", "description": "Keep the agent's session: new, or the id of a session an earlier step of the project kept (output session.id), which the step resumes; one that is not there any more starts a new one. Only a plugin whose input_schema lists it."},
+        "agents": {
+          "type": "array",
+          "description": "The sub-agents the agent may hand work to, within the step's tools, model and limits. Only a plugin whose input_schema lists it.",
+          "items": {
+            "type": "object",
+            "required": ["name", "description", "prompt"],
+            "properties": {
+              "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"},
+              "description": {"type": "string", "description": "When to use it: the agent chooses by it."},
+              "prompt": {"type": "string", "description": "Its system prompt."},
+              "tools": {"type": "array", "items": {"type": "string"}, "description": "Of the step's tools, those it may use; none given: all."}
+            }
+          }
+        }
       }
     },
     "output": {
@@ -87,6 +101,19 @@
           }
         },
         "executor": {"type": "object", "properties": {"plugin": {"type": "string"}, "version": {"type": "string"}}},
+        "agents": {
+          "type": "array",
+          "description": "The step's sub-agents, with the setting agents.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {"type": "string"},
+              "tools": {"type": "array", "items": {"type": "string"}},
+              "left_out": {"type": "array", "items": {"type": "string"}, "description": "The tools it names that the step does not have."},
+              "calls": {"type": "integer", "description": "How many times it was started."}
+            }
+          }
+        },
         "session": {
           "type": "object",
           "description": "The step's session, with the setting session.",

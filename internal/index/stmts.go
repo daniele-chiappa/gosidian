@@ -11,10 +11,10 @@ import (
 // CPU (IMP-185); a search's own reads, the vocabulary and the structure of
 // its candidates, a tenth of a search. Only texts from a bounded set come
 // here: the constants of the writes, of link resolution and of those reads
-// (the snippets of a search's long hits among them), and the few shapes
-// built from them (inboundQuery for a number of keys, syncAuthorFields for a
-// path or all, a search's pool for a number of projects in or out), never
-// the text of a user's query, which would grow it without end.
+// (the bodies of a search's hits among them), and the few shapes built from
+// them (inboundQuery for a number of keys, syncAuthorFields for a path or
+// all, a search's pool for a number of projects in or out), never the text of
+// a user's query, which would grow it without end.
 type stmtCache struct {
 	db *sql.DB
 	mu sync.Mutex

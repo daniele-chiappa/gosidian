@@ -56,7 +56,7 @@ func TestCreateTableNote_Success(t *testing.T) {
 		t.Errorf("body missing caption/columns/rows summary:\n%s", body)
 	}
 	// The note resolves as a (non-broken) table note end-to-end.
-	ref, kind := s.vault.MediaRefForNote(note.Path, note.Content)
+	ref, kind := s.vault.MediaRefForNote(note.Path, note.Content, nil)
 	if kind != "table" || ref.Broken || ref.MIME != "text/csv" {
 		t.Errorf("table ref not resolved: kind=%q ref=%+v", kind, ref)
 	}

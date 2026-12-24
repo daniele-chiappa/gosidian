@@ -1,4 +1,5 @@
 import client from './client'
+import type { ListResp } from './listResp'
 
 export interface HistoryEntry {
   sha: string
@@ -76,16 +77,10 @@ export interface Versions {
   can_admin: boolean
 }
 
-interface ListResp {
-  items: HistoryEntry[]
-  total: number
-  limit: number
-}
-
 const notePath = (path: string) => `/notes/${encodeURIComponent(path)}`
 
 export async function getHistory(path: string, limit = 50): Promise<HistoryEntry[]> {
-  const { data } = await client.get<ListResp>(`${notePath(path)}/history`, { params: { limit } })
+  const { data } = await client.get<ListResp<HistoryEntry>>(`${notePath(path)}/history`, { params: { limit } })
   return data.items
 }
 

@@ -1,4 +1,4 @@
-import { isHttpError } from '@/api/httpError'
+import { serverError } from '@/api/errors'
 import { createNote, type CanvasData } from '@/api/notes'
 
 // An Obsidian canvas made a diagram note (IMP-169, F3): the canvas stays as
@@ -32,7 +32,7 @@ export async function convertCanvas(
       await createNote(p, content)
       return { path: p, warnings: r.warnings }
     } catch (e) {
-      if (!(isHttpError(e) && e.response?.status === 409)) throw e
+      if (serverError(e).status !== 409) throw e
     }
   }
   throw new Error(`${candidates[candidates.length - 1]} exists already`)

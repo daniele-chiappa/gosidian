@@ -15,12 +15,12 @@
  */
 import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useDebounceFn } from '@vueuse/core'
-import { isHttpError } from '@/api/httpError'
+import { useDebounced } from '@/composables/useDebounced'
 import { ImagePlus } from 'lucide-vue-next'
-import { vaultFileHref, type Piece } from '@/api/layouts'
+import type { Piece } from '@/api/layouts'
+import { vaultFileHref } from '@/api/paths'
 import { renderPreviewData } from '@/api/preview'
-import { errorText } from '@/api/errors'
+import { errorText, serverError } from '@/api/errors'
 import { confirmAction } from '@/composables/useConfirm'
 import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 import MarkdownPreview from '@/components/domain/MarkdownPreview.vue'
@@ -91,7 +91,7 @@ const canSave = computed(() => !props.readonly && dirty.value && !saving.value &
 // Only the last preview asked is drawn: an older one landing after it
 // showed text already replaced.
 let previewGen = 0
-const renderPreview = useDebounceFn(async () => {
+const renderPreview = useDebounced(async () => {
   if (image.value) return
   const mine = ++previewGen
   try {
@@ -124,7 +124,7 @@ async function save() {
     await props.write(current.value, written.value)
     emit('close')
   } catch (e) {
-    changed.value = isHttpError(e) && e.response?.status === 409
+    changed.value = serverError(e).status === 409
     error.value = changed.value ? t('plugin_app.piece_changed') : errorText(e, t, t('plugin_app.piece_failed'))
   } finally {
     saving.value = false

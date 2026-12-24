@@ -1,4 +1,5 @@
 import client from './client'
+import type { ListResp } from './listResp'
 import type { GrantLevel, ProjectMember } from './projects'
 import type { Visibility } from './access'
 
@@ -21,11 +22,6 @@ export interface TeamUser {
 export interface TeamGrant {
   project: string
   level: GrantLevel
-}
-
-interface ListResp<T> {
-  items: T[]
-  total: number
 }
 
 // --- Admin → Teams (owner-only) ---

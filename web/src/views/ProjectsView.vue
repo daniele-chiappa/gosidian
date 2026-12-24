@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { nextTick, onMounted, ref, inject, watch } from 'vue'
+import { nextTick, onMounted, ref, watch } from 'vue'
 import {
   listProjects,
   createProject,
@@ -15,11 +15,11 @@ import { useTreeStore } from '@/stores/tree'
 import { useAuthStore } from '@/stores/auth'
 import { useAccessStore } from '@/stores/access'
 import { useUIStore } from '@/stores/ui'
-import { useWindowsStore, type OpenSpec } from 'plancia'
 import { Lock, Globe, Users } from 'lucide-vue-next'
 import { errorText } from '@/api/errors'
 import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 import { askText, confirmAction } from '@/composables/useConfirm'
+import { useOpenWindow } from '@/composables/planciaKey'
 
 const { t, te } = useI18n()
 
@@ -40,8 +40,7 @@ const treeStore = useTreeStore()
 const auth = useAuthStore()
 const access = useAccessStore()
 const ui = useUIStore()
-const store = useWindowsStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
+const openWindow = useOpenWindow()
 
 // Master switches: use_anchors/use_globals only take effect when the server
 // master switch is on. We surface them so the toggles can flag "no effect yet".

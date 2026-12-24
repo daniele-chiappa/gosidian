@@ -179,6 +179,34 @@ describe('PipelinesView (IMP-166)', () => {
     expect(steps.text()).toContain('"path": "x"')
   })
 
+  it('says which exit a choice took, and why the others’ steps were skipped (IMP-187)', async () => {
+    vi.mocked(getRun).mockResolvedValue({
+      run: run({ id: 'r1', status: 'done' }),
+      steps: [
+        { name: 'kind', use: 'choice', status: 'done', output: { exit: 'icons' } },
+        { name: 'small', use: 'note.write', status: 'done' },
+        { name: 'large', use: 'note.write', status: 'skipped', skip: { reason: 'exit', choice: 'kind', taken: 'icons', after: ['kind.photos'] } },
+        { name: 'tail', use: 'note.write', status: 'skipped', skip: { reason: 'after', after: ['large'] } },
+        { name: 'extra', use: 'note.write', status: 'skipped', skip: { reason: 'condition' } },
+      ],
+    })
+    const w = mount(PipelinesView, { global: { plugins: [i18n()] } })
+    await flushPromises()
+    await w.find('[data-runs] button[aria-expanded]').trigger('click')
+    const notes = [
+      'exit taken: icons',
+      'kind took the exit icons, this node starts from kind.photos',
+      'all it waits for was skipped: large',
+      'its own condition (when or unless) skipped it',
+    ]
+    await vi.waitFor(() => expect(w.findAll('[data-step-note]').map((n) => n.text())).toEqual(notes), { timeout: 10000 })
+    // The drawing says the same beside its nodes.
+    await vi.waitFor(() => expect(w.find('.stand-in').exists()).toBe(true), { timeout: 10000 })
+    const drawn = JSON.parse(w.find('.stand-in').attributes('data-run')!) as { steps: Record<string, { status: string; note?: string }> }
+    expect(drawn.steps.large).toMatchObject({ status: 'skipped', note: notes[1] })
+    expect(drawn.steps.small!.note).toBe('')
+  })
+
   it("shows the steps of the run opened last, not those of the one before that came late", async () => {
     let releaseOld: (d: Awaited<ReturnType<typeof getRun>>) => void = () => {}
     vi.mocked(getRun)

@@ -28,7 +28,7 @@ func (s *Server) registerGraphTools() {
 	), s.handleHubs)
 
 	s.impl.AddTool(mcp.NewTool("memory_path",
-		mcp.WithDescription("Find the shortest path between two notes over the undirected wikilink graph (resolved links only). Returns the ordered list of note paths from `from` to `to`, inclusive of both endpoints, or path:[] with found:false when they are not connected. Both endpoints must be inside the token's scope; if the shortest path traverses a note outside the caller's scope the call reports no reachable path rather than leaking foreign paths."),
+		mcp.WithDescription("Find the shortest path between two notes over the undirected wikilink graph (resolved links only). Returns the ordered list of note paths from `from` to `to`, inclusive of both endpoints, or path:[] with found:false when they are not connected. Both endpoints must be inside the token's scope, and the path goes only through notes inside it."),
 		mcp.WithString("from", mcp.Required(), mcp.Description("Vault-relative path of the source note.")),
 		mcp.WithString("to", mcp.Required(), mcp.Description("Vault-relative path of the target note.")),
 		mcp.WithNumber("max_depth", mcp.Description("Maximum number of hops to search (default 6, max 20). Caps the BFS so a query on a large vault stays cheap.")),
@@ -90,18 +90,12 @@ func (s *Server) handlePath(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 
 	maxDepth := clampedArg(ctx, req, "max_depth", 6, 20)
 
-	path, err := s.index.BFSPath(from, to, maxDepth)
+	// Only through the notes the caller sees: outside its scope, or in a
+	// project hidden from MCP, there is none.
+	hidden := s.hiddenPaths()
+	path, err := s.index.BFSPath(from, to, maxDepth, func(p string) bool { return tok.AllowsPath(p) && !hidden(p) })
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("path search failed", err), nil
-	}
-	// A path that crosses a note outside the caller's scope (or a hidden
-	// project) must not leak those paths: report it as unreachable instead.
-	hidden := s.hiddenPaths()
-	for _, p := range path {
-		if !tok.AllowsPath(p) || hidden(p) {
-			path = nil
-			break
-		}
 	}
 	return mcp.NewToolResultJSON(map[string]any{
 		"from":  from,

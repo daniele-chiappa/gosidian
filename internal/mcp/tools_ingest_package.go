@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
@@ -142,7 +143,8 @@ type packageNoteResult struct {
 
 // importPackage checks a read package and writes it, all or nothing: every
 // note is checked first (path, access, size, a note already there without
-// overwrite), and a write that fails midway takes back the ones done. It
+// overwrite), and a write that fails midway takes back the ones done, and
+// the attachments the import created. It
 // takes one place in the write rate, none when the ingestion took it
 // already (writeCharge: the upload of a ticket).
 func (s *Server) importPackage(ctx context.Context, in packageIntent, entries []pkgimport.Entry, skipped []pkgimport.Skipped) (*mcp.CallToolResult, error) {
@@ -215,6 +217,13 @@ func (s *Server) importPackage(ctx context.Context, in packageIntent, entries []
 			}
 		}
 	}
+	if len(plan.Attachments) > 0 {
+		// They go to the project's attachments/, outside dest: the upload
+		// tools ask the same of a token that writes in some folders only.
+		if _, errRes := s.authorizeWrite(ctx, plan.Attachments[0].Path); errRes != nil {
+			return errRes, nil
+		}
+	}
 	unresolved := 0
 	for _, n := range notes {
 		unresolved += len(n.Unresolved)
@@ -271,11 +280,20 @@ func (s *Server) importPackage(ctx context.Context, in packageIntent, entries []
 	if _, refusal := s.reserveUpload(tok, freshBytes); refusal != nil {
 		return mcp.NewToolResultError("package not imported, nothing written: " + refusal.Error()), nil
 	}
+	// Deferred before the notes' locks, so it runs once they are let go.
+	var created []gcOrphan
+	imported := false
+	defer func() {
+		if !imported {
+			s.takeBackAttachments(ctx, tok, created)
+		}
+	}()
 	for _, i := range fresh {
 		a := plan.Attachments[i]
 		// Locked until the record: git sync leaves the file for the
 		// commit after it (BUG-148).
 		unlock := s.vault.LockPath(a.Path)
+		uploadedMeanwhile := s.vault.Exists(a.Path)
 		if err := s.vault.SaveAttachment(a.Path, a.Data, attach.ExtSet()); err != nil {
 			unlock()
 			// The bytes not written go back to the quota.
@@ -284,6 +302,11 @@ func (s *Server) importPackage(ctx context.Context, in packageIntent, entries []
 		}
 		freshBytes -= int64(len(a.Data))
 		s.auditWrite(ctx, audit.ActionUploadAttachment, a.Path, "", int64(len(a.Data)))
+		if abs, err := s.vault.Abs(a.Path); err == nil && !uploadedMeanwhile {
+			if fi, err := os.Stat(abs); err == nil {
+				created = append(created, gcOrphan{Path: a.Path, Size: fi.Size(), modTime: fi.ModTime()})
+			}
+		}
 		unlock()
 	}
 	type done struct {
@@ -329,6 +352,7 @@ func (s *Server) importPackage(ctx context.Context, in packageIntent, entries []
 		written = append(written, d)
 		notes[i].Created, notes[i].Exists = d.created, false
 	}
+	imported = true
 	for i, d := range written {
 		action, change := audit.ActionCreate, "create"
 		if !d.created {
@@ -352,6 +376,38 @@ func (s *Server) importPackage(ctx context.Context, in packageIntent, entries []
 		out["hint"] = "some relative links name files that are not in the package: they were left as written (see unresolved on each note)"
 	}
 	return mcp.NewToolResultJSON(out)
+}
+
+// takeBackAttachments removes the attachments an import that stopped had
+// created, and gives their bytes back to the quota (BUG-180). They skip the
+// trash, as the notes taken back do. One that a file of the vault names
+// stays, whether the note is one the import could not take back or somebody
+// else's, as does one uploaded again since (removeOrphan).
+func (s *Server) takeBackAttachments(ctx context.Context, tok *auth.Token, created []gcOrphan) {
+	if len(created) == 0 {
+		return
+	}
+	names := make([]string, len(created))
+	for i, a := range created {
+		names[i] = path.Base(a.Path)
+	}
+	unnamed, err := s.vault.Unreferenced(names, s.git.ValidTexts)
+	if err != nil {
+		slog.Warn("mcp.package: the attachments of a stopped import stay: their references cannot be read", "error", err)
+		return
+	}
+	for i := range created {
+		a := &created[i]
+		if !unnamed[path.Base(a.Path)] {
+			continue
+		}
+		switch err := s.removeOrphan(ctx, a, nil); {
+		case err == nil:
+			s.uploadQuota.Refund(uploadKey(tok), a.Size)
+		case !errors.Is(err, errUploadedAgain):
+			slog.Warn("mcp.package: an attachment of a stopped import stays", "path", a.Path, "error", err)
+		}
+	}
 }
 
 func firstN(xs []string, n int) []string {

@@ -12,6 +12,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { MediaRef } from '@/api/notes'
+import { formatSize } from '@/api/format'
 import MarkdownPreview from './MarkdownPreview.vue'
 
 const { t } = useI18n()
@@ -23,19 +24,11 @@ const props = defineProps<{
   notePath: string
 }>()
 
-const sizeLabel = computed(() => {
-  const n = props.media.size
-  if (!n) return ''
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`
-})
-
 // Metadata line under the image: path · mime · size, omitting empty parts.
 const metaLabel = computed(() => {
   const parts = [props.media.path]
   if (props.media.mime) parts.push(props.media.mime)
-  if (sizeLabel.value) parts.push(sizeLabel.value)
+  if (props.media.size) parts.push(formatSize(props.media.size))
   return parts.join(' · ')
 })
 </script>

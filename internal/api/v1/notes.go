@@ -339,7 +339,7 @@ func (r *Router) createNote(w http.ResponseWriter, req *http.Request) {
 	r.publishNoteEvent(events.TopicTree, clean, "create", note)
 
 	w.Header().Set("ETag", quoteETag(note.ETag()))
-	WriteJSON(w, http.StatusCreated, r.toNoteResponse(note))
+	WriteJSON(w, http.StatusCreated, r.toNoteResponse(req, note))
 }
 
 // readNote handles GET /notes/{path...}. The ETag header carries the
@@ -383,7 +383,7 @@ func (r *Router) readNote(w http.ResponseWriter, req *http.Request, rel string) 
 	// only place the bytes are embedded into the markup. No 304 fast-path here:
 	// the inlined body differs from the bare note the etag stamps.
 	if req.URL.Query().Has("inline") {
-		resp := r.toNoteResponse(note)
+		resp := r.toNoteResponse(req, note)
 		resp.Content = r.inlineImages(rel, resp.Content, resp.Format, p)
 		resp.Valid = valid
 		WriteJSON(w, http.StatusOK, resp)
@@ -397,7 +397,7 @@ func (r *Router) readNote(w http.ResponseWriter, req *http.Request, rel string) 
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	resp := r.toNoteResponse(note)
+	resp := r.toNoteResponse(req, note)
 	resp.Valid = valid
 	WriteJSON(w, http.StatusOK, resp)
 }
@@ -498,7 +498,7 @@ func (r *Router) updateNote(w http.ResponseWriter, req *http.Request, rel string
 	r.publishNoteEvent(events.TopicNote, rel, "update", fresh)
 
 	w.Header().Set("ETag", quoteETag(fresh.ETag()))
-	resp := r.toNoteResponse(fresh)
+	resp := r.toNoteResponse(req, fresh)
 	resp.Valid = r.validOf(rel, fresh.Content)
 	WriteJSON(w, http.StatusOK, resp)
 }
@@ -611,7 +611,8 @@ func (r *Router) publishNoteEvent(topic events.Topic, path, action string, fresh
 // Router method (not a free function) so it can resolve the image overlay for
 // media notes via the vault — populated only when the media_notes feature is on
 // and the note declares type:image (ADR-013), otherwise Kind/Media stay empty.
-func (r *Router) toNoteResponse(n *vault.Note) noteResponse {
+// The overlay is the one of the account that asks.
+func (r *Router) toNoteResponse(req *http.Request, n *vault.Note) noteResponse {
 	resp := noteResponse{
 		Path:    n.Path,
 		Title:   n.DisplayTitle(),
@@ -621,7 +622,8 @@ func (r *Router) toNoteResponse(n *vault.Note) noteResponse {
 		Size:    n.Size,
 		ModTime: n.ModTime.UTC().Format(rfc3339Z),
 	}
-	if ref, kind := r.deps.Vault.MediaRefForNote(n.Path, n.Content); kind != "" {
+	visible := r.pathsFor(principalFromContext(req))
+	if ref, kind := r.deps.Vault.MediaRefForNote(n.Path, n.Content, visible); kind != "" {
 		resp.Kind = kind
 		resp.Media = ref
 	}

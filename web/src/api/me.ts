@@ -1,4 +1,5 @@
 import client from './client'
+import type { ListResp } from './listResp'
 import type { MCPToken, MCPTokenCreated } from './admin'
 
 /** Self-service MCP tokens: owned by the signed-in account and narrowed on
@@ -17,11 +18,6 @@ export interface CreateMyTokenRequest {
   /** The account's current password (IMP-088): a token outlives the
    *  session that mints it. */
   password: string
-}
-
-interface ListResp<T> {
-  items: T[]
-  total: number
 }
 
 export async function listMyTokens(): Promise<MCPToken[]> {

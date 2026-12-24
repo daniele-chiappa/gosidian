@@ -1,0 +1,27 @@
+{
+  "pipeline": {
+    "exits": "Exits",
+    "exit_case": "Case {n}",
+    "exit_fallback": "When no case is true",
+    "exit_taken": "taken in this run",
+    "exit_name": "Name of the exit",
+    "exit_when": "Condition",
+    "exit_up": "Try earlier",
+    "exit_down": "Try later",
+    "exit_remove": "Remove the exit",
+    "exit_in_use": "Nodes start from this exit: take them off it first",
+    "exit_leads": "Leads to",
+    "exit_ends": "nothing: the run ends there",
+    "exit_to": "Choose a node",
+    "exit_connect": "Join",
+    "add_exit": "Add an exit",
+    "add_fallback": "Add the default exit",
+    "exits_hint": "The first case that is true gives the exit; the nodes of the others are skipped.",
+    "took": "exit taken: {exit}",
+    "skipped": {
+      "exit": "{choice} took the exit {taken}, this node starts from {after}",
+      "after": "all it waits for was skipped: {after}",
+      "condition": "its own condition (when or unless) skipped it"
+    }
+  }
+}

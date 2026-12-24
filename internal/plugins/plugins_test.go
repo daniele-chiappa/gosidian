@@ -821,7 +821,8 @@ func agentPlugin(t *testing.T, tokens *fakeRunTokens) *httptest.Server {
 			"name": "coder", "version": "1.0", "gosidian": 1,
 			"nodes": []any{map[string]any{"name": "run", "tool": "run", "contract": ContractAgentRun, "mcp": true,
 				"input_schema": map[string]any{"type": "object", "properties": map[string]any{"prompt": map[string]any{"type": "string"},
-					"repo": map[string]any{"type": "object", "properties": map[string]any{"resume": map[string]any{"type": "boolean"}}}}}}},
+					"tools": map[string]any{"type": "array", "items": map[string]any{"enum": []string{"Read", "Grep"}}},
+					"repo":  map[string]any{"type": "object", "properties": map[string]any{"resume": map[string]any{"type": "boolean"}}}}}}},
 			"permissions": map[string]any{"files": false, "network": []string{"gosidian"}, "mcp": []string{"read"}},
 		})
 		return mcp.NewToolResultText(string(b)), nil
@@ -861,6 +862,10 @@ func TestNode_MCPToken(t *testing.T) {
 	takes := typ.(interface{ Takes(path ...string) bool }).Takes
 	if !takes("repo", "resume") || !takes("prompt") || takes("repo", "from") || takes("access") {
 		t.Errorf("takes: repo.resume %v, prompt %v, repo.from %v, access %v", takes("repo", "resume"), takes("prompt"), takes("repo", "from"), takes("access"))
+	}
+	values := typ.(interface{ Values(path ...string) []string }).Values
+	if got := values("tools"); strings.Join(got, " ") != "Read Grep" || values("prompt") != nil || values("access") != nil {
+		t.Errorf("values: tools %v, prompt %v, access %v", got, values("prompt"), values("access"))
 	}
 	e, host := newEngine(t, reg)
 	host.mu.Lock()

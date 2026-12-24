@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gosidian/gosidian/internal/attach"
 	"github.com/gosidian/gosidian/internal/audit"
 	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/gosidian/gosidian/internal/gitsync"
@@ -378,7 +379,7 @@ func (s *Server) afterChoice(ctx context.Context, rel, tag string, out map[strin
 		v, err := s.git.TagVersion(rel, tag, versionMaxBytes)
 		var restored []string
 		if err == nil {
-			restored, err = s.git.RestoreFiles(v, s.vault, allowedExtSet())
+			restored, err = s.git.RestoreFiles(v, s.vault, attach.ExtSet())
 		}
 		if len(restored) > 0 {
 			out["restored"] = restored

@@ -66,7 +66,7 @@ func roleOutput(r fleet.Role) map[string]any {
 		"max_turns": r.MaxTurns, "max_seconds": r.MaxSeconds, "max_tokens": r.MaxTokens, "access": r.Access, "repo": r.Repo, "host": r.Host,
 		"paths": nonNil(r.Paths), "forbid": nonNil(r.Forbid), "checks": r.Checks, "writes": nonNil(r.Writes),
 		"preview": r.Preview, "delegates_to": nonNil(r.DelegatesTo), "approve": r.Approve, "review": r.Review,
-		"guide": r.Guide, "skills": nonNil(r.Skills), "tools": toolsOutput(r.Tools)}
+		"guide": r.Guide, "skills": nonNil(r.Skills), "agents": nonNil(r.Agents), "tools": toolsOutput(r.Tools)}
 }
 
 // toolsOutput is a role's tools for a node's output: nil (every plugin of
@@ -113,51 +113,74 @@ func (env *Env) AgentPrompt(link string) (string, error) {
 	return untitled(nd.Body), nil
 }
 
+// readNote reads a note of the run's project (ReadNoteFunc).
+func (env *Env) readNote(p string) (NoteData, error) {
+	return env.Engine.host.ReadNote(env.Project, p)
+}
+
+// readRoleNote reads with read a note role names, with a title; what says
+// which one in an error, typ the type it must have, "" for any.
+func readRoleNote(read ReadNoteFunc, role fleet.Role, what, p, typ string) (NoteData, error) {
+	nd, err := read(p)
+	switch {
+	case errors.Is(err, ErrNoNote):
+		return nd, fmt.Errorf("role %s: %s %s is no note of the project", role.Name, what, p)
+	case err != nil:
+		return nd, fmt.Errorf("role %s: %s %s: %w", role.Name, what, p, err)
+	case typ != "" && !parser.HasType(parser.FrontmatterRawForPath(nd.Path, nd.Raw), typ):
+		return nd, fmt.Errorf("role %s: %s %s is no note type: %s", role.Name, what, p, typ)
+	}
+	if nd.Title = strings.TrimSpace(nd.Title); nd.Title == "" {
+		nd.Title = strings.TrimSuffix(path.Base(p), ".md")
+	}
+	return nd, nil
+}
+
+// guideOf is the guide at p as a prompt holds it: whole, under a heading of
+// its own.
+func guideOf(p string, nd NoteData) promptGuide {
+	return promptGuide{title: nd.Title, path: p, text: strings.TrimSpace(fmt.Sprintf("# Guide: %s (%s)\n\n%s", nd.Title, p, untitled(nd.Body)))}
+}
+
 // withPromptNotes adds to system, the prompt of a role's agent, the guides
 // and the skills of the role (IMP-233), each whole under a heading of its
-// own, within [agents] max_prompt_notes: a role over it does not run.
-func (env *Env) withPromptNotes(system string, team fleet.Team, role fleet.Role) (string, error) {
+// own, within [agents] max_prompt_notes: a role over it does not run. It
+// gives the guides too, for the role's sub-agents.
+func (env *Env) withPromptNotes(system string, team fleet.Team, role fleet.Role) (string, []promptGuide, error) {
 	notes := team.PromptNotes(role)
 	if len(notes) == 0 {
-		return system, nil
+		return system, nil, nil
 	}
-	var b strings.Builder
+	var parts []string
+	var guides []promptGuide
 	for _, n := range notes {
-		nd, err := env.Engine.host.ReadNote(env.Project, n.Path)
-		what := "guide"
+		what, typ := "guide", ""
 		if n.Skill {
-			what = "skill"
+			what, typ = "skill", fleet.SkillType
 		}
-		if errors.Is(err, ErrNoNote) {
-			return "", fmt.Errorf("role %s: %s %s is no note of the project", role.Name, what, n.Path)
-		} else if err != nil {
-			return "", fmt.Errorf("role %s: %s %s: %w", role.Name, what, n.Path, err)
+		nd, err := readRoleNote(env.readNote, role, what, n.Path, typ)
+		if err != nil {
+			return "", nil, err
 		}
-		title := strings.TrimSpace(nd.Title)
-		if title == "" {
-			title = strings.TrimSuffix(path.Base(n.Path), ".md")
+		if !n.Skill {
+			g := guideOf(n.Path, nd)
+			guides, parts = append(guides, g), append(parts, g.text)
+			continue
 		}
-		if n.Skill {
-			if !parser.HasType(parser.FrontmatterRawForPath(nd.Path, nd.Raw), fleet.SkillType) {
-				return "", fmt.Errorf("role %s: skill %s is no note type: skill", role.Name, n.Path)
-			}
-			fmt.Fprintf(&b, "\n\n# Skill: %s (%s)\n\n", title, n.Path)
-			if d, _ := nd.Frontmatter["description"].(string); strings.TrimSpace(d) != "" {
-				b.WriteString(strings.TrimSpace(d) + "\n\n")
-			}
-		} else {
-			fmt.Fprintf(&b, "\n\n# Guide: %s (%s)\n\n", title, n.Path)
+		skill := fmt.Sprintf("# Skill: %s (%s)\n\n", nd.Title, n.Path)
+		if d, _ := nd.Frontmatter["description"].(string); strings.TrimSpace(d) != "" {
+			skill += strings.TrimSpace(d) + "\n\n"
 		}
-		b.WriteString(untitled(nd.Body))
+		parts = append(parts, strings.TrimSpace(skill+untitled(nd.Body)))
 	}
-	added := strings.TrimSpace(b.String())
+	added := strings.Join(parts, "\n\n")
 	if most := env.Engine.cfg.Tasks.maxPromptNotes(); len(added) > most {
-		return "", fmt.Errorf("role %s: its guides and skills are %d bytes, over [agents] max_prompt_notes (%d): give the role fewer, or raise the setting", role.Name, len(added), most)
+		return "", nil, fmt.Errorf("role %s: its guides and skills are %d bytes, over [agents] max_prompt_notes (%d): give the role fewer, or raise the setting", role.Name, len(added), most)
 	}
 	if system == "" {
-		return added, nil
+		return added, guides, nil
 	}
-	return system + "\n\n" + added, nil
+	return system + "\n\n" + added, guides, nil
 }
 
 // report is the report a task closed with last ("" before it closed), at
@@ -178,8 +201,8 @@ type taskCtx struct {
 	role fleet.Role
 	// teams are the teams of the project, for the rooms a coordinator
 	// gives objectives to.
-	teams         map[string]fleet.Team
-	system        string
+	teams map[string]fleet.Team
+	rolePrompt
 	prompt        string
 	text          string
 	maxCost       float64
@@ -214,12 +237,7 @@ func loadTaskCtx(env *Env, with map[string]any, extra string) (*taskCtx, error) 
 	if c.role, ok = c.team.Role(t.Assignee); !ok {
 		return nil, fmt.Errorf("the task's role %s is no role of %s", t.Assignee, t.Team)
 	}
-	if c.role.Agent != "" {
-		if c.system, err = env.AgentPrompt(c.role.Agent); err != nil {
-			return nil, fmt.Errorf("the agent of role %s: %w", c.role.Name, err)
-		}
-	}
-	if c.system, err = env.withPromptNotes(c.system, c.team, c.role); err != nil {
+	if c.rolePrompt, err = env.rolePrompt(c.team, c.role); err != nil {
 		return nil, err
 	}
 	tasks, err := fl.Tasks(env.Project)
@@ -430,7 +448,7 @@ func (c *taskCtx) output() map[string]any {
 	return map[string]any{"task": taskOutput(c.task), "body": c.text, "team": map[string]any{"path": team.Path, "coordinator": team.Coordinator,
 		"split": team.Split, "budget": map[string]any{"day_usd": team.Budget.DayUSD, "task_usd": team.Budget.TaskUSD},
 		"max_agents": team.MaxAgents, "max_rounds": team.MaxRounds, "alert": nonNil(team.Alert), "approvers": nonNil(team.Approvers)},
-		"role": roleOutput(role), "system": c.system, "prompt": c.prompt, "max_cost": c.maxCost,
+		"role": roleOutput(role), "system": c.system, "agents": c.agents, "prompt": c.prompt, "max_cost": c.maxCost,
 		"paths": nonNil(c.paths), "forbid": nonNil(c.forbid), "depends_on": orEmpty(c.deps), "children": orEmpty(c.kids),
 		"checks_script": c.checksScript(),
 		// What a pipeline's when reads: expressions have no operators.
@@ -446,7 +464,9 @@ func taskContext(_ context.Context, env *Env, with map[string]any) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	return c.output(), nil
+	out := c.output()
+	env.tellLeftOut(out, c.leftOut)
+	return out, nil
 }
 
 func orNone(s string) string {

@@ -16,7 +16,6 @@
 import {
   computed,
   defineAsyncComponent,
-  inject,
   nextTick,
   onBeforeUnmount,
   onMounted,
@@ -25,6 +24,7 @@ import {
 } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useDebounceFn, useElementSize } from '@vueuse/core'
+import { useDebounced } from '@/composables/useDebounced'
 import {
   Printer,
   Download,
@@ -42,6 +42,7 @@ import {
 import OverflowMenu, { type OverflowItem } from '@/components/primitives/OverflowMenu.vue'
 import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 import { announce } from '@/composables/useAnnounce'
+import { useCopied } from '@/composables/useCopied'
 import { getNote, updateNote, deleteNote, createSnapshot, type Note } from '@/api/notes'
 import { downloadNote } from '@/api/noteDownload'
 import { draftAfterSave, dropDraft, keepDraft, keptDraft, type KeptDraft } from '@/views/noteDraft'
@@ -55,9 +56,8 @@ import {
   type CutCollection,
   type CutRequest,
 } from '@/api/preview'
-import { isHttpError } from '@/api/httpError'
 import { isConcurrencyConflict, onApiEvent, onSessionExpired, type ConcurrencyConflictDetail } from '@/api/client'
-import { errorText } from '@/api/errors'
+import { errorText, serverError } from '@/api/errors'
 import { formatSize } from '@/api/format'
 import { useSSE } from '@/composables/useSSE'
 import LayoutCard from '@/components/domain/LayoutCard.vue'
@@ -75,7 +75,7 @@ import CanvasPreview from '@/components/domain/CanvasPreview.vue'
 import { convertCanvas } from '@/components/domain/canvasConvert'
 import { useRecentlyViewed } from '@/composables/useRecentlyViewed'
 import { bareEtag } from '@/composables/noteChanges'
-import { planciaKey, base } from '@/composables/planciaKey'
+import { planciaKey, base, noteWindow, useOpenWindow } from '@/composables/planciaKey'
 import { appForType } from '@/composables/pluginApps'
 import { noteField, notePdfs, noteTypeOf } from '@/composables/layoutBridge'
 import { numberPieces, type PluginApp } from '@/api/layouts'
@@ -84,7 +84,7 @@ import { useAccessStore } from '@/stores/access'
 import { useAuthStore } from '@/stores/auth'
 import { projectOfPath, useTreeStore } from '@/stores/tree'
 import { useUIStore } from '@/stores/ui'
-import { useWindowsStore, type OpenSpec } from 'plancia'
+import { useWindowsStore } from 'plancia'
 import { confirmAction } from '@/composables/useConfirm'
 import { CUT_STORAGE_PREFIX } from '@/composables/useSessionReset'
 import { tagProblems, type TagProblems } from './tagProblems'
@@ -108,7 +108,7 @@ const access = useAccessStore()
 const recents = useRecentlyViewed()
 const treeStore = useTreeStore()
 const store = useWindowsStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
+const openWindow = useOpenWindow()
 
 const rootEl = ref<HTMLElement | null>(null)
 const articleEl = ref<HTMLElement | null>(null)
@@ -217,8 +217,7 @@ let draftBase: string | null = null
 // For a session stored before its length was kept: the default maximum.
 const DRAFT_MAX_AGE = 168 * 3600_000
 const sse = useSSE(['note'])
-const copied = ref(false)
-let copiedTimer: ReturnType<typeof setTimeout> | null = null
+const { copied, copy: copyText, shown: copyShown } = useCopied()
 
 // Read by default; honour an explicit edit intent (an `edit:` window in
 // the address, a note just made, a piece of a design) only when the user
@@ -470,7 +469,7 @@ async function refreshCut() {
     if (mine === cutGen) cutLoading.value = false
   }
 }
-const refreshCutSoon = useDebounceFn(refreshCut, 400)
+const refreshCutSoon = useDebounced(refreshCut, 400)
 watch(
   cutSettings,
   (s) => {
@@ -615,7 +614,7 @@ async function load() {
     dirty.value = false
   } catch (e) {
     if (gen !== loadGen) return
-    notFound.value = isHttpError(e) && e.response?.status === 404
+    notFound.value = serverError(e).status === 404
     error.value = errorText(e, t, t('note.load_failed'))
     note.value = null
   } finally {
@@ -623,7 +622,7 @@ async function load() {
   }
 }
 
-const refreshPreview = useDebounceFn(async () => {
+const refreshPreview = useDebounced(async () => {
   // The text on its way already: a note just loaded fills the draft.
   if (draft.value === askedText) return
   try {
@@ -648,7 +647,7 @@ watch(dirty, (d) => emit('dirty', d))
 // Events closer than the pause it waits for held it back for good, with
 // many writers in the vault: while they keep coming it still runs every
 // 2 s (BUG-146).
-const refreshViews = useDebounceFn(
+const refreshViews = useDebounced(
   async () => {
     if (!note.value || isHtml.value) return
     try {
@@ -726,6 +725,8 @@ function persistDraft() {
     keepDraft(user, note.value.path, { text: draft.value, etag: draftBase ?? note.value.etag, at: Date.now() })
   else if (!offeredDraft.value) dropDraft(user, note.value.path)
 }
+// It runs after the window closes too: the last edits before the close are
+// kept as the ones before them.
 const persistDraftSoon = useDebounceFn(persistDraft, 500)
 
 // A draft kept from before is offered, unless it is the saved text.
@@ -970,28 +971,21 @@ async function destroy() {
 // Download does. The draft keeps the edits left unsaved in View too.
 async function copySource() {
   const text = isReadOnlyFile.value ? (note.value?.source ?? '') : mode.value === 'edit' ? draft.value : readText.value
+  if (await copyText(text)) return
+  // Fallback for non-secure contexts / clipboard API unavailable.
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.style.position = 'fixed'
+  ta.style.opacity = '0'
+  document.body.appendChild(ta)
+  ta.select()
   try {
-    await navigator.clipboard.writeText(text)
+    document.execCommand('copy')
   } catch {
-    // Fallback for non-secure contexts / clipboard API unavailable.
-    const ta = document.createElement('textarea')
-    ta.value = text
-    ta.style.position = 'fixed'
-    ta.style.opacity = '0'
-    document.body.appendChild(ta)
-    ta.select()
-    try {
-      document.execCommand('copy')
-    } catch {
-      /* ignore */
-    }
-    document.body.removeChild(ta)
+    /* ignore */
   }
-  copied.value = true
-  if (copiedTimer) clearTimeout(copiedTimer)
-  copiedTimer = setTimeout(() => {
-    copied.value = false
-  }, 1500)
+  document.body.removeChild(ta)
+  copyShown()
 }
 
 // Print the rendered markdown note as a single document — the basis for the
@@ -1033,12 +1027,7 @@ async function snapshot() {
   error.value = null
   try {
     const snap = await createSnapshot(note.value.path)
-    openWindow({
-      type: 'note',
-      key: planciaKey('note', snap.path),
-      title: base(snap.path),
-      props: { path: snap.path },
-    })
+    openWindow(noteWindow(snap.path))
   } catch (e) {
     error.value = errorText(e, t, t('note.snapshot_failed'))
   } finally {
@@ -1247,7 +1236,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   unsub?.()
   unsubSession?.()
-  if (copiedTimer) clearTimeout(copiedTimer)
   clearTimeout(tagTimer)
 })
 </script>

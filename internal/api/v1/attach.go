@@ -248,7 +248,7 @@ func (r *Router) handleAttachmentList(w http.ResponseWriter, req *http.Request) 
 		WriteError(w, http.StatusNotFound, CodeNotFound, "project not found")
 		return
 	}
-	infos, err := r.deps.Vault.ListAttachments(project, attach.ExtSet())
+	infos, err := r.deps.Vault.ListAttachments(project, nil, attach.ExtSet())
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, "list: "+err.Error())
 		return

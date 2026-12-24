@@ -18,7 +18,10 @@ vi.mock('@/stores/tree', () => ({ useTreeStore: () => ({ refresh: vi.fn() }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ canWrite: true, isAnonymous: false, isOwner: true }) }))
 vi.mock('@/stores/access', () => ({ useAccessStore: () => ({ canCreateProjects: true, load: vi.fn() }) }))
 vi.mock('@/stores/ui', () => ({ useUIStore: () => ({ pipelinesEnabled: false }) }))
-vi.mock('plancia', () => ({ useWindowsStore: () => ({ open: vi.fn() }) }))
+vi.mock('plancia', async (orig) => ({
+  ...(await orig<typeof import('plancia')>()),
+  useWindowsStore: () => ({ open: vi.fn() }),
+}))
 
 import { listProjects, updateProject } from '@/api/projects'
 import { askText } from '@/composables/useConfirm'

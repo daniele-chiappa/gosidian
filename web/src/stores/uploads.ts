@@ -15,6 +15,7 @@
  */
 import { defineStore } from 'pinia'
 import { isCanceled, isHttpError } from '@/api/httpError'
+import { serverError } from '@/api/errors'
 import {
   cancelUpload,
   completeUpload,
@@ -108,9 +109,8 @@ function sleep(ms: number): Promise<void> {
 
 /** The bytes the server has, when a piece's answer says them. */
 function receivedOf(e: unknown): number | undefined {
-  if (!isHttpError(e) || e.response?.status !== 409) return undefined
-  const r = (e.response.data as { error?: { details?: { received?: unknown } } })?.error?.details?.received
-  return typeof r === 'number' ? r : undefined
+  const { status, details } = serverError(e)
+  return status === 409 && typeof details.received === 'number' ? details.received : undefined
 }
 
 function statusOf(e: unknown): number {
@@ -457,10 +457,9 @@ export const useUploadsStore = defineStore('uploads', {
         await completeUpload(job.project, job.id, job.policy, drop)
       } catch (e) {
         if (mine !== epoch) return
-        const missing = isHttpError(e) && e.response?.status === 409
-          ? (e.response.data as { error?: { details?: { files?: unknown } } })?.error?.details?.files
-          : undefined
-        if (Array.isArray(missing) && missing.length) {
+        const { status, details } = serverError(e)
+        const missing = details.files
+        if (status === 409 && Array.isArray(missing) && missing.length) {
           // Files the server does not have whole: sent again.
           try {
             const u = await getUpload(job.project, job.id)
@@ -478,7 +477,7 @@ export const useUploadsStore = defineStore('uploads', {
           this.pump()
           return
         }
-        if (isHttpError(e) && e.response?.status === 409) {
+        if (status === 409) {
           // Completing or done already: follow it.
           void this.follow(job)
           return

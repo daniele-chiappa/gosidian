@@ -11,21 +11,12 @@
  * dependency and clutter fast) — the node tooltip carries the title
  * and hover lights up the 1-hop neighbourhood like the 2D canvas.
  */
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { watch, type Ref } from 'vue'
 import type { ForceGraph3DInstance } from '3d-force-graph'
 import type { GraphEdge, GraphNode } from '@/api/graph'
-import {
-  buildAdjacency,
-  endpointId,
-  NODE_REL_SIZE,
-  nodeRadius,
-  toForceGraph,
-  nodeVal,
-  type FGLink,
-  type FGNode,
-  type ZMode,
-} from './adapter'
-import { makeGroupColor, resolveTheme, withAlpha } from './theme'
+import { NODE_REL_SIZE, nodeVal, type FGLink, type FGNode, type ZMode } from './adapter'
+import { withAlpha } from './theme'
+import { spaceNodes, useForceCanvas } from './useForceCanvas'
 
 interface Props {
   nodes: GraphNode[]
@@ -39,41 +30,26 @@ const emit = defineEmits<{
   (e: 'select', path: string): void
 }>()
 
-const host = ref<HTMLDivElement | null>(null)
-let graph: ForceGraph3DInstance<FGNode, FGLink> | null = null
-let presetObserver: MutationObserver | null = null
-let resizeObserver: ResizeObserver | null = null
-let resizeRaf = 0
+type Graph3D = ForceGraph3DInstance<FGNode, FGLink>
 
-let hoverNode: FGNode | null = null
-let highlightIds = new Set<string>()
-let adjacency = new Map<string, Set<string>>()
+// Accessors are only re-evaluated when a prop setter fires; re-set
+// nodeColor with itself to refresh hover/theme styling.
+const redraw = (g: Graph3D) => g.nodeColor(g.nodeColor())
 
-let theme = resolveTheme()
-let groupColor = makeGroupColor(theme)
+const { host, look, onHover, onEngineStop, linkTouchesHover, graph } = useForceCanvas<Graph3D>({
+  data: () => ({ nodes: props.nodes, edges: props.edges }),
+  create,
+  themed: (g) => redraw(g.backgroundColor(look.theme.bg)),
+  given: () => {
+    if (props.zMode && props.zMode !== 'free') applyZMode()
+  },
+  fit: (g) => g.zoomToFit(400, 60),
+})
 
 // The tooltip accessor is rendered as HTML by the library; note
 // titles are user content, so escape them.
 function escapeHTML(s: string): string {
   return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
-}
-
-// Accessors are only re-evaluated when a prop setter fires; re-set
-// nodeColor with itself to refresh hover/theme styling.
-function refresh() {
-  graph?.nodeColor(graph.nodeColor())
-}
-
-function reapplyTheme() {
-  theme = resolveTheme()
-  groupColor = makeGroupColor(theme)
-  graph?.backgroundColor(theme.bg)
-  refresh()
-}
-
-function linkTouchesHover(l: FGLink): boolean {
-  if (!hoverNode) return false
-  return endpointId(l.source) === hoverNode.id || endpointId(l.target) === hoverNode.id
 }
 
 /**
@@ -86,8 +62,9 @@ function linkTouchesHover(l: FGLink): boolean {
  */
 const Z_BAND = 160
 function applyZMode() {
-  if (!graph) return
-  const { nodes } = graph.graphData()
+  const g = graph()
+  if (!g) return
+  const { nodes } = g.graphData()
   if (props.zMode === 'groups') {
     const groups = [...new Set(nodes.map((n) => n.group))].sort()
     const gap = groups.length > 1 ? (Z_BAND * 2) / (groups.length - 1) : 0
@@ -104,7 +81,7 @@ function applyZMode() {
   } else {
     for (const n of nodes) n.fz = undefined
   }
-  graph.d3ReheatSimulation()
+  g.d3ReheatSimulation()
 }
 
 watch(
@@ -112,55 +89,35 @@ watch(
   () => applyZMode(),
 )
 
-function applyData(nodes: GraphNode[], edges: GraphEdge[]) {
-  if (!graph) return
-  const prev = new Map<string, { x: number; y: number; z?: number }>()
-  for (const n of graph.graphData().nodes) {
-    if (n.x !== undefined && n.y !== undefined) prev.set(n.id, { x: n.x, y: n.y, z: n.z })
-  }
-  const data = toForceGraph(nodes, edges, prev)
-  adjacency = buildAdjacency(data)
-  hoverNode = null
-  highlightIds = new Set()
-  pendingFit = true
-  graph.graphData(data)
-  if (props.zMode && props.zMode !== 'free') applyZMode()
-}
-
-let pendingFit = false
-
-async function mount() {
-  if (!host.value) return
+async function create(host: Ref<HTMLElement | null>): Promise<Graph3D | null> {
   const [{ default: ForceGraph3D }, { forceCollide }] = await Promise.all([
     import('3d-force-graph'),
     import('d3-force-3d'),
   ])
-  if (!host.value) return // unmounted while the chunk loaded
+  if (!host.value) return null // unmounted while the chunk loaded
 
   const box = host.value.getBoundingClientRect()
   // The shipped d.ts binds the exported const to the *default* node/link
   // generics (they sit on the interface, not on the `new` signature), so
   // retype the constructor to get FGNode/FGLink-aware accessors.
-  const Ctor = ForceGraph3D as unknown as new (
-    element: HTMLElement,
-  ) => ForceGraph3DInstance<FGNode, FGLink>
+  const Ctor = ForceGraph3D as unknown as new (element: HTMLElement) => Graph3D
   const g = new Ctor(host.value)
     .width(box.width)
     .height(box.height)
-    .backgroundColor(theme.bg)
+    .backgroundColor(look.theme.bg)
     .showNavInfo(false)
     .nodeRelSize(NODE_REL_SIZE)
     .nodeVal(nodeVal)
     .nodeLabel((n) => escapeHTML(n.label))
     .nodeColor((n) => {
-      if (hoverNode && hoverNode.id === n.id) return theme.warning
-      const base = groupColor(n.group)
-      return hoverNode && !highlightIds.has(n.id) ? withAlpha(theme.textMuted, 0.15) : base
+      if (look.hover && look.hover.id === n.id) return look.theme.warning
+      const base = look.groupColor(n.group)
+      return look.hover && !look.lit.has(n.id) ? withAlpha(look.theme.textMuted, 0.15) : base
     })
     .linkColor((l) => {
-      if (linkTouchesHover(l)) return theme.accent
+      if (linkTouchesHover(l)) return look.theme.accent
       const base = l.cross ? 0.35 : 0.7
-      return withAlpha(theme.textMuted, hoverNode ? base * 0.25 : base)
+      return withAlpha(look.theme.textMuted, look.hover ? base * 0.25 : base)
     })
     // Width 0 renders cheap 1px lines; highlighted links get a thin
     // cylinder so the hovered neighbourhood pops.
@@ -174,63 +131,14 @@ async function mount() {
     // narrow back to FGNode here.
     .onNodeClick((node) => emit('select', (node as FGNode).id))
     .onNodeHover((n) => {
-      const node = (n as FGNode | null) ?? null
-      hoverNode = node
-      if (node) {
-        highlightIds = new Set(adjacency.get(node.id) ?? [])
-        highlightIds.add(node.id)
-      } else {
-        highlightIds = new Set()
-      }
-      refresh()
+      onHover((n as FGNode | null) ?? null)
+      redraw(g)
     })
-    .onEngineStop(() => {
-      if (!pendingFit || !graph) return
-      pendingFit = false
-      graph.zoomToFit(400, 60)
-    })
+    .onEngineStop(onEngineStop)
 
-  g.d3Force('charge')?.strength?.(-70)
-  g.d3Force('charge')?.distanceMax?.(400)
-  g.d3Force('link')?.distance?.(40)
-  g.d3Force('collide', forceCollide<FGNode>((n) => nodeRadius(n) + 5))
-  graph = g
-
-  applyData(props.nodes, props.edges)
-
-  presetObserver = new MutationObserver(reapplyTheme)
-  presetObserver.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ['data-preset'],
-  })
-
-  resizeObserver = new ResizeObserver(() => {
-    if (resizeRaf) cancelAnimationFrame(resizeRaf)
-    resizeRaf = requestAnimationFrame(() => {
-      if (!graph || !host.value) return
-      const b = host.value.getBoundingClientRect()
-      graph.width(b.width).height(b.height)
-    })
-  })
-  resizeObserver.observe(host.value)
+  spaceNodes(g, forceCollide)
+  return g
 }
-
-onMounted(mount)
-onBeforeUnmount(() => {
-  presetObserver?.disconnect()
-  presetObserver = null
-  resizeObserver?.disconnect()
-  resizeObserver = null
-  if (resizeRaf) cancelAnimationFrame(resizeRaf)
-  graph?._destructor()
-  graph = null
-})
-
-watch(
-  () => [props.nodes, props.edges] as const,
-  ([nodes, edges]) => applyData(nodes, edges),
-  { deep: false },
-)
 </script>
 
 <template>

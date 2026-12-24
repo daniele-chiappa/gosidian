@@ -7,6 +7,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/gosidian/gosidian/internal/auth"
+	"github.com/gosidian/gosidian/internal/projects"
 )
 
 // projectHidden reports whether the named project has HiddenFromMCP=true in
@@ -51,6 +52,51 @@ func (s *Server) hiddenProjects() []string {
 // argument. Reuses the package-level topLevelProject helper.
 func (s *Server) pathInHiddenProject(path string) bool {
 	return s.projectHidden(topLevelProject(path))
+}
+
+// readable says whether tok may read the file at a clean path: in its
+// project scope, in no project hidden from MCP.
+func (s *Server) readable(tok *auth.Token) func(path string) bool {
+	return func(p string) bool { return tok.AllowsPath(p) && !s.pathInHiddenProject(p) }
+}
+
+// knownNotes says of which notes tok may learn that they are there, from a
+// link that reaches them (BUG-179): those of the projects it reads, and those
+// that are no secret, of a public project and of the global project, whose
+// skills and agents the bootstrap gives every token. Any other note is, to
+// tok, as one that is not there, and so is, to every token, one of a project
+// hidden from MCP. nil, every note, for a token of the whole vault with no
+// project hidden. For one call: each project is worked out once.
+func (s *Server) knownNotes(tok *auth.Token) func(path string) bool {
+	hidden := s.hiddenProjects()
+	if len(hidden) == 0 && tok.IsAdmin() {
+		return nil
+	}
+	// An account held to its grants does not read the public projects.
+	restricted := sync.OnceValue(func() bool {
+		if tok.OwnerUserID == "" || s.principalResolver == nil {
+			return false
+		}
+		p, ok := s.principalResolver(tok.OwnerUserID)
+		return !ok || p.Restricted
+	})
+	open := map[string]bool{}
+	return func(p string) bool {
+		if inProjects(hidden, p) {
+			return false
+		}
+		if tok.AllowsPath(p) {
+			return true
+		}
+		project := auth.ProjectOf(p)
+		known, done := open[project]
+		if !done {
+			known = s.globalEnabled && project == s.globalPublic ||
+				s.projectVisibility(project) == projects.VisibilityPublic && !restricted()
+			open[project] = known
+		}
+		return known
+	}
 }
 
 // hiddenPaths is pathInHiddenProject for the many paths of one call: the

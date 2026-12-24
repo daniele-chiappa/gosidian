@@ -154,12 +154,14 @@ func TestFleetTeamEdit_WhatTheServerRefuses(t *testing.T) {
 	}
 	// An agent's note missing, a skill of another type.
 	c = readEdit(t, post(false, fleet.Op{Op: fleet.OpSet, Role: "rev", Field: "agent", Value: jsonValue("[[Alpha/agents/manca]]")},
-		fleet.Op{Op: fleet.OpSet, Role: "rev", Field: "skills", Value: jsonValue([]string{"agents/capo"})}))
+		fleet.Op{Op: fleet.OpSet, Role: "rev", Field: "skills", Value: jsonValue([]string{"agents/capo"})},
+		fleet.Op{Op: fleet.OpSet, Role: "rev", Field: "agents", Value: jsonValue([]string{"agents/nessuno", "squadra"})}))
 	var got []string
 	for _, p := range c.Problems {
 		got = append(got, p.Role+": "+p.Msg)
 	}
-	if strings.Join(got, "\n") != "rev: role rev: agent Alpha/agents/manca.md is no note of the project\nrev: role rev: skill Alpha/agents/capo.md is no note type: skill" {
+	if strings.Join(got, "\n") != "rev: role rev: agent Alpha/agents/manca.md is no note of the project\nrev: role rev: skill Alpha/agents/capo.md is no note type: skill\n"+
+		"rev: role rev: sub-agent Alpha/agents/nessuno.md is no note of the project\nrev: role rev: sub-agent Alpha/squadra.md is no note type: agent" {
 		t.Fatalf("problems:\n%s", strings.Join(got, "\n"))
 	}
 	if w := post(false, fleet.Op{Op: "move"}); w.code != http.StatusUnprocessableEntity {
@@ -177,6 +179,56 @@ func TestFleetTeamEdit_WhatTheServerRefuses(t *testing.T) {
 	}
 	if w := f.req(t, http.MethodPost, "/api/v1/fleet/teams/Alpha/squadra.md", editBody(t, etag, false), member); w.code != http.StatusForbidden {
 		t.Fatalf("reader's draft: %d %s", w.code, w.body)
+	}
+}
+
+// The sub-agents of a role are chosen among the project's agent notes and
+// written as its other fields are: the rest of the block stays as it was.
+func TestFleetTeamEdit_TheSubAgentsOfARole(t *testing.T) {
+	f, _ := seedEditable(t)
+	f.createNote(t, "Alpha/agents/lettore.md", "---\ntitle: Il lettore\ntype: agent\n---\n\nYou read.\n")
+	f.createNote(t, "Alpha/agents/fonti.md", "---\ntitle: Le fonti\ntags: [type:agent]\n---\n\nYou search.\n")
+	f.createNote(t, "Alpha/profiles/capace.md", "---\ntype: profile\n---\n\n```profile\nrun: pi.run\nagents: [agents/lettore]\n```\n")
+	commented := strings.Replace(officeTeamNote, "    writes: [Alpha/docs/]\n", "    writes: [Alpha/docs/] # only there\n", 1)
+	if w := f.doAuthRecorder(http.MethodPut, "/api/v1/notes/Alpha/squadra.md", mustJSON(t, map[string]string{"content": commented}), nil); w.code != http.StatusOK {
+		t.Fatalf("update: %d %s", w.code, w.body)
+	}
+	post := func(save bool, etag string, ops ...fleet.Op) officeEditResponse {
+		t.Helper()
+		w := f.doAuthRecorder(http.MethodPost, "/api/v1/fleet/teams/Alpha/squadra.md", editBody(t, etag, save, ops...), nil)
+		if w.code != http.StatusOK {
+			t.Fatalf("%d %s", w.code, w.body)
+		}
+		return readEdit(t, w)
+	}
+	c := post(false, "")
+	var offered []string
+	for _, a := range c.Palette.Agents {
+		offered = append(offered, a.Path+" "+a.Title)
+	}
+	if strings.Join(offered, ", ") != "Alpha/agents/fonti.md Le fonti, Alpha/agents/lettore.md Il lettore" {
+		t.Fatalf("the agents to choose: %v", offered)
+	}
+	set := func(role string, paths ...string) fleet.Op {
+		return fleet.Op{Op: fleet.OpSet, Role: role, Field: "agents", Value: jsonValue(append([]string{}, paths...))}
+	}
+	out := post(true, c.ETag, set("dev", "Alpha/agents/lettore.md", "Alpha/agents/fonti.md"))
+	want := strings.Replace(commented, "# only there\n", "# only there\n    agents: [Alpha/agents/lettore.md, Alpha/agents/fonti.md]\n", 1)
+	if note := noteContent(t, f, "Alpha/squadra.md"); !out.Saved || note != want {
+		t.Fatalf("the note:\n%s", note)
+	}
+	if a := out.View.Roles["dev"].SubAgents; len(a) != 2 || a[1].Title != "Le fonti" || a[1].NotAgent {
+		t.Fatalf("dev's sub-agents: %+v", a)
+	}
+	// Taken away again; and none, for a role whose profile names some.
+	out = post(true, out.ETag, fleet.Op{Op: fleet.OpSet, Role: "dev", Field: "agents", Value: jsonValue(nil)},
+		fleet.Op{Op: fleet.OpSet, Role: "doc", Field: "profile", Value: jsonValue("capace")}, set("doc"))
+	want = strings.Replace(commented, "  doc:\n    run: pi.run\n", "  doc:\n    run: pi.run\n    profile: capace\n    agents: []\n", 1)
+	if note := noteContent(t, f, "Alpha/squadra.md"); note != want {
+		t.Fatalf("the note:\n%s", note)
+	}
+	if a := out.View.Roles["doc"].SubAgents; len(a) != 0 {
+		t.Fatalf("doc has none: %+v", a)
 	}
 }
 

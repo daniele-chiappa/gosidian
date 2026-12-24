@@ -40,11 +40,11 @@ func TestVault_StateDirInsideIsHidden(t *testing.T) {
 	if _, err := v.ProjectNotes("state"); err == nil {
 		t.Error("ProjectNotes of the state dir should fail")
 	}
-	atts, _ := v.ListAttachments("", map[string]bool{".png": true})
+	atts, _ := v.ListAttachments("", nil, map[string]bool{".png": true})
 	if len(atts) != 1 || atts[0].Path != "Alpha/attachments/a.png" {
 		t.Errorf("ListAttachments = %v", atts)
 	}
-	if _, err := v.ListAttachments("state", map[string]bool{".png": true}); err == nil {
+	if _, err := v.ListAttachments("state", nil, map[string]bool{".png": true}); err == nil {
 		t.Error("ListAttachments of the state dir should fail")
 	}
 	if _, err := v.DeleteProject("state"); err == nil {

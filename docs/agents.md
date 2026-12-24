@@ -64,7 +64,7 @@ roles:
 | `max_rounds` | how many times the coordinator runs on one objective after its sub-tasks closed (default 5): then a person decides |
 | `reopen_on` | which problems of a review (a role with `review: true`) reopen the work. `serious` (default): the coordinator is told to give no task for a review that leaves only minor problems open, to list them in its summary as left open, and to bring what is made from the reviewed work in line with it once, after the review that leaves no serious problem. `any`: every problem reopens it. It changes what the coordinator is told: the plan stays its agent's |
 | `alert`, `approvers` | for the pipelines: where they tell, who approves |
-| `guide` | a note of rules every role follows: its agent receives it [in its system prompt](#guides-and-skills) |
+| `guide` | a note of rules every role follows: its agent receives it [in its system prompt](#guides-and-skills), and so do its [sub-agents](#sub-agents) |
 | `rooms` | the [rooms](#rooms) its roles give objectives to: a name, and the note of the room's team (`front: "[[fitness/front]]"`) |
 | `roles` | the roles, by name |
 
@@ -86,6 +86,7 @@ A role:
 | `approve` | `merge` (a person approves before its pull request is merged), `ops` (before a command runs on a host) or `none`; default `merge` with a `repo` it changes, `ops` with `host`, else `none` |
 | `guide` | a note of rules of the role, after the team's [in its agent's system prompt](#guides-and-skills) |
 | `skills` | notes `type: skill` its agent receives whole, after the guides; at most 20 |
+| `agents` | notes `type: agent` its agent may hand work to, as [sub-agents](#sub-agents); at most 20 |
 | `tools` | the [plugins' tools](#a-roles-tools) its agent sees through gosidian's MCP: a plugin's name (`vec-pg`, all its tools) or one tool's (`vec-pg_search`); `[]` for none. Without it, every plugin exposed in the project, as before |
 | `review` | `true`: the role judges the work of others. Its prompt asks it to end its report with a list item for each problem left open, starting with `[serious]` or `[minor]`, and a line `VERDICT: passed` or `VERDICT: to correct`. The gate counts them among the pipeline's findings (`The review: to correct, 2 serious and 1 minor problems left open.`, and `review` in its output: `verdict`, `serious`, `minor`); a report without the verdict line, empty or cut goes back |
 
@@ -93,8 +94,9 @@ A role with `checks` or `preview` needs a `repo` it changes (not
 `access: read`), `approve: merge` too,
 and a role whose work a person approves needs the team's `alert`. The
 lint rule `team-invalid` reports a block that does not read, on its line,
-a role whose agent note is missing, and a guide or a skill missing from
-the project or a skill that is no note `type: skill`.
+a role whose agent note is missing, a guide, a skill or a sub-agent
+missing from the project, a skill that is no note `type: skill` and a
+sub-agent that is no note `type: agent`.
 
 ### Profiles
 
@@ -122,7 +124,7 @@ roles:
 
 | Field | |
 |---|---|
-| `agent`, `run`, `model`, `effort`, `max_turns`, `max_seconds`, `max_tokens`, `access`, `review`, `guide`, `skills`, `tools` | as a role's; a role's own field wins, a list too (`tools: []` in the role, none) |
+| `agent`, `run`, `model`, `effort`, `max_turns`, `max_seconds`, `max_tokens`, `access`, `review`, `guide`, `skills`, `agents`, `tools` | as a role's; a role's own field wins, a list too (`tools: []` in the role, none) |
 
 The team reads with the profile's fields as if the role wrote them, and
 its checks hold for what the role ends up with: a profile with `access:
@@ -181,6 +183,63 @@ pick the role for a task. The system prompt is the same in every turn
 of a step, which a provider that caches prompts reads again for less;
 still, each skill is in every step of the role: give it the few its
 tasks need.
+
+### Sub-agents
+
+A role's agent may hand pieces of its work to sub-agents: each does its
+piece in a context of its own and gives back only its answer, so what it
+read does not fill the context of the role's agent. They are the notes
+`type: agent` the role names:
+
+```yaml
+  dev:
+    run: claude.run
+    agents: [agents/reader, "[[fitness/agents/reviewer]]"]
+```
+
+The notes are the only source: gosidian reads them at each run and hands
+them to the executor. Of a note it takes
+
+- the body, below its title, as the sub-agent's system prompt, followed by
+  the role's guides (below);
+- its `description`, by which the role's agent chooses when to use it
+  (the title when it has none);
+- from its [`harness:` block](mcp/agent-anchors.md#harness-overrides-harness-frontmatter-block),
+  when it has one, `name` (else the note's file name), `description` and
+  `tools`. `model` and `materialize` are for the local files only.
+
+A sub-agent never has more than its role: `tools` narrows the tools of the
+role's step (its `access`) and adds none, gosidian's tools go through the
+same MCP token, with the role's `writes` and `tools`, and the model is the
+role's. It starts no other. Its time, tokens and cost count in the role's
+run and its limits, and in the task's `cost_usd`.
+
+**Each sub-agent receives the role's guides**, the team's `guide` and the
+role's own, whole, after its own text: the rules hold for it too. They are
+in every call of every sub-agent, so a long guide costs its tokens each
+time. The skills stay with the role's agent: what else a sub-agent must
+know is in its note.
+
+They need an executor that takes them (the setting `agents` of the
+[agent-run contract](plugins.md#agent-nodes-agent-run1): `gosidian-claude`
+after 0.5.1, with Claude Code 2.1.281 or later). A role with `agents` on
+another executor (`pi.run`), or whose plugin is older or its new manifest
+not accepted, stops before its agent and says so. So does a note that is
+missing, is no note `type: agent` or has no text, one whose `tools` are
+none of the step's, two sub-agents with one name, and notes together over
+`[agents] max_prompt_notes`, counted apart from the guides and skills of the
+role's agent.
+
+The guides count in that limit too, once for each sub-agent, but never stop
+the run: where one would take the sub-agents over it, that sub-agent goes
+without that guide. Its prompt then names the guide's note, to read with
+gosidian's tools if it has them, and the task's report, the step's
+`guides_left_out` and the server's log say which guide and which
+sub-agent. Shorten the guide, name fewer sub-agents or raise the setting.
+
+[The office](#the-office) shows a role's sub-agents, says what is wrong with
+them before a run does, and changes them. A repository's own
+`.claude/agents` is not changed, and is not read.
 
 ## A task
 
@@ -283,10 +342,10 @@ person set back by hand gets a new run, not its old one.
 
 | Node | `with` | Output |
 |---|---|---|
-| `task.context` | `task` (default `{{ trigger.task }}`), `prompt` (text added at the end) | `task`, `body`, `team`, `role`, `system` (the agent note's body, with the role's [guides and skills](#guides-and-skills)), `prompt` (the task for its agent: the role, the task, its paths, the reports of the tasks it depends on; for a coordinator, the roles it gives tasks to, with the repository or host each sees, or the vault only, and its sub-tasks' reports), `max_cost` (the task's budget, or the team's `task_usd`), `paths`, `forbid`, `depends_on`, `children` |
+| `task.context` | `task` (default `{{ trigger.task }}`), `prompt` (text added at the end) | `task`, `body`, `team`, `role`, `system` (the agent note's body, with the role's [guides and skills](#guides-and-skills)), `agents` (the role's [sub-agents](#sub-agents): a pipeline that calls the executor itself passes them with `agents: "{{ ctx.agents }}"`), `guides_left_out` (which guide did not fit in which sub-agent, when one did not), `prompt` (the task for its agent: the role, the task, its paths, the reports of the tasks it depends on; for a coordinator, the roles it gives tasks to, with the repository or host each sees, or the vault only, and its sub-tasks' reports), `max_cost` (the task's budget, or the team's `task_usd`), `paths`, `forbid`, `depends_on`, `children` |
 | `task.update` | `task`, `status` (`working`, `input-required`, `review`, `submitted`), `message` (a dated section of the task), `branch` (the branch the next attempt continues, `{{ verdict.branch }}`; empty for none) | `task` |
 | `task.complete` | `task`, `status` (`completed`, the default, `failed`, `canceled`), `report` | `task` |
-| `task.run` | `task`, `prompt` (added at the end), `plan` (for a coordinator: ask for a plan); any other setting goes to the executor and wins | the executor's output: it runs the role's `run` node with the prompt of `task.context`, the agent note with the role's guides and skills as `system`, the role's model, effort and limits, the task's budget as `max_cost`, the role's `access`, the role's `repo` (with `access: edit` unless the role says another, a pull request titled as the task, and the task's `branch` with `resume` when an attempt sent back left one and the executor's plugin takes it) and `mcp: write` when the role `writes`, `read` otherwise; and `next`: `checks` and `preview`, true when the role has them and the agent pushed a branch, for the `when` of the nodes that run them |
+| `task.run` | `task`, `prompt` (added at the end), `plan` (for a coordinator: ask for a plan); any other setting goes to the executor and wins | the executor's output: it runs the role's `run` node with the prompt of `task.context`, the agent note with the role's guides and skills as `system`, the role's sub-agents, with its guides, as `agents`, the role's model, effort and limits, the task's budget as `max_cost`, the role's `access`, the role's `repo` (with `access: edit` unless the role says another, a pull request titled as the task, and the task's `branch` with `resume` when an attempt sent back left one and the executor's plugin takes it) and `mcp: write` when the role `writes`, `read` otherwise; and `next`: `checks` and `preview`, true when the role has them and the agent pushed a branch, for the `when` of the nodes that run them; and `guides_left_out`, as task.context's |
 | `task.gate` | `agent` (`{{ agent }}`), `checks` (`{{ checks }}`, exec.run's output), `preview` (`{{ look }}`, preview.check's), `choices` (the labels of `approve`, `redo`, `discard`) | `ok`, and what follows: `close` (no approval needed), `ask` (a person approves), `redo` (another attempt is left), `fail`; `files`, `outside`, `forbidden` (the files the agent changed against the role's and task's paths and forbid), `notes` (the notes the run wrote in the role's `writes`), `pr_url`, `branch`, `resume` (another attempt may continue the branch: the agent pushed it, within its paths), `image` (the preview's screenshot), `link`, `title`, `text` (for the person: the pipeline's findings and the beginning of the agent's report), `report` (the same with the whole report, for the task's note; `task.verdict` reads it), `feedback` (for another attempt), `choices` |
 | `task.verdict` | `gate`, `answer` (wait.call's: `choice`, `by`, `comment`) | `close` with `status`, `merge`, `close_pr`, `redo`, `report`, `feedback`; `branch` (the branch the next attempt continues, for `task.update`; empty when it starts from the base) and `delete_branch` (for `task.pr`: closing the pull request deletes its branch) |
 | `task.pr` | `url`, `action` (`merge`, `close`), `delete_branch` (default true) | the output of the executor plugin's `pr` node, which merges or closes with its preset's credentials |
@@ -583,9 +642,15 @@ motion.
 The map reads the team as the server does, with the problems of its
 block on their lines. A click on a task or on an agent opens its note.
 
+The panel of a role lists its [sub-agents](#sub-agents), with what its run
+would say of them: a note that is missing or no `type: agent`, an executor
+that takes none, a tool the executor's manifest does not list, a guide that
+does not fit. Which tools the role's `access` leaves of those is the
+plugin's to say, at the run.
+
 Whoever may write the project changes the team on the map too: roles,
-executors and models, delegations, folders, profiles, rooms. The changes
-are a draft the server checks at every step without writing, with each
+executors and models, delegations, folders, sub-agents, profiles, rooms.
+The changes are a draft the server checks at every step without writing, with each
 problem on its role and line; **Save**, in the window's bar, writes the
 block when the note did not change meanwhile: the office's page proposes
 the changes, it does not write them. The server writes again only the entries that

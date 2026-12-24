@@ -322,6 +322,24 @@ func (s *Store) reloadIfStale() {
 	}
 }
 
+// lock starts a change: the file's lock among processes, then s.mu, then the
+// file read again when it is no longer the one held (BUG-176). save()
+// rewrites the whole file, and a change the CLI made between the reload and
+// the save was lost: a token it revoked came back. The file's lock comes
+// first, so what only reads never waits for another process.
+func (s *Store) lock() (unlock func(), err error) {
+	release, err := statefile.Lock(s.path)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.reloadIfStale()
+	return func() {
+		s.mu.Unlock()
+		release()
+	}, nil
+}
+
 func (s *Store) save() error {
 	data, err := json.MarshalIndent(storeFile{Tokens: s.tokens}, "", "  ")
 	if err != nil {
@@ -379,9 +397,11 @@ func (s *Store) Touch(id string) {
 	if recent {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return
+	}
+	defer unlock()
 	for i := range s.tokens {
 		if s.tokens[i].ID != id {
 			continue
@@ -626,15 +646,17 @@ func (s *Store) mint(plaintext, name string, cleanProjects, scopes []string, ttl
 		with(&tok)
 	}
 
-	s.mu.Lock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return Token{}, err
+	}
 	s.tokens = append(s.tokens, tok)
 	if err := s.save(); err != nil {
 		s.tokens = s.tokens[:len(s.tokens)-1]
-		s.mu.Unlock()
+		unlock()
 		return Token{}, err
 	}
-	s.mu.Unlock()
+	unlock()
 	return tok, nil
 }
 
@@ -688,9 +710,11 @@ var ErrRefreshRotated = errors.New("refresh token already rotated")
 // with one token both passed), and puts the previous values back when the
 // save fails, so the token presented stays good for a retry (S1-6).
 func (s *Store) RotateRefresh(id, oldHash, newHash string, expiresAt time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	for i := range s.tokens {
 		t := &s.tokens[i]
 		if t.ID != id {
@@ -731,9 +755,11 @@ func (s *Store) Revoke(id string) error {
 // remove drops the tokens drop picks and saves when it dropped any: how
 // many, and the save's error.
 func (s *Store) remove(drop func(Token) bool) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	n := len(s.tokens)
 	s.tokens = slices.DeleteFunc(s.tokens, drop)
 	if removed := n - len(s.tokens); removed > 0 {
@@ -744,9 +770,11 @@ func (s *Store) remove(drop func(Token) bool) (int, error) {
 
 // update applies fn to the token id and saves.
 func (s *Store) update(id string, fn func(*Token)) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	for i := range s.tokens {
 		if s.tokens[i].ID == id {
 			fn(&s.tokens[i])
@@ -764,9 +792,11 @@ func (s *Store) RenameProject(from, to string) (int, error) {
 	if from == "" || to == "" || from == to {
 		return 0, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	n := 0
 	for i := range s.tokens {
 		t := &s.tokens[i]
@@ -818,9 +848,11 @@ func (s *Store) RemoveProject(name string) (revoked, narrowed int, err error) {
 	if name == "" {
 		return 0, 0, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer unlock()
 	kept := make([]Token, 0, len(s.tokens))
 	for _, t := range s.tokens {
 		list := t.ProjectList()
@@ -863,7 +895,10 @@ func (s *Store) RevokeByOwner(userID string) int {
 	if userID == "" {
 		return 0
 	}
-	removed, _ := s.remove(func(t Token) bool { return t.OwnerUserID == userID })
+	removed, err := s.remove(func(t Token) bool { return t.OwnerUserID == userID })
+	if err != nil {
+		log.Printf("auth: revoking the tokens of user %s: %v", userID, err)
+	}
 	return removed
 }
 
@@ -875,7 +910,10 @@ func (s *Store) RevokeOAuthByOwner(userID string) int {
 	if userID == "" {
 		return 0
 	}
-	removed, _ := s.remove(func(t Token) bool { return t.OwnerUserID == userID && t.Kind == KindOAuth })
+	removed, err := s.remove(func(t Token) bool { return t.OwnerUserID == userID && t.Kind == KindOAuth })
+	if err != nil {
+		log.Printf("auth: revoking the OAuth grants of user %s: %v", userID, err)
+	}
 	return removed
 }
 
@@ -887,9 +925,11 @@ func (s *Store) AssignOwnerToOrphans(userID string) int {
 	if userID == "" {
 		return 0
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return 0
+	}
+	defer unlock()
 	updated := 0
 	for i := range s.tokens {
 		if s.tokens[i].OwnerUserID == "" {

@@ -54,6 +54,11 @@ func (r *Router) canSee(p authz.Principal, path string) bool {
 	return p.CanAccessProject(projectOf(path), r.accessConfig())
 }
 
+// pathsFor is canSee for p, for whoever asks path by path.
+func (r *Router) pathsFor(p authz.Principal) func(path string) bool {
+	return func(path string) bool { return r.canSee(p, path) }
+}
+
 // visibleFn is canSee for the paths of one request: true for the owner,
 // otherwise each project's access worked out once, as it depends on the
 // project only. For one goroutine, and for one request (access may change

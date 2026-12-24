@@ -24,17 +24,10 @@ type MediaRef struct {
 	Broken bool   `json:"broken,omitempty"` // the pointer is missing/invalid/not a readable image
 }
 
-// ResolveAttachmentByName resolves an Obsidian image-embed target (`![[X]]`)
-// to a vault-relative attachment path, as ResolveAttachment with no
-// preference and every project visible.
-func (v *Vault) ResolveAttachmentByName(name string) (string, bool) {
-	return v.ResolveAttachment(name, "", nil)
-}
-
-// ResolveAttachment resolves an image-embed target to a vault-relative
-// attachment path. A target carrying a slash is a vault-relative path; a
-// bare filename is looked for in the attachments/ of the project prefer
-// first (the embedding note's), then in the vault-root attachments/ and in
+// ResolveAttachment resolves an Obsidian image-embed target (`![[X]]`) to a
+// vault-relative attachment path. A target carrying a slash is a
+// vault-relative path; a bare filename is looked for in the attachments/ of
+// the project prefer first (the embedding note's), then in the vault-root attachments/ and in
 // each project's. visible, when set, leaves out the projects the reader may
 // not see: the first file of that name in the whole vault exposed the path
 // of a private project, and could be someone else's image (BUG-112, S2-7).
@@ -86,7 +79,12 @@ func (v *Vault) ResolveAttachment(name, prefer string, visible func(project stri
 // the kind, file absent) are NOT errors: the ref is returned with Broken=true
 // so the read never fails. With the flag off the note is treated as ordinary
 // markdown, which keeps each feature fully backward-compatible.
-func (v *Vault) MediaRefForNote(rel string, content []byte) (*MediaRef, string) {
+//
+// visible says which paths the reader may read; nil, every one. A pointer to
+// any other gives what a file that is not there gives: whoever writes a note
+// chooses its pointer, and a type and a size told that a file of a private
+// project exists (BUG-177).
+func (v *Vault) MediaRefForNote(rel string, content []byte, visible func(path string) bool) (*MediaRef, string) {
 	if !v.mediaNotes && !v.tableNotes {
 		return nil, "" // what each case below gives with both off
 	}
@@ -136,7 +134,7 @@ func (v *Vault) MediaRefForNote(rel string, content []byte) (*MediaRef, string) 
 	}
 	ref := &MediaRef{Path: clean, URL: "/vault-files/" + clean}
 	mime, ok := extOK(strings.ToLower(filepath.Ext(clean)))
-	if !ok {
+	if !ok || (visible != nil && !visible(clean)) {
 		ref.Broken = true
 		return ref, kind
 	}

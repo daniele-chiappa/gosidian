@@ -44,6 +44,28 @@ func TestLint_TeamInvalid(t *testing.T) {
 	}
 }
 
+// The sub-agents of a role (IMP-244): a note missing from the project, one
+// that is no note type: agent.
+func TestLint_TeamInvalid_SubAgents(t *testing.T) {
+	l, v, idx := newTestLinter(t)
+	seed(t, v, idx, "p/agents/lettore.md", "---\ntitle: Lettore\ntype: agent\n---\n\nYou read.\n")
+	seed(t, v, idx, "p/skills/test.md", "---\ntitle: Test\ntype: skill\n---\n\nRun the tests.\n")
+	seed(t, v, idx, "p/team.md", "---\ntitle: Team\ntype: team\n---\n\n```team\nroles:\n"+
+		"  dev: {run: claude.run, agents: [agents/lettore, agents/none, skills/test]}\n```\n")
+	issues, err := l.Run(context.Background(), "p", []string{"team-invalid"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, is := range issues {
+		got = append(got, is.Message)
+	}
+	if strings.Join(got, "\n") != "the team at line 6: role dev: sub-agent p/agents/none.md is no note of the project\n"+
+		"the team at line 6: role dev: sub-agent p/skills/test.md is no note type: agent" {
+		t.Fatalf("issues:\n%s", strings.Join(got, "\n"))
+	}
+}
+
 // The guides and skills of a team's roles (IMP-233): a note missing from
 // the project, a skill that is no note type: skill; the team's guide once,
 // not once a role.
@@ -91,7 +113,7 @@ func TestLint_TeamInvalid_Profiles(t *testing.T) {
 		got = append(got, fmt.Sprintf("%s:%d %s", is.File, is.Line, is.Message))
 	}
 	want := []string{
-		"p/profiles/rotto.md:8 the profile at line 8: repo is no field of a profile: " + "agent, run, model, effort, max_turns, max_seconds, max_tokens, access, review, guide, skills, tools",
+		"p/profiles/rotto.md:8 the profile at line 8: repo is no field of a profile: " + "agent, run, model, effort, max_turns, max_seconds, max_tokens, access, review, guide, skills, agents, tools",
 		"p/profiles/vuoto.md:0 a note type: profile holds one ```profile block, this one 0",
 		"p/team.md:9 the team at line 6: role b: profile p/profiles/nessuno.md: no note of the project",
 	}

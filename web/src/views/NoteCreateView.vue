@@ -16,20 +16,18 @@
  * Restores manual note creation, which the v2.0 HTMX→Vue migration never
  * ported (IMP-058); the backend (POST /notes, POST /attach) was already there.
  */
-import { ref, computed, inject, nextTick, onMounted, useId, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { isHttpError } from '@/api/httpError'
 import { createNote } from '@/api/notes'
 import { runQuery } from '@/api/query'
 import { attachFile } from '@/api/attach'
 import { projectOfPath, useTreeStore } from '@/stores/tree'
-import { useWindowsStore, type OpenSpec } from 'plancia'
-import { base, planciaKey } from '@/composables/planciaKey'
+import { base, planciaKey, useOpenWindow } from '@/composables/planciaKey'
 import { appForType } from '@/composables/pluginApps'
 import { noteFrontmatter } from './noteFrontmatter'
 import { useExtraCatalog } from '@/composables/useExtraCatalog'
 import { useAuthStore } from '@/stores/auth'
-import { errorText } from '@/api/errors'
+import { errorText, serverError } from '@/api/errors'
 import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 import { DIAGRAM_KINDS, READY_IDS, useDiagramLabels } from '@/components/domain/diagramLabels'
 
@@ -40,8 +38,7 @@ const emit = defineEmits<{ close: [] }>()
 
 const { t } = useI18n()
 const treeStore = useTreeStore()
-const store = useWindowsStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
+const openWindow = useOpenWindow()
 
 type Kind = 'markdown' | 'image' | 'diagram' | 'calendar' | 'layout' | 'discussion'
 const kind = ref<Kind>('markdown')
@@ -191,7 +188,7 @@ async function submit() {
       created = await createNote(notePath.value, content)
     } catch (e) {
       // The name is taken (IMP-220, F-24): which file, not the server's English.
-      if (isHttpError(e) && e.response?.status === 409) {
+      if (serverError(e).status === 409) {
         fail(t('note_create.err_exists', { path: notePath.value }), 'name')
         return
       }

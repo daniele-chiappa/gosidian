@@ -518,8 +518,8 @@ type AgentsConfig struct {
 	MaxReport       int `toml:"max_report"`
 	MaxPromptReport int `toml:"max_prompt_report"`
 	// MaxPromptNotes is the most bytes of the guides and skills of a role
-	// its agent receives in its system prompt (IMP-233); default 65536,
-	// from 1024 to 1048576.
+	// its agent receives in its system prompt (IMP-233) and, counted apart,
+	// of its sub-agents (IMP-244), the guides once for each; default 65536, from 1024 to 1048576.
 	MaxPromptNotes int `toml:"max_prompt_notes"`
 }
 
@@ -636,6 +636,15 @@ type MCPConfig struct {
 	// MaxStepOutputShown is how many bytes of a step's output
 	// memory_pipelines shows; default 4096.
 	MaxStepOutputShown int `toml:"max_step_output_shown"`
+	// ImagesMax, ImagesMaxBytes, ImagesMaxSide and ImagesMaxPixels cap the
+	// images memory_get gives with media: "images" (IMP-264): how many a
+	// call (default 10), the bytes of their JPEGs together (4 MiB), the
+	// longest side they are scaled to (1280), and the pixels of an image
+	// the server decodes (50 million).
+	ImagesMax       int `toml:"images_max"`
+	ImagesMaxBytes  int `toml:"images_max_bytes"`
+	ImagesMaxSide   int `toml:"images_max_side"`
+	ImagesMaxPixels int `toml:"images_max_pixels"`
 	// PackageMaxFiles and PackageMaxBytes cap a memory_ingest package
 	// (as: package, IMP-116): its files, and its size unpacked.
 	PackageMaxFiles    int      `toml:"package_max_files"`    // default 500
@@ -911,7 +920,13 @@ func (c *Config) ApplyEnv() error {
 		}
 		c.MCP.PluginToolTimeout = d
 	}
-	if err := envPositiveInts(map[string]*int{"GOSIDIAN_MCP_MAX_STEP_OUTPUT_SHOWN": &c.MCP.MaxStepOutputShown}); err != nil {
+	if err := envPositiveInts(map[string]*int{
+		"GOSIDIAN_MCP_MAX_STEP_OUTPUT_SHOWN": &c.MCP.MaxStepOutputShown,
+		"GOSIDIAN_MCP_IMAGES_MAX":            &c.MCP.ImagesMax,
+		"GOSIDIAN_MCP_IMAGES_MAX_BYTES":      &c.MCP.ImagesMaxBytes,
+		"GOSIDIAN_MCP_IMAGES_MAX_SIDE":       &c.MCP.ImagesMaxSide,
+		"GOSIDIAN_MCP_IMAGES_MAX_PIXELS":     &c.MCP.ImagesMaxPixels,
+	}); err != nil {
 		return err
 	}
 	if v := envValue("GOSIDIAN_MCP_PACKAGE_MAX_FILES"); v != "" {
@@ -1333,6 +1348,10 @@ func (c *Config) applyDefaults() {
 		{&c.Pipelines.MaxPluginFiles, 100},
 		{&c.Pipelines.MaxPluginFilesOut, 200},
 		{&c.Pipelines.MaxPluginGraphBytes, 8 << 20},
+		{&c.MCP.ImagesMax, 10},
+		{&c.MCP.ImagesMaxBytes, 4 << 20},
+		{&c.MCP.ImagesMaxSide, 1280},
+		{&c.MCP.ImagesMaxPixels, 50_000_000},
 		{&c.Web.GraphDefaultNodes, 2000},
 		{&c.Web.GraphMaxNodes, 5000},
 		{&c.Web.GraphMaxEdges, 50000},

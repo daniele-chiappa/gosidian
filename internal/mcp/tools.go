@@ -155,7 +155,7 @@ func (s *Server) registerTools() {
 		mcp.WithNumber("max_bytes", mcp.Description("Body cap in bytes, which truncates even below the default threshold. Ignored with raw:true.")),
 		mcp.WithBoolean("render_views", mcp.Description("Also compute the note's ```view blocks: each block stays, its result after it between gosidian:view-result markers. Off by default, so a note read to be edited comes back as it is on disk (the hint then says how many blocks were left uncomputed); never write the computed result back.")),
 		mcp.WithString("transfer", mcp.Description("\"http\": instead of the body, a single-use URL (5 min) to GET the note's raw bytes with no Authorization header, plus its etag and size: a body on your own disk without context tokens when you cannot read your bearer for /download (a cautious client blocks reading it from its config).")),
-		mcp.WithString("media", mcp.Description("\"inline\": the note's images as text, from their image notes (in <note>_img/, described by a pipeline): [icon: label] inside a sentence, [image: label] description on a line of their own; media_inline counts them. To read a document whole, as a model would; never write it back.")),
+		mcp.WithString("media", mcp.Description("\"inline\": the note's images as text, from their image notes (in <note>_img/, described by a pipeline): [icon: label] inside a sentence, [image: label] description on a line of their own; media_inline counts them. To read a document whole, as a model would; never write it back. \"images\": also the images themselves, scaled down.")),
 		mcp.WithString("version", mcp.Description("\"valid\" or a tag: the note as that version holds it, instead of as it is (memory_versions); \"draft\": as it is, when the note gives you a version of its own. The etag of a version is no etag to write with.")),
 	), s.handleGet)
 
@@ -260,7 +260,7 @@ func (s *Server) registerTools() {
 	), s.handleBacklinks)
 
 	s.impl.AddTool(mcp.NewTool("memory_outlinks",
-		mcp.WithDescription("List wiki-links leaving the given note, with their resolved paths (if any); a link written in a frontmatter value carries its key in `field`. Pass include_cross_project=true to also flag links that point into a different top-level project via `cross_project: true` on each entry — scoped tokens always ignore this flag (they cannot see outside their project)."),
+		mcp.WithDescription("List wiki-links leaving the given note, with their resolved paths (if any; a note of a project the token does not read is as none, unless the project is public); a link written in a frontmatter value carries its key in `field`. Pass include_cross_project=true to also flag links that point into a different top-level project via `cross_project: true` on each entry — scoped tokens always ignore this flag (they cannot see outside their project)."),
 		mcp.WithString("path", mcp.Required(), mcp.Description("Vault-relative path of the source note.")),
 		mcp.WithBoolean("include_cross_project", mcp.Description("When true, each outlink carries `cross_project: true` if its resolved path is in a different top-level project. Default false.")),
 	), s.handleOutlinks)
@@ -605,6 +605,8 @@ type noteContent struct {
 	// MediaInline counts the images put as text (media: inline, IMP-170):
 	// Content is then not the file as stored.
 	MediaInline *pipeline.MediaStats `json:"media_inline,omitempty"`
+	// Images says which images come with the note (media: images, IMP-264).
+	Images *noteImages `json:"images,omitempty"`
 	// Valid is the note's valid version, when it has one (IMP-201).
 	Valid *noteValid `json:"valid_version,omitempty"`
 	// Version is the version read, when the note gave it (IMP-228).
@@ -674,7 +676,7 @@ func (s *Server) handleGet(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 		Valid:   valid,
 		Version: chosen,
 	}
-	if ref, kind := s.vault.MediaRefForNote(note.Path, note.Content); kind != "" {
+	if ref, kind := s.vault.MediaRefForNote(note.Path, note.Content, s.readable(tok)); kind != "" {
 		nc.Kind = kind
 		nc.Media = ref
 	}
@@ -687,8 +689,8 @@ func (s *Server) handleGet(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 		}
 	}
 	media := req.GetString("media", "")
-	if media != "" && media != "keep" && media != "inline" {
-		return mcp.NewToolResultErrorf("media %q: inline or keep", media), nil
+	if media != "" && media != "keep" && media != "inline" && media != "images" {
+		return mcp.NewToolResultErrorf("media %q: inline, images or keep", media), nil
 	}
 	viewsNote := ""
 	if req.GetBool("render_views", false) {
@@ -756,7 +758,19 @@ func (s *Server) handleGet(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 	if chosen != "" {
 		version = chosen
 	}
-	nc.Hint = joinHints(nc.Hint, viewsNote, validHint(valid, version), chosenHint(chosen))
+	imagesNote := ""
+	if media == "images" {
+		switch {
+		case !strings.HasSuffix(strings.ToLower(note.Path), ".md"):
+			imagesNote = "no images: media \"images\" gives those of a .md note"
+		case nc.Truncated:
+			imagesNote = "no images with a truncated body: pass raw:true with media \"images\""
+		}
+	}
+	nc.Hint = joinHints(nc.Hint, viewsNote, imagesNote, validHint(valid, version), chosenHint(chosen))
+	if media == "images" && imagesNote == "" {
+		return s.withNoteImages(ctx, tok, note.Path, note.Content, nc)
+	}
 	return mcp.NewToolResultJSON(nc)
 }
 
@@ -1211,7 +1225,7 @@ func (s *Server) handleRenameNote(ctx context.Context, req mcp.CallToolRequest) 
 	mine, others := s.referrers(tok, fromRel)
 	var rewritten []string
 	err = s.underLock(append([]string{fromRel, toRel}, mine...), func() (err error) {
-		if rewritten, err = s.vault.RenameNoteRewriting(s.index, fromRel, toRel, inSet(mine)); err != nil {
+		if rewritten, err = s.vault.RenameNoteRewriting(s.index, fromRel, toRel, inSet(mine), s.knownNotes(tok)); err != nil {
 			return err
 		}
 		s.auditWrite(ctx, audit.ActionRename, fromRel, toRel, 0)
@@ -1315,7 +1329,7 @@ func (s *Server) handleMoveNote(ctx context.Context, req mcp.CallToolRequest) (*
 	mine, others := s.referrers(tok, fromRel)
 	var rewritten []string
 	err = s.underLock(append([]string{fromRel, dest}, mine...), func() (err error) {
-		if rewritten, err = s.vault.MoveNoteRewriting(s.index, fromRel, project, folder, inSet(mine)); err != nil {
+		if rewritten, err = s.vault.MoveNoteRewriting(s.index, fromRel, project, folder, inSet(mine), s.knownNotes(tok)); err != nil {
 			return err
 		}
 		s.auditWrite(ctx, audit.ActionRename, fromRel, dest, 0)
@@ -1576,7 +1590,7 @@ func (s *Server) handleOutlinks(ctx context.Context, req mcp.CallToolRequest) (*
 	crossProject := req.GetBool("include_cross_project", false) && tok.IsAdmin()
 	srcProject := topLevelProject(path)
 
-	outs, err := s.index.Outlinks(path)
+	outs, err := s.index.OutlinksVisible(path, s.knownNotes(tok))
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("outlinks failed", err), nil
 	}

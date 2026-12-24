@@ -2,32 +2,12 @@ package mcp
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/mark3labs/mcp-go/mcp"
 )
-
-// defaultDownloadTicketTTL bounds how long a minted download ticket stays
-// redeemable. Short by design, like an upload ticket: the URL carries no
-// bearer, so its window of validity is its whole security budget.
-const defaultDownloadTicketTTL = 5 * time.Minute
-
-// maxDownloadTicketsPerToken caps the unredeemed download tickets one token
-// may hold: they live in memory until redeemed or expired.
-const maxDownloadTicketsPerToken = 16
-
-// downloadTicket is a pending memory_get transfer:"http": one note, readable
-// once on the redemption endpoint by whoever holds the id (IMP-142).
-type downloadTicket struct {
-	Path    string
-	TokenID string
-	Expires time.Time
-}
 
 // mintDownloadTicket handles memory_get transfer:"http". The note has been
 // loaded and scope-checked by the caller; the agent gets a single-use URL it
@@ -40,34 +20,10 @@ func (s *Server) mintDownloadTicket(ctx context.Context, tok *auth.Token, path, 
 	if s.pathInHiddenProject(path) {
 		return mcp.NewToolResultErrorf("note %q not found", path)
 	}
-	buf := make([]byte, 16)
-	if _, err := rand.Read(buf); err != nil {
-		return mcp.NewToolResultErrorFromErr("mint ticket", err)
+	id, expires, ok := s.downloadTickets.mint(tok.ID, ticketTTL, path)
+	if !ok {
+		return mcp.NewToolResultErrorf("too many pending download tickets for this token (max %d): redeem them or let them expire", maxTicketsPerToken)
 	}
-	id := hex.EncodeToString(buf)
-	tk := &downloadTicket{Path: path, TokenID: tok.ID, Expires: time.Now().Add(defaultDownloadTicketTTL)}
-
-	s.downloadTicketsMu.Lock()
-	if s.downloadTickets == nil {
-		s.downloadTickets = make(map[string]*downloadTicket)
-	}
-	now := time.Now()
-	pending := 0
-	for k, v := range s.downloadTickets {
-		if now.After(v.Expires) {
-			delete(s.downloadTickets, k)
-			continue
-		}
-		if v.TokenID == tok.ID {
-			pending++
-		}
-	}
-	if pending >= maxDownloadTicketsPerToken {
-		s.downloadTicketsMu.Unlock()
-		return mcp.NewToolResultErrorf("too many pending download tickets for this token (max %d): redeem them or let them expire", maxDownloadTicketsPerToken)
-	}
-	s.downloadTickets[id] = tk
-	s.downloadTicketsMu.Unlock()
 
 	endpoint := basePathFromContext(ctx) + "/download/" + id
 	res, _ := mcp.NewToolResultJSON(map[string]any{
@@ -76,29 +32,12 @@ func (s *Server) mintDownloadTicket(ctx context.Context, tok *auth.Token, path, 
 		"size":       size,
 		"ticket":     id,
 		"endpoint":   endpoint,
-		"expires":    tk.Expires.UTC().Format(time.RFC3339),
+		"expires":    expires.UTC().Format(time.RFC3339),
 		"method":     "GET",
 		"single_use": true,
 		"hint":       "GET this endpoint on the SAME host as your MCP URL — no Authorization header needed, the ticket is the credential. Single-use: any attempt consumes it; on failure call memory_get with transfer:\"http\" again. The response carries the note's ETag, to pass as if_match on the write that follows. Example: curl -sf -o note.md <mcp-host>" + endpoint,
 	})
 	return res
-}
-
-// takeDownloadTicket atomically consumes a ticket, like takeIngestTicket: the
-// bool reports whether the id existed, a nil ticket with ok=true that it had
-// expired, and either way the id is gone afterwards.
-func (s *Server) takeDownloadTicket(id string) (*downloadTicket, bool) {
-	s.downloadTicketsMu.Lock()
-	defer s.downloadTicketsMu.Unlock()
-	tk, ok := s.downloadTickets[id]
-	if !ok {
-		return nil, false
-	}
-	delete(s.downloadTickets, id)
-	if time.Now().After(tk.Expires) {
-		return nil, true
-	}
-	return tk, true
 }
 
 // handleDownloadTicketRedeem is the HTTP side of memory_get transfer:"http",
@@ -111,16 +50,12 @@ func (s *Server) handleDownloadTicketRedeem(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed: GET the ticket endpoint")
 		return
 	}
-	i := strings.LastIndex(r.URL.Path, "/download/")
-	id := ""
-	if i >= 0 {
-		id = r.URL.Path[i+len("/download/"):]
-	}
-	if id == "" || strings.Contains(id, "/") {
+	id := ticketID(r.URL.Path, "/download/")
+	if id == "" {
 		writeJSONError(w, http.StatusNotFound, "unknown download endpoint")
 		return
 	}
-	tk, existed := s.takeDownloadTicket(id)
+	tk, existed := s.downloadTickets.take(id)
 	if !existed {
 		writeJSONError(w, http.StatusNotFound, "unknown or already-consumed download ticket (single-use: mint a new one with memory_get transfer:\"http\")")
 		return
@@ -129,7 +64,7 @@ func (s *Server) handleDownloadTicketRedeem(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusGone, "download ticket expired; mint a new one with memory_get transfer:\"http\"")
 		return
 	}
-	tok := s.tokenByID(tk.TokenID)
+	tok := s.tokenByID(tk.tokenID)
 	if tok == nil {
 		writeJSONError(w, http.StatusForbidden, "the token that minted this ticket no longer exists")
 		return
@@ -138,7 +73,7 @@ func (s *Server) handleDownloadTicketRedeem(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusForbidden, "token lacks read scope")
 		return
 	}
-	s.serveNoteBytes(w, tok, tk.Path)
+	s.serveNoteBytes(w, tok, tk.what)
 }
 
 // tokenByID finds the token a ticket was minted with: the admin token in

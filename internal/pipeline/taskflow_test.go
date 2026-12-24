@@ -29,6 +29,8 @@ type crew struct {
 	prs     []string         // "merge <url>", "close <url>"
 	deletes []any            // x.pr's delete_branch, call by call
 	old     bool             // x.run is of a plugin too old to resume a branch
+	agents  bool             // x.run's plugin says it takes sub-agents
+	tools   []string         // the tools x.run's plugin says it gives
 	checks  float64          // exec.run's exit code
 	execs   int              // exec.run's calls
 	looks   int              // preview.publish's calls
@@ -60,6 +62,22 @@ type picky struct{ Type }
 
 func (picky) Takes(...string) bool { return false }
 
+// herder is an executor of a plugin that says it takes sub-agents, and
+// which tools it gives.
+type herder struct {
+	Type
+	tools []string
+}
+
+func (herder) Takes(path ...string) bool { return len(path) == 1 && path[0] == "agents" }
+
+func (h herder) Values(path ...string) []string {
+	if len(path) == 1 && path[0] == "tools" {
+		return h.tools
+	}
+	return nil
+}
+
 // capped is an executor whose preset lets a step spend at most most.
 type capped struct {
 	Type
@@ -74,6 +92,10 @@ func (c *crew) Type(use string) (Type, bool) {
 	if use == "x.run" && c.most != nil {
 		t, _ := c.typ(use)
 		return capped{t, *c.most}, true
+	}
+	if use == "x.run" && c.agents {
+		t, _ := c.typ(use)
+		return herder{t, c.tools}, true
 	}
 	if use == "x.run" && c.old {
 		t, _ := c.typ(use)
@@ -151,7 +173,11 @@ const flowTeam = "---\ntitle: squadra\ntype: team\n---\n\n```team\ncoordinator: 
 	"  reader:\n    run: x.run\n    repo: sandbox\n    access: read\n    review: true\n```\n"
 
 func flowEngine(t *testing.T) (*Engine, *fakeHost, *crew) {
-	e, host := newEngine(t, Config{Tasks: TaskConfig{MaxAttempts: 2}})
+	return flowEngineWith(t, TaskConfig{MaxAttempts: 2})
+}
+
+func flowEngineWith(t *testing.T, tasks TaskConfig) (*Engine, *fakeHost, *crew) {
+	e, host := newEngine(t, Config{Tasks: tasks})
 	c := &crew{}
 	e.Types().Extend(c)
 	host.notes["p/squadra.md"] = flowTeam

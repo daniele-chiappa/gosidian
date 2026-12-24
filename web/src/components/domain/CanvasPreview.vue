@@ -13,12 +13,11 @@
  * windows); a file card names the note it opens, with the start of it, or
  * the image it shows; a card the reader may not see is its path alone.
  */
-import { computed, inject, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { List, Maximize, Minus, Plus } from 'lucide-vue-next'
-import { useWindowsStore, type OpenSpec } from 'plancia'
 import type { CanvasCard, CanvasData } from '@/api/notes'
-import { planciaKey, base } from '@/composables/planciaKey'
+import { base, noteWindow, useOpenWindow } from '@/composables/planciaKey'
 import MarkdownPreview from './MarkdownPreview.vue'
 import { READABLE_FIT, bounds, colorOf, edgeShape, fit, zoomAt } from './canvasGeometry'
 import { isWebURL } from './noteLinks'
@@ -27,8 +26,7 @@ import { isWebURL } from './noteLinks'
 const props = defineProps<{ canvas: CanvasData; path?: string }>()
 
 const { t } = useI18n()
-const store = useWindowsStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
+const openWindow = useOpenWindow()
 
 const plane = computed(() => bounds(props.canvas.nodes))
 const groups = computed(() =>
@@ -103,12 +101,7 @@ const connections = computed(() =>
 
 function openNote(c: CanvasCard) {
   if (!c.path) return
-  openWindow({
-    type: 'note',
-    key: planciaKey('note', c.path),
-    title: c.title || base(c.path),
-    props: { path: c.path },
-  })
+  openWindow(noteWindow(c.path, c.title || base(c.path)))
 }
 
 // The view: a scale and an offset of the plane in the viewport.
@@ -116,8 +109,15 @@ const viewport = ref<HTMLElement | null>(null)
 const view = ref({ k: 1, tx: 0, ty: 0 })
 // Set once the reader moves or zooms: a resize then keeps their view.
 let moved = false
-const transform = computed(
-  () => `translate(${view.value.tx}px, ${view.value.ty}px) scale(${view.value.k})`,
+// Written on the plane, not bound in the template: each step of a move would
+// draw every card and connection again.
+const planeEl = ref<HTMLElement | null>(null)
+watch(
+  [planeEl, view],
+  ([el, { k, tx, ty }]) => {
+    if (el) el.style.transform = `translate(${tx}px, ${ty}px) scale(${k})`
+  },
+  { flush: 'post' },
 )
 
 // A canvas opens no smaller than READABLE_FIT, from its top left corner when
@@ -293,8 +293,9 @@ watch(plane, fitView)
     </div>
     <div
       v-else-if="!canvas.error"
+      ref="planeEl"
       class="absolute left-0 top-0 origin-top-left"
-      :style="{ transform, width: `${plane.width}px`, height: `${plane.height}px` }"
+      :style="{ width: `${plane.width}px`, height: `${plane.height}px` }"
     >
       <div
         v-for="g in groups"

@@ -29,6 +29,7 @@ import (
 	"github.com/gosidian/gosidian/internal/audit"
 	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/gosidian/gosidian/internal/clock"
+	"github.com/gosidian/gosidian/internal/frontmatter"
 	"github.com/gosidian/gosidian/internal/index"
 	"github.com/gosidian/gosidian/internal/parser"
 	"github.com/gosidian/gosidian/internal/vault"
@@ -240,100 +241,33 @@ func (s *Server) listHandoffs(tok *auth.Token, project, forAgent, statusFilter s
 // reads, all of them or, for one status, those the index has with it: the
 // bootstrap read every handoff of the vault off the disk, closed ones
 // included, to show the pending ten (IMP-161, S3-11).
-func (s *Server) handoffCandidates(project, status string) ([]index.NoteRow, error) {
-	if status == "all" {
-		return s.index.NotesOfType("handoff", "")
-	}
+func (s *Server) handoffCandidates(project, status string) ([]index.QueryHit, error) {
 	opts := index.QueryOptions{
 		Projects: []string{project},
 		Folders:  []string{project + "/handoffs/**"},
-		Where: []index.FieldCond{
-			{Field: "type", Op: index.OpEq, Values: []string{"handoff"}},
-			{Field: "status", Op: index.OpEq, Values: []string{status}},
-		},
-		Sort:  "path",
-		Limit: index.QueryMaxLimit,
+		Where:    []index.FieldCond{{Field: "type", Op: index.OpEq, Values: []string{"handoff"}}},
 	}
-	var out []index.NoteRow
-	for {
-		hits, total, err := s.index.Query(opts)
-		if err != nil {
-			return nil, err
-		}
-		for _, h := range hits {
-			out = append(out, index.NoteRow{Path: h.Path, Title: h.Title})
-		}
-		opts.Offset += opts.Limit
-		if opts.Offset >= total {
-			return out, nil
-		}
+	if status != "all" {
+		opts.Where = append(opts.Where, index.FieldCond{Field: "status", Op: index.OpEq, Values: []string{status}})
 	}
+	return s.everyHit(opts)
 }
 
 func (s *Server) handleClaimHandoff(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	path, err := req.RequireString("path")
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	rel, err := s.vault.Rel(path)
-	if err != nil {
-		return mcp.NewToolResultErrorFromErr("invalid path", err), nil
-	}
-	tok, errRes := s.authorizeWrite(ctx, rel)
-	if errRes != nil {
-		return errRes, nil
-	}
-
-	// The whole read→check→flip sequence runs under the path lock (in
-	// writeNote): among N concurrent claimants exactly one sees
-	// status=pending.
-	now := clock.NoteTime(time.Now())
-	claimer := tokenIdentity(tok)
-	res, werr := s.writeNote(ctx, tok, noteWrite{
-		rel: rel, mode: writeReplace, action: audit.ActionUpdate,
-		content: func(note *vault.Note) ([]byte, error) {
-			raw := parser.FrontmatterRawForPath(rel, note.Content)
-			fm := parser.ParseFrontmatterFields(raw)
-			if !isHandoffNote(raw) {
-				return nil, contentError("%q is not a handoff note (missing type: handoff)", rel)
-			}
-			switch status := fmString(fm, "status"); status {
-			case "pending":
-				// claimable
-			case "claimed":
-				return nil, contentError("handoff %q already claimed by %s at %s", rel, fmString(fm, "claimed_by"), fmString(fm, "claimed_at"))
-			default:
-				return nil, contentError("handoff %q is %q, not pending", rel, status)
-			}
-			updated, err := handoffSetStatus(note.Content, "claimed", [][2]string{
-				{"claimed_by", claimer},
-				{"claimed_at", now},
-			})
-			if err != nil {
-				return nil, contentError("claim failed: %v", err)
-			}
-			return updated, nil
-		},
+	return s.moveHandoff(ctx, req, "claimed", "", func(rel string, fm map[string]any, _ *auth.Token) error {
+		switch status := fmString(fm, "status"); status {
+		case "pending":
+			return nil
+		case "claimed":
+			return contentError("handoff %q already claimed by %s at %s", rel, fmString(fm, "claimed_by"), fmString(fm, "claimed_at"))
+		default:
+			return contentError("handoff %q is %q, not pending", rel, status)
+		}
 	})
-	if werr != nil {
-		return handoffWriteError(rel, werr), nil
-	}
-
-	out := map[string]any{
-		"path":       rel,
-		"status":     "claimed",
-		"claimed_by": claimer,
-		"claimed_at": now,
-	}
-	if res.ETag != "" {
-		out["etag"] = res.ETag
-	}
-	return mcp.NewToolResultJSON(out)
 }
 
 func (s *Server) handleCompleteHandoff(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	path, err := req.RequireString("path")
-	if err != nil {
+	if _, err := req.RequireString("path"); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	outcome, err := req.RequireString("outcome")
@@ -343,7 +277,28 @@ func (s *Server) handleCompleteHandoff(ctx context.Context, req mcp.CallToolRequ
 	if outcome != "done" && outcome != "rejected" {
 		return mcp.NewToolResultErrorf("unknown outcome %q (expected done or rejected)", outcome), nil
 	}
-	outcomeNote := strings.TrimSpace(req.GetString("note", ""))
+	return s.moveHandoff(ctx, req, outcome, strings.TrimSpace(req.GetString("note", "")), func(rel string, fm map[string]any, tok *auth.Token) error {
+		if status := fmString(fm, "status"); status != "claimed" {
+			return contentError("handoff %q is %q, not claimed (claim it first)", rel, status)
+		}
+		// Admin tokens (unscoped) may complete on behalf of anyone — the
+		// escape hatch for stuck claims from dead agents.
+		if by := fmString(fm, "claimed_by"); !tok.IsAdmin() && by != tokenIdentity(tok) {
+			return contentError("handoff %q was claimed by %s; only the claimer or an admin token can complete it", rel, by)
+		}
+		return nil
+	})
+}
+
+// moveHandoff puts the handoff of the call in status, with who did it and
+// when, and the outcome's note at its end, when may allows it. The read, the
+// check and the write run under the path lock (in writeNote): of N who claim
+// at once exactly one sees status pending.
+func (s *Server) moveHandoff(ctx context.Context, req mcp.CallToolRequest, status, outcomeNote string, may func(rel string, fm map[string]any, tok *auth.Token) error) (*mcp.CallToolResult, error) {
+	path, err := req.RequireString("path")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
 	rel, err := s.vault.Rel(path)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("invalid path", err), nil
@@ -352,35 +307,30 @@ func (s *Server) handleCompleteHandoff(ctx context.Context, req mcp.CallToolRequ
 	if errRes != nil {
 		return errRes, nil
 	}
-
-	now := clock.NoteTime(time.Now())
-	completer := tokenIdentity(tok)
+	verb, did := "claim", "claimed"
+	if status != "claimed" {
+		verb, did = "complete", "completed"
+	}
+	now, who := clock.NoteTime(time.Now()), tokenIdentity(tok)
 	res, werr := s.writeNote(ctx, tok, noteWrite{
 		rel: rel, mode: writeReplace, action: audit.ActionUpdate,
 		content: func(note *vault.Note) ([]byte, error) {
 			raw := parser.FrontmatterRawForPath(rel, note.Content)
-			fm := parser.ParseFrontmatterFields(raw)
 			if !isHandoffNote(raw) {
 				return nil, contentError("%q is not a handoff note (missing type: handoff)", rel)
 			}
-			if status := fmString(fm, "status"); status != "claimed" {
-				return nil, contentError("handoff %q is %q, not claimed (claim it first)", rel, status)
+			if err := may(rel, parser.ParseFrontmatterFields(raw), tok); err != nil {
+				return nil, err
 			}
-			// Admin tokens (unscoped) may complete on behalf of anyone — the
-			// escape hatch for stuck claims from dead agents.
-			if claimedBy := fmString(fm, "claimed_by"); !tok.IsAdmin() && claimedBy != completer {
-				return nil, contentError("handoff %q was claimed by %s; only the claimer or an admin token can complete it", rel, claimedBy)
-			}
-			updated, err := handoffSetStatus(note.Content, outcome, [][2]string{
-				{"completed_by", completer},
-				{"completed_at", now},
+			updated, err := handoffSetStatus(note.Content, status, [][2]string{
+				{did + "_by", frontmatter.Scalar(who)},
+				{did + "_at", now},
 			})
 			if err != nil {
-				return nil, contentError("complete failed: %v", err)
+				return nil, contentError("%s failed: %v", verb, err)
 			}
 			if outcomeNote != "" {
-				body := strings.TrimRight(string(updated), "\n")
-				updated = []byte(body + "\n\n## Outcome\n\n" + outcomeNote + "\n")
+				updated = []byte(strings.TrimRight(string(updated), "\n") + "\n\n## Outcome\n\n" + outcomeNote + "\n")
 			}
 			return updated, nil
 		},
@@ -388,12 +338,11 @@ func (s *Server) handleCompleteHandoff(ctx context.Context, req mcp.CallToolRequ
 	if werr != nil {
 		return handoffWriteError(rel, werr), nil
 	}
-
 	out := map[string]any{
-		"path":         rel,
-		"status":       outcome,
-		"completed_by": completer,
-		"completed_at": now,
+		"path":      rel,
+		"status":    status,
+		did + "_by": who,
+		did + "_at": now,
 	}
 	if res.ETag != "" {
 		out["etag"] = res.ETag
@@ -431,16 +380,19 @@ func handoffSlug(from, to string) string {
 	return base
 }
 
+// renderHandoffBody is a new handoff's note. The names come from the caller
+// and from the token: written as YAML strings, none of them adds a key or
+// loses what follows a " #".
 func renderHandoffBody(from, to, createdBy string, created time.Time, summary string, pending []string) string {
 	var sb strings.Builder
 	sb.WriteString("---\n")
-	fmt.Fprintf(&sb, "title: Handoff %s → %s\n", from, to)
+	fmt.Fprintf(&sb, "title: %s\n", frontmatter.Scalar("Handoff "+from+" → "+to))
 	fmt.Fprintf(&sb, "type: handoff\n")
 	fmt.Fprintf(&sb, "status: pending\n")
-	fmt.Fprintf(&sb, "from_agent: %s\n", from)
-	fmt.Fprintf(&sb, "to_agent: %s\n", to)
+	fmt.Fprintf(&sb, "from_agent: %s\n", frontmatter.Scalar(from))
+	fmt.Fprintf(&sb, "to_agent: %s\n", frontmatter.Scalar(to))
 	fmt.Fprintf(&sb, "created: %s\n", clock.NoteTime(created))
-	fmt.Fprintf(&sb, "created_by: %s\n", createdBy)
+	fmt.Fprintf(&sb, "created_by: %s\n", frontmatter.Scalar(createdBy))
 	fmt.Fprintf(&sb, "tags: [type:handoff, status:pending]\n")
 	sb.WriteString("---\n\n")
 	fmt.Fprintf(&sb, "# Handoff %s → %s\n\n", from, to)
@@ -483,11 +435,17 @@ func tokenIdentity(tok *auth.Token) string {
 	return tok.Name + "@" + tok.ID
 }
 
-var statusTagRe = regexp.MustCompile(`status:[a-z-]+`)
+var (
+	// statusTagRe is a status tag in a line of the tags: at the start of an
+	// item, after what may come before one, and up to its end.
+	statusTagRe = regexp.MustCompile(`(^|[\s\[,"'#])status:[^\s,\]"'#]+`)
+	commentRe   = regexp.MustCompile(`(?:^|\s)#`)
+	topKeyRe    = regexp.MustCompile(`^[a-zA-Z_][\w-]*:`)
+)
 
 // handoffSetStatus rewrites the frontmatter block of a handoff note: sets the
-// `status:` field, mirrors it into the status:* entry of the tags line when
-// present, and upserts the extra key/value pairs before the closing
+// `status:` field, mirrors it into the status:* entry of the tags when
+// present, on one line or several (BUG-182), and upserts the extra key/value pairs before the closing
 // delimiter. The body is left untouched. Only canonical top-level keys (no
 // leading indentation) are recognised — the shape renderHandoffBody emits.
 func handoffSetStatus(content []byte, newStatus string, extra [][2]string) ([]byte, error) {
@@ -507,14 +465,21 @@ func handoffSetStatus(content []byte, newStatus string, extra [][2]string) ([]by
 		return nil, fmt.Errorf("unterminated frontmatter block")
 	}
 
-	statusSeen := false
+	statusSeen, inTags := false, false
 	for i := 1; i < closing; i++ {
 		switch {
 		case strings.HasPrefix(lines[i], "status:"):
 			lines[i] = "status: " + newStatus
-			statusSeen = true
-		case strings.HasPrefix(lines[i], "tags:"):
-			lines[i] = statusTagRe.ReplaceAllString(lines[i], "status:"+newStatus)
+			statusSeen, inTags = true, false
+		case topKeyRe.MatchString(lines[i]):
+			inTags = strings.HasPrefix(lines[i], "tags:")
+		}
+		if inTags {
+			tags, comment := lines[i], ""
+			if at := commentRe.FindStringIndex(tags); at != nil {
+				tags, comment = tags[:at[0]], tags[at[0]:]
+			}
+			lines[i] = statusTagRe.ReplaceAllString(tags, "${1}status:"+newStatus) + comment
 		}
 	}
 

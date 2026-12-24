@@ -33,6 +33,9 @@ type globalCheckResult struct {
 	Project       string      `json:"project"`
 	GlobalPrivate string      `json:"global_private"`
 	Referenced    []globalRef `json:"referenced"`
+	// Note says the check could not look, for a token that does not read
+	// the global-private project.
+	Note string `json:"note,omitempty"`
 }
 
 func (s *Server) handleGlobalCheck(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -46,6 +49,13 @@ func (s *Server) handleGlobalCheck(ctx context.Context, req mcp.CallToolRequest)
 	}
 	res := globalCheckResult{Project: project, GlobalPrivate: s.globalPrivate, Referenced: []globalRef{}}
 	if !s.globalEnabled || s.globalPrivate == "" {
+		return mcp.NewToolResultJSON(res)
+	}
+
+	if !tok.AllowsProject(s.globalPrivate) {
+		// The notes it would name are none of the token's (BUG-179), and an
+		// empty list alone would say the project is safe to publish.
+		res.Note = "not checked: this token cannot read " + s.globalPrivate + ", so whether the project links to its notes is not known"
 		return mcp.NewToolResultJSON(res)
 	}
 

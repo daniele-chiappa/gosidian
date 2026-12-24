@@ -14,6 +14,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { MediaRef } from '@/api/notes'
+import { formatSize } from '@/api/format'
 import MarkdownPreview from './MarkdownPreview.vue'
 
 const { t } = useI18n()
@@ -133,19 +134,11 @@ watch(() => props.media.url, load, { immediate: true })
 const totalPages = computed(() => Math.max(1, Math.ceil(rows.value.length / PAGE_SIZE)))
 const pageRows = computed(() => rows.value.slice(page.value * PAGE_SIZE, (page.value + 1) * PAGE_SIZE))
 
-const sizeLabel = computed(() => {
-  const n = props.media.size
-  if (!n) return ''
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`
-})
-
 // Metadata line under the table: path · mime · size · row count.
 const metaLabel = computed(() => {
   const parts = [props.media.path]
   if (props.media.mime) parts.push(props.media.mime)
-  if (sizeLabel.value) parts.push(sizeLabel.value)
+  if (props.media.size) parts.push(formatSize(props.media.size))
   if (!loading.value && !loadError.value) parts.push(`${rows.value.length} ${t('table.rows')}`)
   return parts.join(' · ')
 })

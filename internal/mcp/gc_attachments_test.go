@@ -148,3 +148,28 @@ func TestGCAttachments_Scope(t *testing.T) {
 		t.Error("a token scoped to p looked into q")
 	}
 }
+
+// A file uploaded again between the listing and the removal stays: its
+// caller is about to link it. The lock holds the removal back meanwhile.
+func TestGCAttachments_UploadedAgainMeanwhile(t *testing.T) {
+	s, dir := gcVault(t)
+	orphan := filepath.Join(dir, "p", "attachments", "orphan.png")
+	unlock := s.vault.LockPath("p/attachments/orphan.png")
+	done := make(chan gcResult)
+	go func() {
+		done <- gcCall(t, s, context.Background(), map[string]any{"project": "p", "dry_run": false})
+	}()
+	time.Sleep(200 * time.Millisecond)
+	now := time.Now()
+	if err := os.Chtimes(orphan, now, now); err != nil {
+		t.Error(err)
+	}
+	unlock()
+	out := <-done
+	if _, err := os.Stat(orphan); err != nil {
+		t.Errorf("the file uploaded again was removed: %+v", out)
+	}
+	if out.Removed != 1 || out.OrphansCount != 1 || gcPaths(out)["p/attachments/orphan.png"] {
+		t.Errorf("result %+v, want only the other orphan", out)
+	}
+}

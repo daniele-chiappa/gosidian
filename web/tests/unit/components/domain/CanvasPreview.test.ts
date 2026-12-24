@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import enUI from '@catalogs/ui.en.json'
+import itUI from '@catalogs/ui.it.json'
 
 vi.mock('plancia', async (orig) => ({
   ...(await orig<typeof import('plancia')>()),
@@ -83,6 +84,7 @@ describe('CanvasPreview in words and from the keyboard (IMP-224, F-32)', () => {
 
   it('moves and zooms from the keyboard, the plane holding the focus', async () => {
     const w = mountCanvas()
+    await w.vm.$nextTick()
     const plane = w.find('[data-canvas]')
     expect(plane.attributes()).toMatchObject({ tabindex: '0', role: 'region', 'aria-label': 'Canvas' })
     expect(w.find(`#${plane.attributes('aria-describedby')}`).text()).toContain('arrows')
@@ -107,5 +109,35 @@ describe('CanvasPreview in words and from the keyboard (IMP-224, F-32)', () => {
     await key(w.find('[data-canvas-card]'), 'ArrowLeft')
     expect(at()).toEqual(before)
   })
-})
 
+  it('draws the cards again for another canvas or language, also after the list, and not at a move', async () => {
+    const plugin = createI18n({ legacy: false, locale: 'en', messages: { en: enUI, it: itUI } })
+    let cards = 0
+    const w = mount(CanvasPreview, {
+      props: { canvas: { ...canvas, nodes: [...canvas.nodes, { id: 'm', type: 'file', ...box, file: 'p/gone.md' }] }, path: 'p/board.canvas' },
+      global: {
+        plugins: [plugin],
+        provide: { openWindow: vi.fn() },
+        stubs: { MarkdownPreview: { props: ['html'], render: () => (cards++, null) } },
+      },
+    })
+    const drawn = cards
+    await w.find('[data-canvas]').trigger('keydown', { key: 'ArrowRight' })
+    expect(cards).toBe(drawn)
+    expect(w.text()).toContain('note not found or not visible')
+    plugin.global.locale.value = 'it'
+    await w.vm.$nextTick()
+    expect(w.text()).toContain('nota non trovata o non visibile')
+    plugin.global.locale.value = 'en'
+
+    const names = () => w.findAll('[data-canvas-card]').map((c) => c.attributes('data-canvas-card'))
+    const toggle = w.find('[data-canvas-list-toggle]')
+    await toggle.trigger('click')
+    await toggle.trigger('click')
+    expect(names()).toEqual(['text', 'file', 'link', 'file'])
+    expect(w.find('[data-canvas] > div[style]').attributes('style')).toContain('translate(')
+    await w.setProps({ canvas: { nodes: canvas.nodes.slice(0, 2), edges: [] } })
+    expect(names()).toEqual(['text'])
+    expect(w.findAll('[data-canvas-edge]')).toHaveLength(0)
+  })
+})

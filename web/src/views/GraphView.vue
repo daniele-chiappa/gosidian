@@ -10,8 +10,8 @@
  * target note as a sibling window.
  */
 import { useI18n } from 'vue-i18n'
-import { computed, defineAsyncComponent, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useDebounceFn } from '@vueuse/core'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { useDebounced } from '@/composables/useDebounced'
 import { fetchGraph, fetchGraphSources, type GraphNode, type GraphResponse, type GraphSource } from '@/api/graph'
 import { createNote } from '@/api/notes'
 import { graphNote, isPluginSource, type GraphSpec } from '@/components/graph/graphSpec'
@@ -20,8 +20,8 @@ import { listTags, type TagCount } from '@/api/tags'
 import { suggestNoteTitles, type NoteTitleHit } from '@/api/noteTitles'
 import SearchSelect from '@/components/primitives/SearchSelect.vue'
 import GraphList from '@/components/graph/GraphList.vue'
-import { useWindowsStore, type OpenSpec } from 'plancia'
-import { planciaKey, base } from '@/composables/planciaKey'
+import { useWindowsStore } from 'plancia'
+import { base, noteWindow, useOpenWindow } from '@/composables/planciaKey'
 import { claimGraphWindow, releaseGraphWindow } from '@/views/graphWindow'
 import { useUIStore, type GraphRenderMode } from '@/stores/ui'
 import type { ZMode } from '@/components/graph/adapter'
@@ -52,7 +52,7 @@ const props = defineProps<{
 }>()
 
 const store = useWindowsStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
+const openWindow = useOpenWindow()
 
 // The window's name, as its title bar has it (IMP-217, F-03).
 const heading = computed(() => {
@@ -85,7 +85,7 @@ const drawingLabel = computed(() =>
 // 3D-only semantic z-axis. Exploratory by nature → not persisted.
 const zMode = ref<ZMode>('free')
 
-const data = ref<GraphResponse | null>(null)
+const data = shallowRef<GraphResponse | null>(null)
 const loading = ref(false)
 const error = ref<string | null>(null)
 
@@ -285,8 +285,12 @@ async function load() {
   }
 }
 
-const debouncedLoad = useDebounceFn(load, 200)
-watch(params, () => void debouncedLoad(), { deep: true })
+const debouncedLoad = useDebounced(load, 200)
+watch(params, (now, before) => {
+  // A plugin's graph of another project waits for its sources, which load it.
+  if (plugin.value && now.project !== before.project) return
+  void debouncedLoad()
+}, { deep: true })
 watch(project, () => void loadSources())
 
 function reset() {
@@ -311,12 +315,7 @@ function onNode(id: string) {
 }
 
 function onSelect(path: string) {
-  openWindow({
-    type: 'note',
-    key: planciaKey('note', path),
-    title: base(path),
-    props: { path },
-  })
+  openWindow(noteWindow(path))
 }
 
 const projects = ref<Project[]>([])

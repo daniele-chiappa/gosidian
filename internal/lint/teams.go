@@ -14,7 +14,8 @@ import (
 // team, on the line of their problem, the notes type: team without exactly
 // one block, a role whose agent is no note of the vault, and a guide or a
 // skill of a role that is no note of the project, or a skill that is no
-// note type: skill (IMP-233); a profile note that does not read, and a
+// note type: skill (IMP-233), and the same of its sub-agents, notes type:
+// agent (IMP-244); a profile note that does not read, and a
 // role whose profile does not.
 func checkTeams(_ context.Context, l *Linter, project string) ([]Issue, error) {
 	notes, err := l.notesInProject(project)
@@ -23,13 +24,15 @@ func checkTeams(_ context.Context, l *Linter, project string) ([]Issue, error) {
 	}
 	const hint = "the format: docs/agents.md; the problem's line is in the note"
 	paths := map[string]bool{}
-	skills := map[string]bool{}
+	typed := map[string]map[string]bool{fleet.SkillType: {}, fleet.AgentType: {}}
 	content := map[string][]byte{}
 	for _, n := range notes {
 		paths[n.Path] = true
 		content[n.Path] = n.Content
-		if n.is(fleet.SkillType) {
-			skills[n.Path] = true
+		for typ, of := range typed {
+			if n.is(typ) {
+				of[n.Path] = true
+			}
 		}
 	}
 	profiles := fleet.ProfilesFrom(func(p string) ([]byte, error) {
@@ -39,10 +42,14 @@ func checkTeams(_ context.Context, l *Linter, project string) ([]Issue, error) {
 		}
 		return c, nil
 	})
-	// isNote tells a note of the project, or of another project by the index.
+	// isNote tells a note of the project, or of another project by the index,
+	// among those whoever asks may learn of.
 	isNote := func(p string) (bool, error) {
 		if paths[p] {
 			return true, nil
+		}
+		if !l.knows(p) {
+			return false, nil
 		}
 		row, err := l.index.Note(p)
 		return row != nil, err
@@ -90,16 +97,15 @@ func checkTeams(_ context.Context, l *Linter, project string) ([]Issue, error) {
 			if len(problems) > 0 {
 				continue
 			}
-			// noteProblem says what is wrong with a guide or a skill.
-			noteProblem := func(p string, skill bool) string {
+			// noteProblem says what is wrong with a guide, a skill or a
+			// sub-agent (what), of the type typ, "" for any.
+			noteProblem := func(what, p, typ string) string {
 				switch {
 				case p == "":
-				case !paths[p] && skill:
-					return "skill " + p + " is no note of the project"
 				case !paths[p]:
-					return "guide " + p + " is no note of the project"
-				case skill && !skills[p]:
-					return "skill " + p + " is no note type: skill"
+					return what + " " + p + " is no note of the project"
+				case typ != "" && !typed[typ][p]:
+					return what + " " + p + " is no note type: " + typ
 				}
 				return ""
 			}
@@ -110,15 +116,20 @@ func checkTeams(_ context.Context, l *Linter, project string) ([]Issue, error) {
 					FixHint: hint,
 				})
 			}
-			if msg := noteProblem(team.Guide, false); msg != "" {
+			if msg := noteProblem("guide", team.Guide, ""); msg != "" {
 				teamIssue("", msg)
 			}
 			for _, r := range team.Roles {
-				if msg := noteProblem(r.Guide, false); msg != "" {
+				if msg := noteProblem("guide", r.Guide, ""); msg != "" {
 					teamIssue("role "+r.Name+": ", msg)
 				}
 				for _, sk := range r.Skills {
-					if msg := noteProblem(sk, true); msg != "" {
+					if msg := noteProblem("skill", sk, fleet.SkillType); msg != "" {
+						teamIssue("role "+r.Name+": ", msg)
+					}
+				}
+				for _, a := range r.Agents {
+					if msg := noteProblem("sub-agent", a, fleet.AgentType); msg != "" {
 						teamIssue("role "+r.Name+": ", msg)
 					}
 				}

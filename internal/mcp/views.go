@@ -112,11 +112,9 @@ func (s *Server) embedsHint(tok *auth.Token, rel string, content []byte, how str
 func (s *Server) viewResolve(tok *auth.Token) func(from, target string) string {
 	filter, hidden := buildProjectsFilter(nil, tok.ProjectList()), s.hiddenPaths()
 	return func(from, target string) string {
-		p := s.index.Resolve(from, target)
-		if p == "" || !tok.AllowsPath(p) || !filter.matches(p) || hidden(p) {
-			return ""
-		}
-		return p
+		return s.index.ResolveVisible(from, target, func(p string) bool {
+			return tok.AllowsPath(p) && filter.matches(p) && !hidden(p)
+		})
 	}
 }
 

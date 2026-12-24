@@ -17,6 +17,7 @@
  * (IMP-230): written at once when they read exactly, shown first otherwise.
  */
 import { base } from './planciaKey'
+import { serverError } from '@/api/errors'
 import type { NewPiece, NotePieces, OpenedLayout, Piece } from '@/api/layouts'
 
 export const LAYOUT_BRIDGE = 'layout/2'
@@ -160,17 +161,11 @@ export interface BridgeEvent {
   source: unknown
 }
 
-function statusOf(e: unknown): number | undefined {
-  return (e as { response?: { status?: number } })?.response?.status
-}
-
 function errorCode(e: unknown): string {
-  const status = (e as { response?: { status?: number } })?.response?.status
+  const { status, message } = serverError(e)
   if (status === 412) return 'conflict'
   if (status === 413) return 'too_large'
-  const msg = (e as { response?: { data?: { error?: { message?: string } } } })?.response?.data
-    ?.error?.message
-  return msg || (e instanceof Error ? e.message : String(e))
+  return message || (e instanceof Error ? e.message : String(e))
 }
 
 export function createLayoutBridge(deps: LayoutBridgeDeps) {
@@ -455,7 +450,7 @@ export function createLayoutBridge(deps: LayoutBridgeDeps) {
     try {
       await writeBrought(piece, text, { frame, proposed: text })
     } catch (e) {
-      if (statusOf(e) !== 409) {
+      if (serverError(e).status !== 409) {
         deps.onState({ error: errorCode(e) })
         return
       }

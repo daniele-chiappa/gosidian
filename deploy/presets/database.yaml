@@ -18,3 +18,6 @@ default_model: embed
 store:
   kind: qdrant
   url: http://qdrant:6333
+  # Worth it with keep_versions on in the rag template's pipelines/cut, when
+  # the superseded chunks become many: the keys its searches filter on.
+  # meta_index: {status: keyword, since: integer, until: integer}

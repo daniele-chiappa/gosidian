@@ -1,13 +1,9 @@
 import client from './client'
+import type { ListResp } from './listResp'
 
 export interface TagCount {
   tag: string
   count: number
-}
-
-export interface TagListResponse {
-  items: TagCount[]
-  total: number
 }
 
 export interface NoteSummary {
@@ -21,7 +17,7 @@ export interface TagNotesResponse {
 }
 
 export async function listTags(project?: string): Promise<TagCount[]> {
-  const { data } = await client.get<TagListResponse>('/tags', {
+  const { data } = await client.get<ListResp<TagCount>>('/tags', {
     params: project ? { project } : undefined,
   })
   return data.items

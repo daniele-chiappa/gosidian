@@ -91,9 +91,9 @@ func TestDownloadTicket_Refusals(t *testing.T) {
 	}
 	// Expired.
 	out := mintDownload(t, s, ctx, "proj/a.md")
-	s.downloadTicketsMu.Lock()
-	s.downloadTickets[out["ticket"].(string)].Expires = time.Now().Add(-time.Second)
-	s.downloadTicketsMu.Unlock()
+	s.downloadTickets.mu.Lock()
+	s.downloadTickets.pending[out["ticket"].(string)].expires = time.Now().Add(-time.Second)
+	s.downloadTickets.mu.Unlock()
 	if rec := getTicket(h, out["endpoint"].(string)); rec.Code != http.StatusGone {
 		t.Errorf("expired: %d", rec.Code)
 	}
@@ -127,7 +127,7 @@ func TestDownloadTicket_CapPerToken(t *testing.T) {
 	if err := s.vault.Save("proj/a.md", []byte("# A\n")); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < maxDownloadTicketsPerToken; i++ {
+	for i := 0; i < maxTicketsPerToken; i++ {
 		mintDownload(t, s, ctx, "proj/a.md")
 	}
 	res, _ := s.handleGet(ctx, call(map[string]any{"path": "proj/a.md", "transfer": "http"}))

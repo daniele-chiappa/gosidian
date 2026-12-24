@@ -10,23 +10,11 @@
  * answered as refused. Kept apart from toolsBridge, which carries a YAML
  * parser this needs not.
  */
+import { createFrameBridge, type FrameBridge, type FrameDeps } from '@/composables/frameBridge'
 
 export const INLINE_BRIDGE = 'block/1'
 
-export interface InlineMessage {
-  data: unknown
-  origin: string
-  source: unknown
-}
-
-export interface InlineTarget {
-  postMessage(message: unknown, targetOrigin: string): void
-}
-
-export interface InlineBridgeDeps {
-  /** The origin of the app's page: its messages come only from there. */
-  readonly origin: string
-  frame: () => InlineTarget | null
+export interface InlineBridgeDeps extends FrameDeps {
   /** The note the block is written in: '' when an embed's note did not
    *  resolve, and the editor opens nothing. */
   path: () => string
@@ -35,8 +23,6 @@ export interface InlineBridgeDeps {
   block: string
   /** The block's text, as the note has it now. */
   source: () => string
-  theme: () => 'light' | 'dark'
-  lang: () => string
   /** Opens the app's window on the note. */
   edit: (path: string) => void
 }
@@ -48,15 +34,10 @@ function echoId(id: unknown): string | number | null {
   return null
 }
 
-export function createInlineBridge(deps: InlineBridgeDeps) {
-  let ready = false
+export function createInlineBridge(deps: InlineBridgeDeps): FrameBridge {
+  const { post, handle, refresh, forget } = createFrameBridge(deps, { name: INLINE_BRIDGE, send, hear })
 
-  function post(msg: Record<string, unknown>) {
-    const target = deps.frame()
-    if (target && deps.origin) target.postMessage({ bridge: INLINE_BRIDGE, ...msg }, deps.origin)
-  }
-
-  function note() {
+  function send() {
     const path = deps.path()
     post({
       type: 'note',
@@ -74,20 +55,8 @@ export function createInlineBridge(deps: InlineBridgeDeps) {
     })
   }
 
-  /** Takes a message of the frame; false for any other, which is not ours. */
-  function handle(e: InlineMessage): boolean {
-    const target = deps.frame()
-    if (!target || e.source !== target || e.origin !== deps.origin) return false
-    const d = e.data as Record<string, unknown> | null
-    if (!d || typeof d !== 'object' || d.bridge !== INLINE_BRIDGE) return false
+  function hear(d: Record<string, unknown>) {
     switch (d.type) {
-      case 'ready':
-        ready = true
-        note()
-        break
-      case 'refresh':
-        if (ready) note()
-        break
       case 'edit': {
         const path = deps.path()
         if (path) deps.edit(path)
@@ -100,18 +69,6 @@ export function createInlineBridge(deps: InlineBridgeDeps) {
         post({ type: 'saved', id: echoId(d.id), ok: false, error: 'read-only' })
         break
     }
-    return true
-  }
-
-  /** Hands the frame the block again, once it said ready: its text, the
-   *  theme or the language changed. */
-  function refresh() {
-    if (ready) note()
-  }
-
-  /** The frame reloaded or went: it says ready again. */
-  function forget() {
-    ready = false
   }
 
   return { handle, refresh, forget }

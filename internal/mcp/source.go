@@ -2,11 +2,14 @@ package mcp
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/gosidian/gosidian/internal/attach"
 )
@@ -122,6 +125,69 @@ func (s *Server) checkSourceFile(ctx context.Context, p string) (string, error) 
 		return "", errors.New("source_path is a directory, not a file")
 	}
 	return real, nil
+}
+
+// namesServerFile says whether a memory_ingest call names a file on the
+// server, staged or at a source_path.
+func namesServerFile(req mcp.CallToolRequest) bool {
+	return strings.TrimSpace(req.GetString("bridge_filename", "")) != "" || strings.TrimSpace(req.GetString("source_path", "")) != ""
+}
+
+// ingestFile reads the file of a memory_ingest call: staged in the bridge
+// dir, at a source_path, or the base64 data; none is the refusal of a call
+// with none of them. tooBig refuses a file on the server by its size, as its
+// content would be refused, before a file of any size is read in memory.
+// staged is the copy in the bridge dir, for the caller to remove once its
+// content is in the vault.
+func (s *Server) ingestFile(ctx context.Context, req mcp.CallToolRequest, none string, tooBig func(size int64) *mcp.CallToolResult) (data []byte, staged string, errRes *mcp.CallToolResult) {
+	bridgeFilename := strings.TrimSpace(req.GetString("bridge_filename", ""))
+	sourcePath := strings.TrimSpace(req.GetString("source_path", ""))
+	dataB64 := req.GetString("data", "")
+	var err error
+	switch {
+	case bridgeFilename != "":
+		if staged, err = s.bridgePath(bridgeFilename); err != nil {
+			return nil, "", mcp.NewToolResultError(err.Error())
+		}
+		if errRes := refuseBig(staged, tooBig); errRes != nil {
+			return nil, "", errRes
+		}
+		data, err = os.ReadFile(staged)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			return nil, "", mcp.NewToolResultErrorf("bridge file %q not found in the bridge dir", filepath.Base(bridgeFilename))
+		case err != nil:
+			return nil, "", mcp.NewToolResultErrorFromErr("read bridge file", err)
+		}
+	case sourcePath != "":
+		real, err := s.checkSourceFile(ctx, sourcePath)
+		if err != nil {
+			return nil, "", mcp.NewToolResultError(err.Error())
+		}
+		if errRes := refuseBig(real, tooBig); errRes != nil {
+			return nil, "", errRes
+		}
+		if data, err = os.ReadFile(real); err != nil {
+			return nil, "", mcp.NewToolResultErrorFromErr("read source file", err)
+		}
+	case dataB64 != "":
+		if data, err = base64.StdEncoding.DecodeString(dataB64); err != nil {
+			return nil, "", mcp.NewToolResultError("invalid base64: " + err.Error())
+		}
+	default:
+		return nil, "", mcp.NewToolResultError(none)
+	}
+	return data, staged, nil
+}
+
+// refuseBig is tooBig of the file at path; one that cannot be looked at is
+// left to its read.
+func refuseBig(path string, tooBig func(size int64) *mcp.CallToolResult) *mcp.CallToolResult {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	return tooBig(fi.Size())
 }
 
 // sourceRoots is effectiveUploadRoots with each root also resolved, for

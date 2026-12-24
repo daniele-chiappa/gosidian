@@ -285,7 +285,8 @@ async function openModeOn(): Promise<boolean> {
 }
 
 async function failed(err: HttpError, status: number): Promise<void> {
-  const code = (err.response?.data as ErrorBody)?.error?.code
+  const error = (err.response?.data as ErrorBody)?.error
+  const code = error?.code
 
   if (status === 401) {
     const auth = useAuthStore()
@@ -331,7 +332,7 @@ async function failed(err: HttpError, status: number): Promise<void> {
   }
 
   if (status === 412 && code === 'concurrency.etag_mismatch') {
-    const details = (err.response?.data as ErrorBody)?.error?.details ?? {}
+    const details = error?.details ?? {}
     const detail: ConcurrencyConflictDetail = {
       path: extractPath(err.config?.url),
       current_etag: String(details.current_etag ?? ''),
@@ -347,9 +348,8 @@ async function failed(err: HttpError, status: number): Promise<void> {
  * caller can leave it to the conflict banner instead of an error pane.
  */
 export function isConcurrencyConflict(e: unknown): boolean {
-  if (!isHttpError(e)) return false
-  const data = e.response?.data as { error?: { code?: string } } | undefined
-  return e.response?.status === 412 && data?.error?.code === 'concurrency.etag_mismatch'
+  const answer = isHttpError(e) ? e.response : undefined
+  return answer?.status === 412 && (answer.data as ErrorBody)?.error?.code === 'concurrency.etag_mismatch'
 }
 
 // Call sites pass URLs relative to /api/v1 (`/notes/…`); the absolute form

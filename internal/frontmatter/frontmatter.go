@@ -324,7 +324,7 @@ func encodeLine(key string, v any) (string, any, error) {
 		}
 		enc, want = strconv.FormatFloat(x, 'f', -1, 64), x
 	case string:
-		enc, want = scalar(x), x
+		enc, want = Scalar(x), x
 	case []string:
 		var err error
 		if enc, err = list(key, x); err != nil {
@@ -363,9 +363,9 @@ func encodeLine(key string, v any) (string, any, error) {
 	return line, want, nil
 }
 
-// scalar writes s plain when YAML reads it back as the same string (a date
+// Scalar writes s plain when YAML reads it back as the same string (a date
 // may stay plain, by vault convention), and double-quoted otherwise.
-func scalar(s string) string {
+func Scalar(s string) string {
 	if s != "" && s == strings.TrimSpace(s) &&
 		!strings.ContainsAny(s[:1], "-?:,[]{}#&*!|>'\"%@`") &&
 		!strings.ContainsAny(s, "\n\r\t") &&

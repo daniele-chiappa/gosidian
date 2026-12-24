@@ -117,6 +117,23 @@ func ExtSet() map[string]bool {
 	return set
 }
 
+// InfoOf is the metadata of the file name by its extension, a plain
+// application/octet-stream for one that is not accepted.
+func InfoOf(name string) ExtInfo {
+	if info, ok := AllowedExt[strings.ToLower(filepath.Ext(name))]; ok {
+		return info
+	}
+	return ExtInfo{MIME: "application/octet-stream"}
+}
+
+// Kind is "image" or "document".
+func (i ExtInfo) Kind() string {
+	if i.IsImage {
+		return "image"
+	}
+	return "document"
+}
+
 // ValidateExt checks that ext (lowercase, with leading dot) is in the
 // allowlist. Returns the MIME type, whether it is an image, or an error.
 func ValidateExt(ext string) (mime string, isImage bool, err error) {
@@ -310,6 +327,7 @@ func (h *Held) Release() {
 
 // Result holds what Store returns on success.
 type Result struct {
+	Size     int64  // bytes stored
 	Path     string // vault-relative path
 	Filename string // hashed filename
 	Markdown string // ready-to-insert markdown
@@ -429,6 +447,7 @@ func Store(v Saver, data []byte, origFilename, project string) (*Result, error) 
 	}
 
 	return &Result{
+		Size:     int64(len(data)),
 		Path:     rel,
 		Filename: filename,
 		Markdown: MarkdownRef(rel, origFilename, isImage),

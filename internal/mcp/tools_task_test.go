@@ -3,10 +3,14 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	mcplib "github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/gosidian/gosidian/internal/fleet"
@@ -341,4 +345,97 @@ func TestTaskTools_ARunsWritesAreKeptForItsGate(t *testing.T) {
 	if got := e.RunWrites("x"); len(got) != 1 || got[0] != "p/kb/nota.md" {
 		t.Fatalf("run x wrote %v", got)
 	}
+}
+
+// Tasks created at once with one title are as many tasks, and an objective
+// gets no more sub-tasks than it may have.
+func TestTaskTools_CreateConcurrently(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	s.SetWriteLimits(1000, 0)
+	ctx := context.Background()
+	obj := seedFleet(t, s, ctx, strings.Replace(fleetTask("working", ""), "assignee: dev", "assignee: capo", 1))
+	create := func(title, parent string) *mcplib.CallToolResult {
+		return mustRes(s.handleTaskCreate(ctx, call(map[string]any{"project": "p", "team": "squadra", "assignee": "dev", "title": title, "parent": parent})))
+	}
+	atOnce := func(title, parent string) (made int, refused []string) {
+		const n = 8
+		var wg sync.WaitGroup
+		results := make([]*mcplib.CallToolResult, n)
+		for i := range n {
+			wg.Go(func() { results[i] = create(title, parent) })
+		}
+		wg.Wait()
+		for _, r := range results {
+			if r.IsError {
+				refused = append(refused, expectError(t, r))
+			} else {
+				made++
+			}
+		}
+		return made, refused
+	}
+	if made, refused := atOnce("the same", ""); made != 8 {
+		t.Errorf("same title: %d created of 8: %q", made, refused)
+	}
+	for i := range s.taskMax() - 2 {
+		resultText(t, create(fmt.Sprintf("sub %d", i), obj))
+	}
+	made, refused := atOnce("one more", obj)
+	if made != 2 {
+		t.Errorf("two places left: %d created", made)
+	}
+	for _, msg := range refused {
+		if !strings.Contains(msg, "max_tasks") {
+			t.Errorf("refused: %s", msg)
+		}
+	}
+}
+
+// A list by state is the same whether the index or the file tells it, and a
+// claim waits for its project's tasks alone.
+func TestTaskTools_ListByStateAndDependencies(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	ctx := context.Background()
+	seedFleet(t, s, ctx, fleetTask("submitted", "depends_on: [\"[[p/tasks/b]]\"]\n"))
+	for rel, body := range map[string]string{
+		"p/tasks/b.md": fleetTask("completed", ""),
+		"p/tasks/c.md": fleetTask("working", ""),
+		"p/tasks/d.md": fleetTask("\" failed \"", ""),
+		"p/tasks/e.md": fleetTask("[completed]", ""),
+		"p/tasks/f.md": fleetTask("submitted", "depends_on: [\"[[p/tasks/c]]\"]\n"),
+		"p/tasks/g.md": fleetTask("submitted", "depends_on: [\"[[q/tasks/x]]\"]\n"),
+		"p/tasks/h.md": fleetTask("submitted", "depends_on: [\"[[p/../q/tasks/x]]\"]\n"),
+		"q/tasks/x.md": fleetTask("completed", ""),
+	} {
+		if err := s.writeAndIndex(rel, []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for status, want := range map[string]string{
+		"open":      "a c e f g h",
+		"all":       "a b c d e f g h",
+		"completed": "b",
+		"failed":    "d",
+		"working":   "c",
+	} {
+		var out struct{ Tasks []struct{ Path string } }
+		decodeResult(t, mustCall(s.handleTasks(ctx, call(map[string]any{"project": "p", "status": status}))), &out)
+		var got []string
+		for _, x := range out.Tasks {
+			got = append(got, strings.TrimSuffix(strings.TrimPrefix(x.Path, "p/tasks/"), ".md"))
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("status %q: %v, want %s", status, got, want)
+		}
+	}
+	for rel, want := range map[string]string{
+		"p/tasks/f.md": "waits for p/tasks/c.md (working)",
+		"p/tasks/g.md": "waits for q/tasks/x.md, which is no task",
+		"p/tasks/h.md": "which is no task",
+	} {
+		if msg := expectError(t, mustCall(s.handleTaskClaim(ctx, call(map[string]any{"path": rel})))); !strings.Contains(msg, want) {
+			t.Errorf("%s: %s", rel, msg)
+		}
+	}
+	resultText(t, mustCall(s.handleTaskClaim(ctx, call(map[string]any{"path": "p/tasks/a.md"}))))
 }

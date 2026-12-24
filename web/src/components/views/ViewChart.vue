@@ -9,16 +9,13 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { noteHref } from '@/api/paths'
 import type { ChartSeries, ViewColumn, ViewData } from '@/api/preview'
 import { useExtraCatalog } from '@/composables/useExtraCatalog'
 import { useFieldNames } from './fieldNames'
 import { axisValue, barPath, linear, medianStep, nearest, niceTicks, runs, timeTicks } from './chartScale'
 
 const props = defineProps<{ view: ViewData }>()
-// A note's address, as planciaKey's noteHref writes it: imported, the
-// chart's chunk reached plancia and the locales, and the first load split
-// in one more chunk.
-const noteHref = (p: string): string => '/notes/' + p.split('/').map(encodeURIComponent).join('/')
 const { t, locale } = useI18n()
 const { fieldName, valueName } = useFieldNames()
 const { ready } = useExtraCatalog('chart')

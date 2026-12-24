@@ -57,6 +57,8 @@ type officePalette struct {
 	// Runs are the executors of the accepted plugins.
 	Runs   []string      `json:"runs"`
 	Skills []officeAgent `json:"skills"`
+	// Agents are the notes type: agent a role may name as sub-agents.
+	Agents []officeAgent `json:"agents"`
 }
 
 type officeProfile struct {
@@ -272,6 +274,14 @@ func officeSaveProblems(view officeTeam, line int) []fleet.Problem {
 				out = append(out, fleet.Problem{Line: at, Role: ro.Name, Msg: "role " + ro.Name + ": skill " + n.Path + " is no note type: skill"})
 			}
 		}
+		for _, a := range or.SubAgents {
+			switch {
+			case a.Missing:
+				out = append(out, fleet.Problem{Line: at, Role: ro.Name, Msg: "role " + ro.Name + ": sub-agent " + a.Path + " is no note of the project"})
+			case a.NotAgent:
+				out = append(out, fleet.Problem{Line: at, Role: ro.Name, Msg: "role " + ro.Name + ": sub-agent " + a.Path + " is no note type: agent"})
+			}
+		}
 	}
 	for _, room := range view.Rooms {
 		var msg string
@@ -294,7 +304,7 @@ func officeSaveProblems(view officeTeam, line int) []fleet.Problem {
 
 // officePalette is what the map offers to change the team at clean with.
 func (r *Router) officePalette(clean, project string, view officeTeam) *officePalette {
-	out := &officePalette{Profiles: []officeProfile{}, Teams: []officeAgent{}, Runs: []string{}, Skills: []officeAgent{}}
+	out := &officePalette{Profiles: []officeProfile{}, Teams: []officeAgent{}, Runs: []string{}}
 	if r.deps.Plugins != nil {
 		for _, n := range r.deps.Plugins.NodeSchemas() {
 			if strings.HasSuffix(n.Type, ".run") && !slices.Contains(out.Runs, n.Type) {
@@ -351,8 +361,17 @@ func (r *Router) officePalette(clean, project string, view officeTeam) *officePa
 		}
 		out.Teams = append(out.Teams, officeAgent{Path: t.Path, Title: title})
 	}
-	for _, n := range r.officeNotesOfType(project, fleet.SkillType) {
-		out.Skills = append(out.Skills, officeAgent{Path: n.Path, Title: n.DisplayTitle()})
+	out.Skills = r.officeNoteRefs(project, fleet.SkillType)
+	out.Agents = r.officeNoteRefs(project, fleet.AgentType)
+	return out
+}
+
+// officeNoteRefs are the notes of project of the type typ, as a list to
+// choose from.
+func (r *Router) officeNoteRefs(project, typ string) []officeAgent {
+	out := []officeAgent{}
+	for _, n := range r.officeNotesOfType(project, typ) {
+		out = append(out, officeAgent{Path: n.Path, Title: n.DisplayTitle()})
 	}
 	return out
 }

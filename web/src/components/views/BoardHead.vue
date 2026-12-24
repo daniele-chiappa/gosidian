@@ -11,13 +11,13 @@
  * folder, with the board, a goal and its first and last day; it opens as a
  * window, and the board shows it once its note is read.
  */
-import { computed, inject, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { isHttpError } from '@/api/httpError'
-import { useWindowsStore, type OpenSpec } from 'plancia'
+import { serverError } from '@/api/errors'
 import { createNote } from '@/api/notes'
 import type { ViewBoardState } from '@/api/preview'
-import { base, noteHref, planciaKey } from '@/composables/planciaKey'
+import { noteHref } from '@/api/paths'
+import { base, noteWindow, useOpenWindow } from '@/composables/planciaKey'
 
 const props = defineProps<{
   state: ViewBoardState
@@ -29,7 +29,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ 'update:onlyIteration': [on: boolean] }>()
 const { t, locale } = useI18n()
-const openWindow = inject<((spec: OpenSpec) => string) | null>('openWindow', null)
+const openWindow = useOpenWindow()
 
 const decimal = (n: number) =>
   new Intl.NumberFormat(String(locale.value), { maximumFractionDigits: 1 }).format(n)
@@ -93,16 +93,11 @@ async function create() {
   message.value = ''
   try {
     const note = await createNote(path, lines.join('\n'))
-    const spec: OpenSpec = { type: 'note', key: planciaKey('note', note.path), title: base(note.path), props: { path: note.path } }
-    if (openWindow) openWindow(spec)
-    else useWindowsStore().open(spec)
+    openWindow(noteWindow(note.path))
     adding.value = false
   } catch (e) {
-    const reason =
-      isHttpError(e) && e.response
-        ? String((e.response.data as { error?: { message?: string } })?.error?.message ?? e.response.status)
-        : String(e)
-    message.value = t('board.head.create_failed', { reason })
+    const { status, message: why } = serverError(e)
+    message.value = t('board.head.create_failed', { reason: why || String(status || e) })
   } finally {
     creating.value = false
   }

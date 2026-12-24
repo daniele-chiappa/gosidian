@@ -1,0 +1,27 @@
+{
+  "pipeline": {
+    "exits": "Ausgänge",
+    "exit_case": "Fall {n}",
+    "exit_fallback": "Wenn kein Fall zutrifft",
+    "exit_taken": "in diesem Lauf genommen",
+    "exit_name": "Name des Ausgangs",
+    "exit_when": "Bedingung",
+    "exit_up": "Früher prüfen",
+    "exit_down": "Später prüfen",
+    "exit_remove": "Ausgang entfernen",
+    "exit_in_use": "Knoten beginnen an diesem Ausgang: zuerst von ihm lösen",
+    "exit_leads": "Führt zu",
+    "exit_ends": "nichts: der Lauf endet dort",
+    "exit_to": "Knoten wählen",
+    "exit_connect": "Verbinden",
+    "add_exit": "Ausgang hinzufügen",
+    "add_fallback": "Standardausgang hinzufügen",
+    "exits_hint": "Der erste zutreffende Fall bestimmt den Ausgang; die Knoten der anderen werden übersprungen.",
+    "took": "genommener Ausgang: {exit}",
+    "skipped": {
+      "exit": "{choice} nahm den Ausgang {taken}, dieser Knoten beginnt bei {after}",
+      "after": "alles, worauf er wartet, wurde übersprungen: {after}",
+      "condition": "durch seine eigene Bedingung (when oder unless) übersprungen"
+    }
+  }
+}

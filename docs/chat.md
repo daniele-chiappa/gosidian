@@ -56,7 +56,7 @@ limits: {per_minute: 10, max_tokens: 4000}
 | `scopes` | the parts of the archive the bot opens, each a `name`, a `label` and a `filter` (the archive's [filter](plugins.md)): the person chatting chooses among them, and the pipeline gets their filters. A client cannot send a filter of its own |
 | `folders` | more scopes, from the folders under `path`, a folder of the project: [below](#scopes-from-folders) |
 | `handoff` | a button that asks for a person: `label` (the chat's own when empty), `contact` (ask how to answer: an address, a number). A request starts the pipeline with `kind: handoff`, the conversation in `history` |
-| `dates` | `true`: the chat offers a day, and a message carries it as `as_of` (YYYY-MM-DD): the pipeline answers from the documents as they were then |
+| `dates` | `true`: the chat offers a day, and a message carries it as `as_of` (YYYY-MM-DD): the pipeline answers from the documents as they were then, as far back as the archive keeps their versions ([pruning](pipelines.md#versions-of-the-chunks-and-pruning-them)) |
 | `access` | who may chat, [below](#who-may-chat) |
 | `sources` | `base_url`: the public address of the documents, for the links of an answer's sources; empty, the notes in gosidian |
 | `conversations` | `folder`: where the pipeline writes the conversations (a folder of the project); `keep`: how long they are kept (`90d`, `12h`; none: always). Older ones go to the trash |

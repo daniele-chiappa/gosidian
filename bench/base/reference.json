@@ -79,12 +79,12 @@
     {
       "name": "tools/list, full (bytes)",
       "metric": "surface.tools_list_bytes_full",
-      "ref": 83743
+      "ref": 83795
     },
     {
       "name": "tools/list, core (bytes)",
       "metric": "surface.tools_list_bytes_core",
-      "ref": 23278
+      "ref": 23331
     },
     {
       "name": "Bootstrap of the project (bytes)",
@@ -1095,6 +1095,28 @@
       "metrics": [
         "surface.tools_list_bytes_full",
         "surface.tools_list_bytes_core"
+      ]
+    },
+    {
+      "set": "2026-12-23",
+      "why": "v2.195.2: the first load from 129,260 bytes sent to 129,262 with no code of its own changed: es-toolkit 1.53.2 is in chunks loaded apart (mermaid's), and the eight files of the first load, built with the old lockfile and the new, are the same but the content hashes in the chunks' names, which compress a few bytes more or less. The guard of main at 22c7be08 on 2026-12-23: only this number past its limit",
+      "from": [
+        "base-2026-12-23-22c7be08.json"
+      ],
+      "metrics": [
+        "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-12-24",
+      "why": "IMP-264: memory_get's media says \"images\", which gives a note's images to the agent: tools/list from 83,743 bytes to 83,795 and its core from 23,278 to 23,331, a cost the user accepted on 2026-12-24. The first load from 129,262 bytes sent to 129,260, the content hashes in the names of the chunks it loads apart. The guard of the lab's image at b89535e0 on 2026-12-24, three runs at a load under 2, measured twice: only these numbers past their limits; query's and list_notes' p50, better, not moved",
+      "from": [
+        "base-2026-12-24-b89535e0.json"
+      ],
+      "metrics": [
+        "surface.tools_list_bytes_full",
+        "surface.tools_list_bytes_core",
+        "spa.bytes"
       ]
     }
   ]

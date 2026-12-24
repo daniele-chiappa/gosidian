@@ -142,6 +142,8 @@ a note naming it (and the likely intended argument, e.g. `Project` →
   sentence, `[image: label] description` on a line of their own), and
   `media_inline` counts them: a document read whole, as a model would read
   it ([pipelines](../pipelines.md#chunks-for-an-archive-of-vectors)).
+  With `media: "images"` the images themselves follow the text
+  ([below](#images-of-a-note)).
   `memory_get_section` takes the start of a heading when it names only
   one, such as an ID (`BUG-014` for `## BUG-014 — …`), and answers with
   the full heading; among several, the one of the highest level wins
@@ -204,7 +206,9 @@ a note naming it (and the likely intended argument, e.g. `Project` →
   include_cross_project?)` — links in the body and in frontmatter values
   alike (`related: "[[x]]"`): a backlink names in `fields` the frontmatter
   keys its links come from (absent when they are in the body only), an
-  outlink its key in `field`
+  outlink its key in `field`. A link to a note of a project the token
+  does not read has an empty `resolvedPath`, as one to a note that is not
+  there, unless the project is public or the global one
 
 ## Versions of a note
 
@@ -257,6 +261,39 @@ from the version button in the web UI, as `valid_version` does.
 - `memory_search` follows the valid version, and a pipeline chooses with `at`:
   neither looks at this key.
 
+### Images of a note
+
+`memory_get` with `media: "images"` returns the note as usual and, after
+the text, the images it shows as MCP image blocks, for a model that reads
+images. It takes the `![[…]]` embeds and the `![](…)` images of the text,
+outside code, in order and each once; an image note gives its own image
+first, and an embed of an image note gives that note's image.
+
+- **What a block is**: a JPEG scaled down to `mcp.images_max_side` pixels on
+  its longest side (never up), upright as its EXIF orientation says, on
+  white where it is transparent. It is encoded anew: the EXIF data, the GPS
+  position a phone writes included, are not in it. The attachment does not
+  change. A GIF gives its first frame.
+- **`images`** in the JSON says which is which: `given`, in the order of the
+  blocks, with `src` as the note writes it, the attachment's `path`, the
+  `width` and `height` of the block and the image's own size in
+  `scaled_from`; and `left_out`, each with its `reason` (past 50,
+  `more_left_out` counts them).
+- **What is left out**: WebP, HEIC, AVIF and SVG images, which the server
+  does not convert; the images past `mcp.images_max` or
+  `mcp.images_max_bytes`; one of more pixels than `mcp.images_max_pixels`,
+  which is not decoded; an address outside the vault, which is never
+  fetched. An image in a project the token cannot read, or hidden from MCP,
+  gets the same answer as one that does not exist.
+- **Whole `.md` notes only**: a truncated body comes without images, and the
+  `hint` says to pass `raw: true`; an `.html` note has none either, and its
+  `hint` says so. A base, a canvas, `memory_get_section` and
+  `memory_batch_get` give none.
+- The result has no `structuredContent`: the JSON is in the first text
+  block, since some clients show the structured content alone.
+
+The limits are settings ([configuration](../configuration.md)).
+
 ## Graph (read-only, scope-aware)
 
 - `memory_hubs(project?, limit?)` — most-connected notes ("god nodes")
@@ -268,7 +305,8 @@ from the version button in the web UI, as `valid_version` does.
   over the undirected wikilink graph (resolved links only); returns the
   ordered note paths inclusive of both endpoints, or `found:false` when
   unconnected. `max_depth` defaults to 6, max 20. Both endpoints must
-  be inside the token's scope.
+  be inside the token's scope, and the path goes only through notes
+  inside it.
 
 ## Write (all support optional `if_match` ETag)
 
@@ -317,7 +355,9 @@ from the version button in the web UI, as `valid_version` does.
   [Multi-project](../vault/multi-project.md#project-discovery--creation))
 - `memory_global_check(project)` — owner-only: report which
   `global-private` notes a project references, for private→public
-  promotion (see [Global projects](../vault/global-projects.md))
+  promotion (see [Global projects](../vault/global-projects.md)); a
+  token that does not read `global-private` gets a `note` saying it was
+  not checked
 
 ## Attachments
 
@@ -355,7 +395,8 @@ from the version button in the web UI, as `valid_version` does.
   tag (`frontmatter_added`). All or nothing: a path climbing out of the
   package (`..`, absolute) refuses it whole, a note already there stops the
   import unless `overwrite: true`, and a write failing midway takes back the
-  notes written; `dry_run: true` returns the plan without writing. A
+  notes written and the attachments the import created, with their bytes of
+  the upload quota (not one that was there before, nor one a note names); `dry_run: true` returns the plan without writing. A
   package counts as one write of the rate limit; it is capped at
   `package_max_files` (500) and `package_max_bytes` unpacked (20 MiB), each
   note at `max_note_bytes`. The audit has an entry per note plus an
@@ -465,7 +506,10 @@ from the caller's token identity and cannot be forged, while
   `claimed`/`done`/`rejected`/`all` to monitor work in flight)
 - `memory_claim_handoff(path)` — atomically flip `pending → claimed`
   under a per-note lock: when several agents race for the same
-  handoff exactly one wins, the others get an "already claimed" error
+  handoff exactly one wins, the others get an "already claimed" error.
+  A `status:*` tag follows the status, here and on completing, however the
+  note writes its `tags` (on one line or a list on several): the other
+  tags, their order and their comments stay as written
 - `memory_complete_handoff(path, outcome, note?)` — close a claimed
   handoff as `done` or `rejected` (claimer or admin token only),
   optionally appending an `## Outcome` section
@@ -549,7 +593,7 @@ All but `memory_create_team` are in the `core` profile.
   that keeps one from running, and a `notice` for one that starts on a
   commit while git sync is off; with `path` its last runs, with `run` one
   run and its steps (outputs cut at 4 KiB; a queued step says why it
-  waits, in `queue`). Without `path` and `run` it also lists the plugins
+  waits, in `queue`, a skipped one why it was, in `skip`). Without `path` and `run` it also lists the plugins
   with their status and the node types they add (`<plugin>.<node>`,
   [plugins](../plugins.md)), and the project's `queue`: its steps queued
   by plugin, model and shared resource, with the places taken and the

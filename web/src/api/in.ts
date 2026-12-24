@@ -147,9 +147,3 @@ export async function runIN(project: string, pipeline: string, paths: string[]):
   const { data } = await client.post<{ runs: RunBrief[]; skipped: INSkipped[] }>(at(project, 'run'), { pipeline, paths })
   return data
 }
-
-/** Where a file of an IN folder is served: /vault-files/, which the
- *  session's cookie opens (ADR-022). */
-export function inFileHref(path: string): string {
-  return '/vault-files/' + path.split('/').map(encodeURIComponent).join('/')
-}

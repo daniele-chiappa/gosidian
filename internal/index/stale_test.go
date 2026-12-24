@@ -48,7 +48,7 @@ func TestStaleNotes_ClosedFlagAndExclusion(t *testing.T) {
 	}
 
 	// The digest counts exactly what exclude_closed lists.
-	_, stale, err := idx.MaintenanceCounts("proj", before, nil)
+	_, stale, err := idx.MaintenanceCounts("proj", before, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

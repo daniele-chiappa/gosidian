@@ -1,4 +1,4 @@
-import { isHttpError } from '@/api/httpError'
+import { serverError } from '@/api/errors'
 import { patchFrontmatter, type FieldValue, type PatchFrontmatterBody } from '@/api/notes'
 import type { ViewColumn } from '@/api/preview'
 import { shownValue, toChange, type Change } from './cellValue'
@@ -95,35 +95,31 @@ export async function commitField(
 }
 
 function failure(e: unknown, col: ViewColumn, t: T): SaveResult {
-  if (isHttpError(e) && e.response) {
-    const err = (
-      e.response.data as { error?: { message?: string; details?: Record<string, unknown> } }
-    )?.error
-    switch (e.response.status) {
-      case 409: {
-        const fields = (err?.details?.fields ?? {}) as Record<string, string | string[] | null>
-        const current = fields[col.name] ?? undefined
-        const text = Array.isArray(current) ? current.join(', ') : current
-        return {
-          ok: false,
-          conflict: true,
-          current,
-          message: text
-            ? t('views.conflict', { field: col.name, value: text })
-            : t('views.conflict_empty', { field: col.name }),
-        }
+  const { status, message, details } = serverError(e)
+  switch (status) {
+    case 409: {
+      const fields = (details.fields ?? {}) as Record<string, string | string[] | null>
+      const current = fields[col.name] ?? undefined
+      const text = Array.isArray(current) ? current.join(', ') : current
+      return {
+        ok: false,
+        conflict: true,
+        current,
+        message: text
+          ? t('views.conflict', { field: col.name, value: text })
+          : t('views.conflict_empty', { field: col.name }),
       }
-      case 422: {
-        const problems = (err?.details?.problems ?? []) as { message?: string }[]
-        return {
-          ok: false,
-          conflict: false,
-          message: t('views.invalid', { reason: problems[0]?.message ?? err?.message ?? '' }),
-        }
-      }
-      case 403:
-        return { ok: false, conflict: false, message: t('views.forbidden') }
     }
+    case 422: {
+      const problems = (details.problems ?? []) as { message?: string }[]
+      return {
+        ok: false,
+        conflict: false,
+        message: t('views.invalid', { reason: problems[0]?.message ?? message }),
+      }
+    }
+    case 403:
+      return { ok: false, conflict: false, message: t('views.forbidden') }
   }
   return { ok: false, conflict: false, message: t('views.save_failed') }
 }

@@ -81,12 +81,15 @@ vi.mock('plancia', async (orig) => ({
 // Immediate: a second cut request from the settings' watcher shows at once.
 // The toolbar's width is the test's: 0, as unmeasured, unless it sets one.
 const size = vi.hoisted(() => ({ width: { value: 0 } }))
+// The real pauses, for the test that closes the window within one.
+const pauses = vi.hoisted(() => ({ real: false }))
 vi.mock('@vueuse/core', async (orig) => {
   const { ref } = await import('vue')
   size.width = ref(0)
+  const actual = await orig<typeof import('@vueuse/core')>()
   return {
-    ...(await orig<typeof import('@vueuse/core')>()),
-    useDebounceFn: (fn: () => unknown) => fn,
+    ...actual,
+    useDebounceFn: (fn: () => unknown, ms: number) => (pauses.real ? actual.useDebounceFn(fn, ms) : fn),
     useElementSize: () => ({ width: size.width, height: ref(0) }),
   }
 })
@@ -737,6 +740,25 @@ describe('NoteView, the draft kept in the browser (BUG-142)', () => {
     hooks.sessionExpired()
     expect(kept()).toMatchObject({ text: '# A\n\nnew text' })
     w.unmount()
+  })
+
+  it('keeps the last edits of a window closed right after them, and asks for no preview', async () => {
+    pauses.real = true
+    try {
+      const w = await mountNote()
+      await edit(w, '# A\n\ntyped, then closed')
+      vi.useFakeTimers()
+      await edit(w, '# A\n\ntyped, then closed at once')
+      const previews = vi.mocked(renderPreviewData).mock.calls.length
+      w.unmount()
+      expect(kept()).toBeNull()
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(kept()).toMatchObject({ text: '# A\n\ntyped, then closed at once' })
+      expect(vi.mocked(renderPreviewData).mock.calls.length).toBe(previews)
+    } finally {
+      pauses.real = false
+      vi.useRealTimers()
+    }
   })
 
   it('keeps nothing without an account', async () => {

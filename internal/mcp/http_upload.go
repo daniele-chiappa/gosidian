@@ -6,11 +6,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"path/filepath"
-	"strings"
 
 	"github.com/gosidian/gosidian/internal/attach"
-	"github.com/gosidian/gosidian/internal/audit"
 	"github.com/gosidian/gosidian/internal/auth"
 )
 
@@ -53,28 +50,8 @@ func (s *Server) handleHTTPUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The cap must sit on the body itself: ParseMultipartForm's argument only
-	// bounds in-memory buffering, everything beyond it is spooled to disk
-	// before any size check downstream could run.
-	r.Body = http.MaxBytesReader(w, r.Body, multipartBodyCap())
-	if err := r.ParseMultipartForm(multipartBodyCap()); err != nil {
-		writeMultipartError(w, err)
-		return
-	}
-	file, hdr, err := r.FormFile("file")
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "missing 'file' field (multipart/form-data)")
-		return
-	}
-	defer file.Close()
-
-	data, err := io.ReadAll(io.LimitReader(file, attach.MaxBytes()+1))
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "read upload: "+err.Error())
-		return
-	}
-	if int64(len(data)) > attach.MaxBytes() {
-		writeJSONError(w, http.StatusRequestEntityTooLarge, attach.TooLarge())
+	data, filename, ok := uploadedForm(w, r)
+	if !ok {
 		return
 	}
 	// The write rate only: the note size limit is not an attachment's, which
@@ -89,41 +66,46 @@ func (s *Server) handleHTTPUpload(w http.ResponseWriter, r *http.Request) {
 		writeRateLimited(w, http.StatusRequestEntityTooLarge, refusal.Error(), refusal.Wait)
 		return
 	}
-	// attach.Store validates the extension, magic-bytes MIME, and the size
-	// cap. The file stays locked until the record: git sync leaves it for
-	// the commit after it (BUG-148).
-	held := attach.Hold(s.vault, s.vault)
-	res, err := attach.Store(held, data, hdr.Filename, project)
+	// Audited under the authenticated token. attach.Store validates the
+	// extension, magic-bytes MIME, and the size cap.
+	tctx := context.WithValue(r.Context(), tokenCtxKey, tok)
+	res, err := s.storeUpload(tctx, refund, func(v attach.Saver) (*attach.Result, error) {
+		return attach.Store(v, data, filename, project)
+	})
 	if err != nil {
-		held.Release()
-		refund()
 		writeJSONError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
+	s.arrived(tctx, res.Path, filename, "")
+	writeJSON(w, http.StatusOK, uploadedFile(res))
+}
 
-	// Audit under the authenticated token (reuse the tool audit path).
-	tctx := context.WithValue(r.Context(), tokenCtxKey, tok)
-	s.auditWrite(tctx, audit.ActionUploadAttachment, res.Path, "", int64(len(data)))
-	held.Release()
-	s.arrived(tctx, res.Path, hdr.Filename, "")
-
-	ext := strings.ToLower(filepath.Ext(res.Filename))
-	mime := "application/octet-stream"
-	kind := "document"
-	if info, ok := attach.AllowedExt[ext]; ok {
-		mime = info.MIME
-		if info.IsImage {
-			kind = "image"
-		}
+// uploadedForm reads the file of a multipart upload, its field file, and
+// its name; what is wrong it answers itself, with ok false.
+func uploadedForm(w http.ResponseWriter, r *http.Request) (data []byte, filename string, ok bool) {
+	// The cap must sit on the body itself: ParseMultipartForm's argument only
+	// bounds in-memory buffering, everything beyond it is spooled to disk
+	// before any size check downstream could run.
+	r.Body = http.MaxBytesReader(w, r.Body, multipartBodyCap())
+	if err := r.ParseMultipartForm(multipartBodyCap()); err != nil {
+		writeMultipartError(w, err)
+		return nil, "", false
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"path": res.Path,
-		"url":  "/vault-files/" + res.Path,
-		"mime": mime,
-		"kind": kind,
-		"size": len(data),
-		"hash": strings.TrimSuffix(res.Filename, ext),
-	})
+	file, hdr, err := r.FormFile("file")
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "missing 'file' field (multipart/form-data)")
+		return nil, "", false
+	}
+	defer file.Close()
+	if data, err = io.ReadAll(io.LimitReader(file, attach.MaxBytes()+1)); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "read upload: "+err.Error())
+		return nil, "", false
+	}
+	if int64(len(data)) > attach.MaxBytes() {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, attach.TooLarge())
+		return nil, "", false
+	}
+	return data, hdr.Filename, true
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

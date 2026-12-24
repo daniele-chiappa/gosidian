@@ -255,6 +255,7 @@ repositories). The JSON Schema is
 | `repo` | a repository of the preset to work on: `name`, `base`, `branch`, `push`, `pr` (`title`, `body`). The plugin clones and commits; the agent only edits |
 | `mcp` | `none`, `read`, `write`: gosidian's MCP for the call ([above](#gosidians-mcp-for-a-call)) |
 | `session` | keep the agent's session, to resume it later: `new`, or the `id` of a session an earlier step of the project kept, which the step resumes with what the agent read, did and answered then; one the plugin no longer has starts a new one. Only a plugin whose `input_schema` lists it (`gosidian-claude` from 0.5.0) |
+| `agents` | the sub-agents the agent may hand work to: a list of `name`, `description` (when to use it), `prompt` (its system prompt) and `tools` (of the step's tools, those it may use; none: all). They never have more than the step, its tools, MCP token and model, and count in its limits. gosidian fills it for a [role that names some](agents.md#sub-agents), with the role's guides in each `prompt`. Only a plugin whose `input_schema` lists it (`gosidian-claude` after 0.5.1) |
 
 | Output | |
 |---|---|
@@ -269,6 +270,7 @@ repositories). The JSON Schema is
 | `denials` | the calls the agent's limits refused |
 | `repo` | `name`, `base`, `branch`, `commit`, `changed`, `files` (the paths the commit changed), `insertions`, `deletions`, `pushed`, `pr_url` |
 | `executor` | `plugin`, `version` |
+| `agents` | with the setting `agents`: each one's `name`, the `tools` it had, those `left_out` and its `calls` |
 | `session` | with the setting `session`: `id` (to pass to a later step), `resumed`, `kept` (a later step may resume it; a failed step keeps nothing), `note` (why not, or why a new one started) |
 
 A step that hits a limit (turns, time, tokens, cost) or whose answer is
@@ -666,7 +668,12 @@ the team for whoever may read the note:
   [profile](agents.md#profiles) when it has one, each with its `kind`
   (`profile`, `team_guide`, `guide`, `skill`), `missing` when it is no
   note of the project and
-  `not_skill` for a skill whose note is no `type: skill`;
+  `not_skill` for a skill whose note is no `type: skill`; `sub_agents` its
+  [sub-agents](agents.md#sub-agents), when it names some, with `missing`
+  and `not_agent` for a note that is no `type: agent`, and in `problems`
+  what else its run would say of it; `sub_agent_problems` what it would say
+  of all of them (an executor that takes none). Both need the pipelines on,
+  and neither keeps a draft from being saved;
   `unexposed_tools` the role's [tools](agents.md#a-roles-tools) whose
   plugin is not exposed in the project. In `team`, a role's `tools` is
   `null` when the block names none (every plugin of the project) and `[]`
@@ -694,7 +701,7 @@ and writes when `save` is true, for whoever may write the project
 
 | `op` | |
 |---|---|
-| `set` | `role`, `field`, `value`: a field of the role ([a team](agents.md#a-team)); without `role` a field of the team (`coordinator`, `split`, `max_agents`, `max_rounds`, `reopen_on`, `alert`, `approvers`, `guide`, `budget.day_usd`, `budget.task_usd`). `null`, `""` and an empty list (but `tools`'s, which says none) take the field away |
+| `set` | `role`, `field`, `value`: a field of the role ([a team](agents.md#a-team)); without `role` a field of the team (`coordinator`, `split`, `max_agents`, `max_rounds`, `reopen_on`, `alert`, `approvers`, `guide`, `budget.day_usd`, `budget.task_usd`). `null`, `""` and an empty list (but `tools`'s and `agents`', which say none) take the field away |
 | `add_role` | `role`, and `profile` and `run` when given: the profile's executor and agent, or the first role's executor and the agent note `agents/<role>.md`, which the save writes when it is missing |
 | `rename_role` | `role`, `to`: the delegations and the coordinator follow |
 | `remove_role` | `role`: it leaves the delegations; not the coordinator |
@@ -719,11 +726,12 @@ blank lines too, and so do the fields the map does not know. The answer:
   room's team and its pipelines); after a save, those it wrote;
 - `problems`: what keeps the draft from being saved, each with its `line`
   in the note, and its `role` or `room`: the block's problems, an agent
-  note, guide or skill missing, a skill of another type, a room without a
-  coordinator or with rooms of its own;
+  note, guide, skill or sub-agent missing, a skill or a sub-agent of
+  another type, a room without a coordinator or with rooms of its own;
 - `palette`, without `save`: the project's `profiles` (each with the
   `name` a role writes and its `fields`), the `teams` that may become
-  rooms, the executors `runs` of the accepted plugins and the `skills`.
+  rooms, the executors `runs` of the accepted plugins, the `skills` and the
+  `agents` (the notes `type: agent`, for a role's sub-agents).
 
 A change that cannot be made answers 422, with `details.op` the index of
 the change; a save on another `etag` 412; a save with problems 422.

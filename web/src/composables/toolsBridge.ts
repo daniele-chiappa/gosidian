@@ -10,7 +10,8 @@
  * credentials.
  */
 import { parse } from 'yaml'
-import { openable } from '@/composables/officeBridge'
+import { serverError } from '@/api/errors'
+import { createFrameBridge, openable, type FrameBridge, type FrameDeps } from '@/composables/frameBridge'
 import { findBlock, replaceBlock } from '@/composables/noteBlock'
 
 export const TOOLS_BRIDGE = 'tools/1'
@@ -24,16 +25,6 @@ const MAX_IN_FLIGHT = 4
 /** The most JSON a call's arguments may be. */
 const MAX_ARGS = 16_384
 
-export interface ToolsMessage {
-  data: unknown
-  origin: string
-  source: unknown
-}
-
-export interface ToolsTarget {
-  postMessage(message: unknown, targetOrigin: string): void
-}
-
 /** The note the app opened, as the page gets it. */
 export interface ToolsNote {
   path: string
@@ -46,14 +37,11 @@ export interface ToolsNote {
   block?: { name: string; content: string; found: boolean }
 }
 
-export interface ToolsBridgeDeps {
+export interface ToolsBridgeDeps extends FrameDeps {
   /** The note the window opened. */
   path: string
   /** The plugin of the app: the only one whose tools the page reaches. */
   plugin: string
-  /** The origin of the app's page: its messages come only from there. */
-  readonly origin: string
-  frame: () => ToolsTarget | null
   read: (path: string) => Promise<{ title: string; content: string; etag: string }>
   /** The contract: tools/1 (the default) or block/1. */
   bridge?: string
@@ -63,8 +51,6 @@ export interface ToolsBridgeDeps {
   write?: (path: string, body: { content: string; ifMatch: string }) => Promise<{ etag: string }>
   call: (plugin: string, tool: string, project: string, args: Record<string, unknown>) => Promise<unknown>
   open: (path: string) => void
-  theme: () => 'light' | 'dark'
-  lang: () => string
   errorText: (e: unknown) => string
 }
 
@@ -101,32 +87,17 @@ function asCall(d: Record<string, unknown>): { id: string | number; tool: string
   }
 }
 
-interface ErrorLike {
-  response?: { status?: number; data?: { error?: { message?: string } } }
-}
-
-function serverMessage(e: unknown, fallback: (e: unknown) => string): string {
-  return (e as ErrorLike)?.response?.data?.error?.message || fallback(e)
-}
-
-export function createToolsBridge(deps: ToolsBridgeDeps) {
+export function createToolsBridge(deps: ToolsBridgeDeps): FrameBridge {
   const project = deps.path.split('/')[0] ?? ''
   const name = deps.bridge === BLOCK_BRIDGE ? BLOCK_BRIDGE : TOOLS_BRIDGE
   /** The block the page edits: only with block/1 and a writer. */
   const block = name === BLOCK_BRIDGE && deps.block && deps.write ? deps.block : ''
-  let ready = false
-  let reading = false
-  let again = false
   let inFlight = 0
   let saving = false
 
-  const post = (msg: Record<string, unknown>) => {
-    const target = deps.frame()
-    if (target && deps.origin) target.postMessage({ bridge: name, ...msg }, deps.origin)
-  }
+  const { post, handle, refresh, forget } = createFrameBridge(deps, { name, send, hear })
 
   async function send() {
-    if (!ready || !deps.frame() || !deps.origin) return
     try {
       const n = await deps.read(deps.path)
       const note: ToolsNote = { path: deps.path, project, title: n.title, frontmatter: frontmatterOf(n.content), etag: n.etag }
@@ -140,25 +111,6 @@ export function createToolsBridge(deps: ToolsBridgeDeps) {
     }
   }
 
-  /** refresh hands the page the note; one read at a time, and the asks that
-   *  come during it make one more. */
-  async function refresh() {
-    if (!ready) return
-    if (reading) {
-      again = true
-      return
-    }
-    reading = true
-    try {
-      do {
-        again = false
-        await send()
-      } while (again)
-    } finally {
-      reading = false
-    }
-  }
-
   async function call(c: { id: string | number; tool: string; args: Record<string, unknown> }) {
     if (inFlight >= MAX_IN_FLIGHT) {
       post({ type: 'result', id: c.id, ok: false, error: 'busy' })
@@ -169,7 +121,7 @@ export function createToolsBridge(deps: ToolsBridgeDeps) {
       const result = await deps.call(deps.plugin, c.tool, project, c.args)
       post({ type: 'result', id: c.id, ok: true, result })
     } catch (e) {
-      post({ type: 'result', id: c.id, ok: false, error: serverMessage(e, deps.errorText) })
+      post({ type: 'result', id: c.id, ok: false, error: serverError(e).message || deps.errorText(e) })
     } finally {
       inFlight--
     }
@@ -198,30 +150,19 @@ export function createToolsBridge(deps: ToolsBridgeDeps) {
       const w = await deps.write!(deps.path, { content: next, ifMatch: etag })
       post({ type: 'saved', id, ok: true, etag: w.etag })
     } catch (e) {
-      if ((e as ErrorLike)?.response?.status === 412) {
+      if (serverError(e).status === 412) {
         const now = await deps.read(deps.path).then((n) => n.etag, () => '')
         post({ type: 'saved', id, ok: false, conflict: true, etag: now })
       } else {
-        post({ type: 'saved', id, ok: false, error: serverMessage(e, deps.errorText) })
+        post({ type: 'saved', id, ok: false, error: serverError(e).message || deps.errorText(e) })
       }
     } finally {
       saving = false
     }
   }
 
-  /** handle takes a message of the window: true when it was the page's. */
-  function handle(e: ToolsMessage): boolean {
-    if (!deps.origin || e.origin !== deps.origin || e.source !== deps.frame()) return false
-    const d = e.data as Record<string, unknown> | null
-    if (!d || typeof d !== 'object' || d.bridge !== name) return false
+  function hear(d: Record<string, unknown>) {
     switch (d.type) {
-      case 'ready':
-        ready = true
-        void refresh()
-        break
-      case 'refresh':
-        void refresh()
-        break
       case 'call': {
         const c = asCall(d)
         if (c) void call(c)
@@ -241,12 +182,6 @@ export function createToolsBridge(deps: ToolsBridgeDeps) {
         break
       }
     }
-    return true
-  }
-
-  /** forget is a page reloaded: it says ready again. */
-  function forget() {
-    ready = false
   }
 
   return { handle, refresh, forget }

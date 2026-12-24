@@ -39,22 +39,21 @@ import { useI18n } from 'vue-i18n'
 import type { FieldValue } from '@/api/notes'
 import type { PatchFrontmatterBody } from '@/api/notes'
 import type { ViewColumn, ViewData, ViewLane, ViewRow } from '@/api/preview'
-import { cellValue } from './cellValue'
 import { announce } from '@/composables/useAnnounce'
 import { confirmAction } from '@/composables/useConfirm'
 import { useExtraCatalog } from '@/composables/useExtraCatalog'
 import { saveBody, saveField } from './fieldSave'
 import BoardHead from './BoardHead.vue'
-import FieldValueView from './FieldValue.vue'
+import CardFields from './CardFields.vue'
 import NewRowForm from './NewRowForm.vue'
 import { ChevronLeft, ChevronRight, Clock, MoveRight, Plus } from 'lucide-vue-next'
-import { noteHref } from '@/composables/planciaKey'
+import { noteHref } from '@/api/paths'
 import { useFieldNames } from './fieldNames'
 
 const props = defineProps<{ view: ViewData }>()
 const { t } = useI18n()
 // Columns, fields and values in the reader's language (IMP-220, F-23).
-const { fieldName, valueName } = useFieldNames()
+const { valueName } = useFieldNames()
 // The words of the head, of the stale cards and of the columns out of view.
 const { ready } = useExtraCatalog('board')
 
@@ -325,6 +324,11 @@ function onDragOver(e: DragEvent, column: string) {
   over.value = column
 }
 
+/** The pointer left the column: not for one of its own cards. */
+function onDragLeave(e: DragEvent, column: string) {
+  if (over.value === column && !(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) over.value = null
+}
+
 /** A card dropped on a column, or on the card at `before` (a board block's: its place). */
 function onDrop(e: DragEvent, column: string, before?: string) {
   e.preventDefault()
@@ -407,11 +411,12 @@ function measure() {
   const left = el.scrollLeft
   const right = left + el.clientWidth
   const lanesEl = [...el.children] as HTMLElement[]
-  edges.value = {
+  // Set in place: a scroll that changes none of them draws nothing.
+  Object.assign(edges.value, {
     left: left > 1,
     right: right < el.scrollWidth - 1,
     shown: lanesEl.filter((c) => c.offsetLeft - el.offsetLeft >= left - 1 && c.offsetLeft - el.offsetLeft + c.offsetWidth <= right + 1).length,
-  }
+  })
 }
 function scrollColumns(by: -1 | 1) {
   const el = scroller.value
@@ -460,7 +465,7 @@ watch(
           :data-group="col.value"
           :aria-label="label(col.value)"
           @dragover="onDragOver($event, col.value)"
-          @dragleave="over === col.value && (over = null)"
+          @dragleave="onDragLeave($event, col.value)"
           @drop="onDrop($event, col.value)"
         >
           <header class="mb-2 flex items-baseline gap-2 px-1">
@@ -569,25 +574,7 @@ watch(
                   </button>
                 </li>
               </ul>
-              <dl v-if="cardColumns.length" class="m-0 mt-1 text-xs">
-                <template v-for="c in cardColumns" :key="c.name">
-                  <div v-if="cellValue(row, c)?.length" class="flex gap-1">
-                    <dt
-                      class="text-text-muted"
-                      :title="c.name"
-                    >
-                      {{ fieldName(c) }}:
-                    </dt>
-                    <dd class="m-0">
-                      <FieldValueView
-                        :value="cellValue(row, c)"
-                        :links="row.links?.[c.name]"
-                        :column="c"
-                      />
-                    </dd>
-                  </div>
-                </template>
-              </dl>
+              <CardFields v-if="cardColumns.length" :row="row" :columns="cardColumns" />
             </li>
           </ul>
           <p v-if="!shown(col.rows).length" class="m-0 px-1 text-xs text-text-muted">

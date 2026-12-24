@@ -12,6 +12,7 @@ import (
 
 	"github.com/gosidian/gosidian/internal/fleet"
 	"github.com/gosidian/gosidian/internal/jobs"
+	"github.com/gosidian/gosidian/internal/pipeline"
 	"github.com/gosidian/gosidian/internal/plugins"
 	"github.com/gosidian/gosidian/internal/projects"
 )
@@ -120,6 +121,69 @@ func TestFleetTeam_TheTeamItsRolesAndTheirStates(t *testing.T) {
 	}
 	if out.Roles["doc"].Tasks == nil {
 		t.Error("an idle role lists no task, as [] not null")
+	}
+}
+
+// Each role lists its sub-agents (IMP-244), and says which is missing or no
+// agent.
+func TestFleetTeam_TheSubAgentsOfARole(t *testing.T) {
+	f := newNotesFixture(t)
+	f.createNote(t, "Alpha/squadra.md", strings.Replace(officeTeamNote, "    writes: [Alpha/docs/]\n", "    writes: [Alpha/docs/]\n    agents: [agents/lettore, agents/nessuno, skills/test]\n", 1))
+	f.createNote(t, "Alpha/agents/lettore.md", "---\ntitle: Il lettore\ntype: agent\n---\n\nYou read.\n")
+	f.createNote(t, "Alpha/skills/test.md", "---\ntitle: I test\ntype: skill\n---\n\nRun them.\n")
+	w := f.doAuthRecorder(http.MethodGet, "/api/v1/fleet/teams/Alpha/squadra.md", "", nil)
+	if w.code != http.StatusOK {
+		t.Fatalf("%d %s", w.code, w.body)
+	}
+	out, _ := readOffice(t, w.body)
+	var got []string
+	for _, a := range out.Roles["dev"].SubAgents {
+		got = append(got, fmt.Sprintf("%s %q missing=%v not_agent=%v", a.Path, a.Title, a.Missing, a.NotAgent))
+	}
+	if strings.Join(got, "\n") != `Alpha/agents/lettore.md "Il lettore" missing=false not_agent=false`+"\n"+
+		`Alpha/agents/nessuno.md "nessuno" missing=true not_agent=false`+"\n"+
+		`Alpha/skills/test.md "I test" missing=false not_agent=true` {
+		t.Fatalf("dev's sub-agents:\n%s", strings.Join(got, "\n"))
+	}
+	if n := out.Roles["dev"].Notes; len(n) != 0 {
+		t.Errorf("a sub-agent is no guide of the role: %+v", n)
+	}
+}
+
+// With the pipelines on, the map says of a role's sub-agents what its run
+// would: of each, and of all of them. A flag is not said twice, and a guide
+// of another project is not read.
+func TestFleetTeam_WhatIsWrongWithTheSubAgents(t *testing.T) {
+	f := newPipelineFixtureWith(t, pipeline.Config{Tasks: pipeline.TaskConfig{MaxPromptNotes: 1024}})
+	f.engine.Types().Register("pi.run", pipeline.TypeFunc(func(context.Context, *pipeline.Env, map[string]any) (any, error) { return nil, nil }))
+	team := strings.Replace(officeTeamNote, "max_agents: 2\n", "max_agents: 2\nguide: regole\n", 1)
+	f.createNote(t, "Alpha/squadra.md", strings.Replace(team, "    writes: [Alpha/docs/]\n", "    writes: [Alpha/docs/]\n    agents: [agents/lettore, agents/nessuno, agents/muto]\n", 1))
+	f.createNote(t, "Alpha/regole.md", "# Le regole\n\n"+strings.Repeat("Never invent. ", 80)+"\n")
+	f.createNote(t, "Alpha/agents/lettore.md", "---\ntitle: Il lettore\ntype: agent\n---\n\nYou read.\n")
+	f.createNote(t, "Alpha/agents/muto.md", "---\ntitle: Muto\ntype: agent\n---\n\n# Muto\n")
+	w := f.doAuthRecorder(http.MethodGet, "/api/v1/fleet/teams/Alpha/squadra.md", "", nil)
+	if w.code != http.StatusOK {
+		t.Fatalf("%d %s", w.code, w.body)
+	}
+	out, _ := readOffice(t, w.body)
+	dev := out.Roles["dev"]
+	if len(dev.SubAgents) != 3 {
+		t.Fatalf("dev's sub-agents: %+v", dev.SubAgents)
+	}
+	if got := dev.SubAgents[0].Problems; len(got) != 1 || !strings.HasPrefix(got[0], "role dev: sub-agent Alpha/agents/lettore.md goes without the guide Alpha/regole.md: ") {
+		t.Errorf("lettore: %q", got)
+	}
+	if a := dev.SubAgents[1]; !a.Missing || a.Problems != nil {
+		t.Errorf("nessuno: %+v", a)
+	}
+	if got := dev.SubAgents[2].Problems; len(got) != 1 || got[0] != "role dev: sub-agent Alpha/agents/muto.md has no text: its body is its prompt" {
+		t.Errorf("muto: %q", got)
+	}
+	if got := dev.SubAgentProblems; len(got) != 1 || !strings.HasPrefix(got[0], "role dev names sub-agents (agents), which its executor pi.run does not take") {
+		t.Errorf("dev: %q", got)
+	}
+	if out.Roles["doc"].SubAgentProblems != nil {
+		t.Errorf("doc names none: %q", out.Roles["doc"].SubAgentProblems)
 	}
 }
 
@@ -310,6 +374,9 @@ func (e fakeOfficeEngine) TeamSpend(string, string) (jobs.Spend, error) {
 }
 func (e fakeOfficeEngine) TeamSpendByTask(string, string) (map[string]jobs.Spend, error) {
 	return e.byTask, nil
+}
+func (e fakeOfficeEngine) SubAgentProblems(fleet.Team, fleet.Role, pipeline.ReadNoteFunc) []pipeline.SubAgentProblem {
+	return nil
 }
 func (e fakeOfficeEngine) Now() time.Time { return time.Date(2026, 11, 18, 16, 0, 0, 0, time.UTC) }
 

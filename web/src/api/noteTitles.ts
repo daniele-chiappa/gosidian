@@ -5,11 +5,7 @@ export interface NoteTitleHit {
   path: string
 }
 
-interface ListResp {
-  items: NoteTitleHit[]
-}
-
 export async function suggestNoteTitles(q: string, limit = 10): Promise<NoteTitleHit[]> {
-  const { data } = await client.get<ListResp>('/note-titles', { params: { q, limit } })
+  const { data } = await client.get<{ items: NoteTitleHit[] }>('/note-titles', { params: { q, limit } })
   return data.items
 }

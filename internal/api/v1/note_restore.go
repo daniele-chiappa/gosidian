@@ -105,7 +105,7 @@ func (r *Router) restoreNote(w http.ResponseWriter, req *http.Request, rel strin
 	}
 	if bytes.Equal(v.Content, existing.Content) {
 		w.Header().Set("ETag", quoteETag(existing.ETag()))
-		WriteJSON(w, http.StatusOK, restoreResponse{Note: r.toNoteResponse(existing)})
+		WriteJSON(w, http.StatusOK, restoreResponse{Note: r.toNoteResponse(req, existing)})
 		return
 	}
 
@@ -122,7 +122,7 @@ func (r *Router) restoreNote(w http.ResponseWriter, req *http.Request, rel strin
 	// The note's lock goes before the commit: git sync leaves out a file
 	// whose lock a writer holds (BUG-147).
 	unlock()
-	out := restoreResponse{Restored: true, Note: r.toNoteResponse(fresh)}
+	out := restoreResponse{Restored: true, Note: r.toNoteResponse(req, fresh)}
 	if err := r.deps.GitSync.CommitWrites(); err != nil {
 		out.CommitError = err.Error()
 	} else if h, err := r.deps.GitSync.History(rel, 1); err == nil && len(h) == 1 {

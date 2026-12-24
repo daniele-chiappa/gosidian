@@ -273,6 +273,23 @@ func (s *Store) reloadIfStale() {
 	}
 }
 
+// lock starts a change: the file's lock among processes, then s.mu, then the
+// file read again when it is no longer the one held (BUG-176). A change
+// the CLI made between the reload and the save was lost. The file's lock comes
+// first, so what only reads never waits for another process.
+func (s *Store) lock() (unlock func(), err error) {
+	release, err := statefile.Lock(s.path)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.reloadIfStale()
+	return func() {
+		s.mu.Unlock()
+		release()
+	}, nil
+}
+
 // save writes the current in-memory snapshot atomically (write+rename, 0o600).
 // Caller must hold s.mu in write mode.
 func (s *Store) save() error {
@@ -314,9 +331,11 @@ func (s *Store) Set(name string, f Flags) error {
 	if f.Visibility != "" && !ValidVisibility(f.Visibility) {
 		return fmt.Errorf("invalid visibility %q", f.Visibility)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if f == (Flags{}) {
 		delete(s.data, name)
 	} else {
@@ -327,9 +346,11 @@ func (s *Store) Set(name string, f Flags) error {
 
 // Delete removes any entry for the project. No-op if absent.
 func (s *Store) Delete(name string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	_, hadFlags := s.data[name]
 	_, hadMembers := s.members[name]
 	changed := hadFlags || hadMembers
@@ -358,9 +379,11 @@ func (s *Store) Rename(oldName, newName string) error {
 	if newName == "" || strings.ContainsAny(newName, "/\\") {
 		return fmt.Errorf("invalid project name")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	restore := s.snapshotLocked(oldName, newName)
 	f, hadFlags := s.data[oldName]
 	m, hadMembers := s.members[oldName]
@@ -514,9 +537,11 @@ func (s *Store) SetDefaultVisibility(v string) error {
 	if !ValidVisibility(v) {
 		return fmt.Errorf("invalid visibility %q", v)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	// Private is the zero value: keep the file minimal.
 	if v == VisibilityPrivate {
 		s.defaultVisibility = ""
@@ -565,9 +590,11 @@ func (s *Store) PersonalProjectsEnabled() bool {
 // SetPersonalProjects switches the provisioning of personal projects for new
 // accounts on or off.
 func (s *Store) SetPersonalProjects(on bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if s.personalOff == !on {
 		return nil
 	}
@@ -695,9 +722,11 @@ func (s *Store) SetMember(project, userID, level string) error {
 	if !ValidLevel(level) {
 		return fmt.Errorf("invalid level %q", level)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	s.setMemberLocked(project, userID, level)
 	return s.save()
 }
@@ -720,9 +749,11 @@ func (s *Store) setMemberLocked(project, userID, level string) {
 
 // RemoveMember drops a user's grant on a project. No-op if absent.
 func (s *Store) RemoveMember(project, userID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	list := s.members[project]
 	out := list[:0:0]
 	for _, m := range list {
@@ -745,9 +776,11 @@ func (s *Store) RemoveMember(project, userID string) error {
 // every team. Called when a user is disabled/removed so stale grants don't
 // linger.
 func (s *Store) RemoveUserEverywhere(userID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	changed := false
 	for id, t := range s.teams {
 		kept := t.Users[:0:0]
@@ -829,9 +862,11 @@ type MigrationReport struct {
 // legacy default members could reach them, but that contradicted their
 // declared purpose (BUG-061).
 func (s *Store) MigrateAccessModel(vaultProjects, seedUsers, ownerOnly []string) (MigrationReport, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return MigrationReport{}, err
+	}
+	defer unlock()
 	if s.accessModel >= accessModelVersion {
 		return MigrationReport{Applied: false, DefaultVisibility: s.defaultVisibilityLocked()}, nil
 	}

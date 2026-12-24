@@ -252,3 +252,81 @@ func TestHandoffCandidates_ByStatusFromTheIndex(t *testing.T) {
 		t.Errorf("candidates = %v, %v", got, err)
 	}
 }
+
+// The names of the agents and of the token go into the frontmatter as data:
+// a line break in one wrote keys of its own, a status or who created the
+// handoff, and what follows a " #" was a comment, so that the token that
+// claimed the handoff could not complete it.
+func TestMCP_HandoffNamesAreData(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	ctx := ctxWithToken(projectToken("k1", "bot #2"))
+	for _, c := range []struct{ from, to string }{
+		{"a\nstatus: done\ncreated_by: root@admin", "b"},
+		{"a", "qa: nightly"},
+		{"a", "qa #2"},
+	} {
+		var made struct{ Path string }
+		decodeResult(t, mustRes(s.handleCreateHandoff(ctx, call(map[string]any{"project": "p", "from_agent": c.from, "to_agent": c.to, "summary": "x"}))), &made)
+		var list handoffListResult
+		decodeResult(t, mustRes(s.handlePendingHandoffs(ctx, call(map[string]any{"project": "p", "for_agent": c.to}))), &list)
+		if len(list.Handoffs) != 1 || list.Handoffs[0].Path != made.Path || list.Handoffs[0].FromAgent != c.from || list.Handoffs[0].CreatedBy != "bot #2@k1" {
+			t.Fatalf("%q to %q: listed %+v", c.from, c.to, list.Handoffs)
+		}
+		resultText(t, mustRes(s.handleClaimHandoff(ctx, call(map[string]any{"path": made.Path}))))
+		resultText(t, mustRes(s.handleCompleteHandoff(ctx, call(map[string]any{"path": made.Path, "outcome": "done"}))))
+	}
+}
+
+// The status tag follows the status however the tags are written, and
+// nothing else of them changes: style, order, comments, other tags
+// (BUG-182).
+func TestMCP_HandoffStatusTag(t *testing.T) {
+	s, v, _ := newTestServer(t)
+	ctx := context.Background()
+	for name, tags := range map[string]string{
+		"one line":           "tags: [type:handoff, status:pending, p]",
+		"one line, comment":  "tags: [status:pending, p] # not status:draft",
+		"a scalar":           "tags: type:handoff, status:pending",
+		"a block list":       "tags:\n  - type:handoff\n  - status:pending\n  - p",
+		"no indent":          "tags:\n- status:pending\n- type:handoff",
+		"quoted":             "tags:\n  - \"type:handoff\"\n  - 'status:pending'\n  - \"#status:pending\"",
+		"comments":           "tags: # the status:pending ones\n  # status:pending goes here\n  - p # not status:draft\n\n  -   status:pending   # was status:draft",
+		"a flow list":        "tags: [\n  type:handoff,\n  status:pending, # status:x\n  p\n]",
+		"a flow list, close": "tags: [type:handoff,\n  status:pending]",
+		"other tags":         "tags:\n  - my-status:pending\n  - status:pending\n  - status-of:pending",
+		"no status tag":      "tags:\n  - type:handoff\n  - p",
+		"windows lines":      "tags:\r\n  - type:handoff\r\n  - status:pending\r",
+		"another list":       "tags:\n  - status:pending\nseen:\n  - 'status:pending: kept'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			const rel = "p/handoffs/h.md"
+			content := func(status, tags string) string {
+				return "---\ntype: handoff\nstatus: " + status + "\n" + tags + "\nto_agent: b\n"
+			}
+			if err := s.writeAndIndex(rel, []byte(content("pending", tags)+"---\n\nThe tag status:pending in the text.\n")); err != nil {
+				t.Fatal(err)
+			}
+			check := func(status string) {
+				t.Helper()
+				note, err := v.Load(rel)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The tags of each case with every status tag in the new
+				// status, by hand: a comment, another tag and another key
+				// keep theirs.
+				want := tags
+				for _, item := range []string{"[status:pending", ", status:pending", "- status:pending", "-   status:pending", "'status:pending'", "\"#status:pending\"", "\n  status:pending"} {
+					want = strings.ReplaceAll(want, item, strings.Replace(item, "pending", status, 1))
+				}
+				if got := string(note.Content); !strings.HasPrefix(got, content(status, want)) || !strings.Contains(got, "The tag status:pending in the text.") {
+					t.Errorf("%s:\n%s\nwant the head\n%s", status, got, content(status, want))
+				}
+			}
+			resultText(t, mustRes(s.handleClaimHandoff(ctx, call(map[string]any{"path": rel}))))
+			check("claimed")
+			resultText(t, mustRes(s.handleCompleteHandoff(ctx, call(map[string]any{"path": rel, "outcome": "done"}))))
+			check("done")
+		})
+	}
+}

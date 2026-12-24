@@ -122,7 +122,7 @@ func checkRowViews(l *Linter, s *dbschema.Schema) []Issue {
 	for _, name := range s.FieldNames() {
 		fm[name] = "x"
 	}
-	c := views.Context{This: views.ThisFields(row, fm), Resolve: l.index.Resolve}
+	c := views.Context{This: views.ThisFields(row, fm), Resolve: l.resolve}
 	var issues []Issue
 	for _, rv := range s.RowViews {
 		if _, err := views.Parse(rv.Spec, c); err != nil {
@@ -164,7 +164,7 @@ func checkAutomations(l *Linter, s *dbschema.Schema) []Issue {
 			add(err.Error())
 		}
 	}
-	c := views.Context{This: views.ThisFields(s.Path, nil), Resolve: l.index.Resolve}
+	c := views.Context{This: views.ThisFields(s.Path, nil), Resolve: l.resolve}
 	for _, r := range rules {
 		if r.Due != "" {
 			if f, ok := s.Field(r.Due); !ok || f.Type != "date" {
@@ -340,14 +340,15 @@ func (l *Linter) notesInProject(project string) ([]projectNote, error) {
 	return out, nil
 }
 
-// outlinks returns the outlinks of a note, asked of the index once a run.
+// outlinks returns the outlinks of a note, as they resolve for whoever asks,
+// asked of the index once a run.
 func (l *Linter) outlinks(path string) ([]index.Outlink, error) {
 	if l.run != nil {
 		if outs, ok := l.run.outlinks[path]; ok {
 			return outs, nil
 		}
 	}
-	outs, err := l.index.Outlinks(path)
+	outs, err := l.index.OutlinksVisible(path, l.known)
 	if err == nil && l.run != nil {
 		l.run.outlinks[path] = outs
 	}
@@ -383,12 +384,12 @@ func checkBrokenWikilink(ctx context.Context, l *Linter, project string) ([]Issu
 			}
 			// The index resolves note targets only; an attachment embed like
 			// ![[<hash>.webp]] always lands here unresolved. Mirror the
-			// renderer's resolution (ResolveAttachmentByName) so a working
-			// embed is not flagged — the false-positive mode that inflated a
-			// real vault's lint report by ~138 entries.
+			// renderer's resolution (ResolveAttachment) so a working embed is
+			// not flagged — the false-positive mode that inflated a real
+			// vault's lint report by ~138 entries.
 			if ext := strings.ToLower(filepath.Ext(o.Target)); ext != "" {
 				if _, isAttachExt := attach.AllowedExt[ext]; isAttachExt {
-					if _, ok := l.vault.ResolveAttachmentByName(o.Target); ok {
+					if _, ok := l.vault.ResolveAttachment(o.Target, "", l.visible); ok {
 						continue
 					}
 					issues = append(issues, Issue{
@@ -424,7 +425,8 @@ func checkBrokenWikilink(ctx context.Context, l *Linter, project string) ([]Issu
 // broken-wikilink is silent, but the section is gone. A heading matches as
 // memory_get_section finds it (its text, case aside, or the start of only
 // one heading, an ID such as ADR-010 for "ADR-010 — …"), or by its anchor
-// id. A note that does not resolve is left to broken-wikilink, and block
+// id. A note that does not resolve is left to broken-wikilink, one of a
+// project whoever asks may not read is not checked (WithVisible), and block
 // references (#^id) are left out, since the index keeps no block ids.
 func checkBrokenAnchor(ctx context.Context, l *Linter, project string) ([]Issue, error) {
 	notes, err := l.notesInProject(project)
@@ -471,7 +473,7 @@ func checkBrokenAnchor(ctx context.Context, l *Linter, project string) ([]Issue,
 			if strings.TrimSpace(note) == "" {
 				dest = n.Path
 			}
-			if dest == "" {
+			if dest == "" || !l.sees(dest) {
 				continue
 			}
 			t := load(dest)
@@ -488,6 +490,12 @@ func checkBrokenAnchor(ctx context.Context, l *Linter, project string) ([]Issue,
 		}
 	}
 	return issues, nil
+}
+
+// sees says whether whoever asks may read the project of the note at path.
+func (l *Linter) sees(path string) bool {
+	project, _, _ := strings.Cut(path, "/")
+	return l.visible == nil || l.visible(project)
 }
 
 func hasAnchor(content []byte, hs []parser.Heading, frag string) bool {
@@ -556,7 +564,8 @@ func checkOrphanNote(ctx context.Context, l *Linter, project string) ([]Issue, e
 		if err != nil {
 			return nil, err
 		}
-		if len(bl) == 0 && len(outs) == 0 {
+		linked := slices.ContainsFunc(bl, func(b index.Backlink) bool { return l.knows(b.Path) })
+		if !linked && len(outs) == 0 {
 			issues = append(issues, Issue{
 				Severity: SeverityInfo,
 				File:     n.Path,
@@ -1021,7 +1030,7 @@ func checkStatusIncoherent(ctx context.Context, l *Linter, project string) ([]Is
 			}
 			return n.Content, true
 		}
-		c := views.Context{This: views.ThisOf(hotPath, hotBody.Content), Resolve: l.index.Resolve, Load: load}
+		c := views.Context{This: views.ThisOf(hotPath, hotBody.Content), Resolve: l.resolve, Load: load}
 		rendered, _ := views.RenderNote(hotBody.Content, true, c, inProject)
 		hot = string(rendered)
 	}
@@ -1034,7 +1043,7 @@ func checkStatusIncoherent(ctx context.Context, l *Linter, project string) ([]Is
 		// Hint the bare name only when it reaches this plan: another note
 		// can answer it first (a title, or the same basename elsewhere).
 		link := basenameNoExt(p.Path)
-		if l.index.Resolve(hotPath, link) != p.Path {
+		if l.resolve(hotPath, link) != p.Path {
 			link = strings.TrimSuffix(p.Path, filepath.Ext(p.Path))
 		}
 		issues = append(issues, Issue{

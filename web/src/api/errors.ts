@@ -1,4 +1,4 @@
-import { isHttpError } from './httpError'
+import { isHttpError, type HttpError } from './httpError'
 
 /**
  * What a failed request says to the user (IMP-155, M3): a sentence for the
@@ -6,6 +6,27 @@ import { isHttpError } from './httpError'
  * message, which stays in English. "Request failed with status code 404"
  * showed in 47 places.
  */
+
+/** What the server says of a request it refused, `{error: {code, message, details}}`: empty where it says nothing. */
+export interface ServerError {
+  /** 0 without an answer. */
+  status: number
+  code: string
+  message: string
+  details: Record<string, unknown>
+}
+
+/** The server's words in the error of a request; the empty ones for any other error. */
+export function serverError(e: unknown): ServerError {
+  const answer = (e as HttpError | null)?.response
+  const { code, message, details } = (answer?.data as { error?: Partial<ServerError> } | null)?.error ?? {}
+  return {
+    status: answer?.status ?? 0,
+    code: typeof code === 'string' ? code : '',
+    message: typeof message === 'string' ? message : '',
+    details: details ?? {},
+  }
+}
 
 type T = (key: string, values?: Record<string, unknown>) => string
 
@@ -53,16 +74,6 @@ export interface StatusError extends Error {
   code?: string
 }
 
-function serverMessage(data: unknown): string {
-  const msg = (data as { error?: { message?: unknown } } | undefined)?.error?.message
-  return typeof msg === 'string' ? msg : ''
-}
-
-function serverCode(data: unknown): string {
-  const code = (data as { error?: { code?: unknown } } | undefined)?.error?.code
-  return typeof code === 'string' ? code : ''
-}
-
 /** The catalogue key for a failure: its server code first, else its status. */
 function keyFor(status: number, code: string): string {
   return CODE_KEY[code] ?? STATUS_KEY[status] ?? (status >= 500 ? 'server' : 'bad_request')
@@ -72,8 +83,8 @@ function keyFor(status: number, code: string): string {
 export function describeError(e: unknown, t: T): { summary: string; detail: string } {
   if (isHttpError(e)) {
     if (!e.response) return { summary: t('request_error.network'), detail: '' }
-    const key = keyFor(e.response.status, serverCode(e.response.data))
-    return { summary: t(`request_error.${key}`), detail: serverMessage(e.response.data) }
+    const { status, code, message } = serverError(e)
+    return { summary: t(`request_error.${keyFor(status, code)}`), detail: message }
   }
   const status = (e as StatusError | null)?.status
   if (typeof status === 'number') {

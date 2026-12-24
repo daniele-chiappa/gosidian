@@ -91,6 +91,27 @@ describe('GraphView (BUG-116, S6-10)', () => {
     expect(w.find('[data-graph-args-needed]').exists()).toBe(false)
   })
 
+  it("asks once for a plugin's graph when the project changes, after its sources", async () => {
+    vi.mocked(fetchGraph).mockReset().mockResolvedValue(graph(3))
+    vi.mocked(fetchGraphSources).mockReset().mockResolvedValue([{ source: 'links' }, { source: 'demo/map' }])
+    vi.mocked(listProjects).mockResolvedValueOnce([])
+    const w = mount(GraphView, {
+      props: { project: 'one', global: true, source: 'demo/map' },
+      global: { plugins: [i18n()], stubs: { GraphCanvas: true, Graph3DCanvas: true, SearchSelect: true } },
+    })
+    await flushPromises()
+    expect(fetchGraph).toHaveBeenCalledTimes(1)
+    await w.findComponent({ name: 'SearchSelect' }).vm.$emit('update:modelValue', 'two')
+    await flushPromises()
+    expect(vi.mocked(fetchGraph).mock.calls.slice(1).map((c) => c[0]?.project)).toEqual(['two'])
+    // Another project without that graph: the vault's links, once.
+    vi.mocked(fetchGraphSources).mockResolvedValue([{ source: 'links' }])
+    await w.findComponent({ name: 'SearchSelect' }).vm.$emit('update:modelValue', 'three')
+    await flushPromises()
+    expect(vi.mocked(fetchGraph).mock.calls.slice(2).map((c) => [c[0]?.project, c[0]?.source])).toEqual([['three', undefined]])
+    vi.mocked(fetchGraphSources).mockReset().mockResolvedValue([])
+  })
+
   it('leaves the limit empty, its placeholder the cap, and asks for no limit until one is given', async () => {
     vi.mocked(fetchGraph).mockReset().mockResolvedValue(graph(3))
     vi.mocked(fetchGraphSources).mockResolvedValue([])

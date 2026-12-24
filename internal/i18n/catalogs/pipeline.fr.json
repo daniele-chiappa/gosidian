@@ -1,0 +1,27 @@
+{
+  "pipeline": {
+    "exits": "Sorties",
+    "exit_case": "Cas {n}",
+    "exit_fallback": "Quand aucun cas n'est vrai",
+    "exit_taken": "prise dans cette exécution",
+    "exit_name": "Nom de la sortie",
+    "exit_when": "Condition",
+    "exit_up": "Essayer plus tôt",
+    "exit_down": "Essayer plus tard",
+    "exit_remove": "Retirer la sortie",
+    "exit_in_use": "Des nœuds partent de cette sortie : détachez-les d'abord",
+    "exit_leads": "Mène à",
+    "exit_ends": "rien : l'exécution s'arrête là",
+    "exit_to": "Choisir un nœud",
+    "exit_connect": "Relier",
+    "add_exit": "Ajouter une sortie",
+    "add_fallback": "Ajouter la sortie par défaut",
+    "exits_hint": "Le premier cas vrai donne la sortie ; les nœuds des autres sont ignorés.",
+    "took": "sortie prise : {exit}",
+    "skipped": {
+      "exit": "{choice} a pris la sortie {taken}, ce nœud part de {after}",
+      "after": "tout ce qu'il attend a été ignoré : {after}",
+      "condition": "ignoré par sa propre condition (when ou unless)"
+    }
+  }
+}

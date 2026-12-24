@@ -5,18 +5,16 @@
  * cut short is resumed from its project's IN window, by choosing the same
  * files again.
  */
-import { inject, onMounted } from 'vue'
+import { onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useWindowsStore, type OpenSpec } from 'plancia'
-import { planciaKey } from '@/composables/planciaKey'
+import { planciaKey, useOpenWindow } from '@/composables/planciaKey'
 import { useUploadsStore } from '@/stores/uploads'
 import UploadJobCard from '@/components/domain/UploadJobCard.vue'
 
 const emit = defineEmits<{ title: [string] }>()
 const { t } = useI18n()
 const uploads = useUploadsStore()
-const store = useWindowsStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
+const openWindow = useOpenWindow()
 
 function openIn(project: string) {
   openWindow({ type: 'in', key: planciaKey('in', project), title: t('in.window_title', { name: project }), props: { project } })

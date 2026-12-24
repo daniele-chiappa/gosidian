@@ -105,7 +105,7 @@ func TestIndex_BFSPath(t *testing.T) {
 	upsert(t, idx, "e.md", "E", "isolated")
 
 	// shortest path along the chain, inclusive of both endpoints.
-	got, err := idx.BFSPath("a.md", "d.md", 6)
+	got, err := idx.BFSPath("a.md", "d.md", 6, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestIndex_BFSPath(t *testing.T) {
 	}
 
 	// from == to → single-element path.
-	got, err = idx.BFSPath("a.md", "a.md", 6)
+	got, err = idx.BFSPath("a.md", "a.md", 6, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestIndex_BFSPath(t *testing.T) {
 	}
 
 	// maxDepth shorter than the real distance → no path (nil), no error.
-	got, err = idx.BFSPath("a.md", "d.md", 2)
+	got, err = idx.BFSPath("a.md", "d.md", 2, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestIndex_BFSPath(t *testing.T) {
 	}
 
 	// existing-but-disconnected node → nil, no error.
-	got, err = idx.BFSPath("a.md", "e.md", 6)
+	got, err = idx.BFSPath("a.md", "e.md", 6, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestIndex_BFSPath(t *testing.T) {
 	}
 
 	// missing endpoint → typed error.
-	if _, err := idx.BFSPath("a.md", "ghost.md", 6); err == nil {
+	if _, err := idx.BFSPath("a.md", "ghost.md", 6, nil); err == nil {
 		t.Error("expected error for missing endpoint")
 	}
 }
@@ -155,7 +155,7 @@ func TestIndex_BFSPath_PrefersShortest(t *testing.T) {
 	upsert(t, idx, "c.md", "C", "[[D]]")
 	upsert(t, idx, "d.md", "D", "leaf")
 
-	got, err := idx.BFSPath("a.md", "d.md", 6)
+	got, err := idx.BFSPath("a.md", "d.md", 6, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

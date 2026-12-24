@@ -65,9 +65,11 @@ func (s *Store) SetPassword(userID, password string, mustChange bool) error {
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	for i := range s.file.Users {
 		u := &s.file.Users[i]
 		if u.ID != userID {
@@ -93,9 +95,11 @@ func (s *Store) SetPassword(userID, password string, mustChange bool) error {
 // SetMustChangePassword marks or clears the account's obligation to change
 // its password at the next request.
 func (s *Store) SetMustChangePassword(userID string, must bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	for i := range s.file.Users {
 		if s.file.Users[i].ID == userID {
 			s.file.Users[i].MustChangePassword = must

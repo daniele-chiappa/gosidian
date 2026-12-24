@@ -17,6 +17,7 @@ import {
 } from '@/api/admin'
 import { getUserAccess, visibilityLabel, roleLabel, type AccessProject } from '@/api/access'
 import { errorText } from '@/api/errors'
+import { useCopied } from '@/composables/useCopied'
 import ScrollRegion from '@/components/primitives/ScrollRegion.vue'
 import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 import DateTime from '@/components/primitives/DateTime.vue'
@@ -138,7 +139,8 @@ const createdArchived = ref<string | null>(null)
 const createdArchivedProject = ref<string | null>(null)
 const createdProjectWarning = ref<string | null>(null)
 const showPassword = ref(false)
-const copied = ref(false)
+// With the clipboard closed the field is visible anyway.
+const { copied, copy } = useCopied()
 const newUser = reactive<CreateUserRequest>({
   username: '',
   password: '',
@@ -178,15 +180,8 @@ function generatePassword() {
   copied.value = false
 }
 
-async function copyPassword() {
-  if (!newUser.password) return
-  try {
-    await navigator.clipboard.writeText(newUser.password)
-    copied.value = true
-    setTimeout(() => (copied.value = false), 1500)
-  } catch {
-    /* clipboard blocked (e.g. insecure context) — the field is visible anyway */
-  }
+function copyPassword() {
+  if (newUser.password) void copy(newUser.password)
 }
 
 async function submitCreate() {

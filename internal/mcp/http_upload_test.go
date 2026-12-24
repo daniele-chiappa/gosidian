@@ -133,7 +133,7 @@ func TestCreateMediaNote_Attachment(t *testing.T) {
 	if !strings.Contains(string(note.Content), "media: "+res.Path) {
 		t.Errorf("note does not reference the attachment:\n%s", note.Content)
 	}
-	if ref, kind := s.vault.MediaRefForNote(note.Path, note.Content); kind != "image" || ref.Broken {
+	if ref, kind := s.vault.MediaRefForNote(note.Path, note.Content, nil); kind != "image" || ref.Broken {
 		t.Errorf("media ref not resolved: kind=%q ref=%+v", kind, ref)
 	}
 }

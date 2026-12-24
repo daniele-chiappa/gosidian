@@ -231,7 +231,7 @@ func (r *Router) createRow(w http.ResponseWriter, req *http.Request, rel string)
 	r.publishNoteEvent(events.TopicNote, clean, "create", note)
 	r.publishNoteEvent(events.TopicTree, clean, "create", note)
 	w.Header().Set("ETag", quoteETag(note.ETag()))
-	WriteJSON(w, http.StatusCreated, r.toNoteResponse(note))
+	WriteJSON(w, http.StatusCreated, r.toNoteResponse(req, note))
 }
 
 // buildRow writes the content of a new row: the template with its

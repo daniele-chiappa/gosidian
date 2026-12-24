@@ -1,4 +1,5 @@
 import client from './client'
+import type { ListResp } from './listResp'
 
 export interface TrashItem {
   id: string
@@ -7,13 +8,8 @@ export interface TrashItem {
   is_dir: boolean
 }
 
-interface ListResp {
-  items: TrashItem[]
-  total: number
-}
-
 export async function listTrash(): Promise<TrashItem[]> {
-  const { data } = await client.get<ListResp>('/trash')
+  const { data } = await client.get<ListResp<TrashItem>>('/trash')
   return data.items
 }
 

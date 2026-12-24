@@ -7,11 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
-	"github.com/gosidian/gosidian/internal/attach"
-	"github.com/gosidian/gosidian/internal/audit"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -36,159 +33,39 @@ func (s *Server) handleCreateTableNote(ctx context.Context, req mcp.CallToolRequ
 	if !s.vault.TableNotesEnabled() {
 		return mcp.NewToolResultError("table notes are disabled on this instance: " + formatTurnOn("table_notes") + ". Meanwhile the CSV can still be stored as a plain attachment (memory_ingest or memory_upload_attachment)"), nil
 	}
-	project, err := req.RequireString("project")
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	project = strings.TrimSpace(project)
-	if project == "" {
-		return mcp.NewToolResultError("project must not be empty"), nil
-	}
-
-	dataB64 := req.GetString("data", "")
-	sourcePath := req.GetString("source_path", "")
-	filename := req.GetString("filename", "")
-	caption := req.GetString("caption", "")
-	title := strings.TrimSpace(req.GetString("title", ""))
-	explicitPath := strings.TrimSpace(req.GetString("path", ""))
-	bridgeFilename := strings.TrimSpace(req.GetString("bridge_filename", ""))
-	attachment := strings.TrimSpace(req.GetString("attachment", ""))
-
-	// Resolve the extension up front so a non-CSV is rejected before any
-	// storage or note write happens.
-	fnForExt := filename
-	if fnForExt == "" && sourcePath != "" {
-		fnForExt = filepath.Base(sourcePath)
-	}
-	if fnForExt == "" && bridgeFilename != "" {
-		fnForExt = filepath.Base(bridgeFilename)
-	}
-	if fnForExt == "" && attachment != "" {
-		fnForExt = filepath.Base(attachment)
-	}
-	if fnForExt == "" {
-		return mcp.NewToolResultError("provide a CSV via attachment (already-uploaded path), bridge_filename, source_path, or data (with filename)"), nil
-	}
-	ext := strings.ToLower(filepath.Ext(fnForExt))
-	if ext != ".csv" {
-		return mcp.NewToolResultErrorf("table notes support .csv only; got %q", ext), nil
-	}
-	mime, _, extErr := attach.ValidateExt(ext)
-	if extErr != nil {
-		return mcp.NewToolResultError(extErr.Error()), nil
-	}
-
-	stem := strings.TrimSuffix(filepath.Base(fnForExt), filepath.Ext(fnForExt))
-	if title == "" {
-		title = stem
-	}
-
-	// Resolve and validate the note path (explicit or derived).
-	notePath := explicitPath
-	if notePath == "" {
-		notePath = project + "/" + slugifyFilename(title) + ".md"
-	}
-	if !strings.HasSuffix(strings.ToLower(notePath), ".md") {
-		notePath += ".md"
-	}
-	rel, err := s.vault.Rel(notePath)
-	if err != nil {
-		return mcp.NewToolResultErrorFromErr("invalid note path", err), nil
-	}
-	tok, errRes := s.authorizeWrite(ctx, rel)
-	if errRes != nil {
-		return errRes, nil
-	}
-	// The exists-probe and the write below share the per-path lock, like
-	// every other create path: without it two concurrent creates both pass
-	// the probe and the second silently overwrites the first.
-	unlock := s.vault.LockPath(rel)
-	defer unlock()
-	if _, err := s.vault.Load(rel); err == nil {
-		return mcp.NewToolResultErrorf("note %q already exists", rel), nil
-	}
-
-	// Obtain the CSV: reference an already-uploaded attachment when
-	// `attachment` is set, otherwise upload it now.
-	var res *attach.Result
-	var size int64
-	if attachment != "" {
-		aRel, aErr := s.vault.Rel(attachment)
-		if aErr != nil {
-			return mcp.NewToolResultErrorFromErr("invalid attachment path", aErr), nil
-		}
-		if !tok.AllowsPath(aRel) {
-			return mcp.NewToolResultErrorf("attachment %q is outside the token's scope", aRel), nil
-		}
-		abs, aErr := s.vault.Abs(aRel)
-		if aErr != nil {
-			return mcp.NewToolResultErrorFromErr("resolve attachment", aErr), nil
-		}
-		fi, statErr := os.Stat(abs)
-		if statErr != nil || fi.IsDir() {
-			return mcp.NewToolResultErrorf("attachment %q not found", aRel), nil
-		}
-		res = &attach.Result{Path: aRel}
-		size = fi.Size()
-	} else {
-		var errRes *mcp.CallToolResult
-		res, size, errRes = s.storeAttachmentFromRequest(ctx, project, filename, dataB64, sourcePath, bridgeFilename)
-		if errRes != nil {
-			return errRes, nil
-		}
-	}
-
-	// Summarise the stored CSV (headers + row count) for the FTS body. An
-	// unparsable file is rejected here, before the note write, so a table note
-	// never points at garbage.
-	abs, aErr := s.vault.Abs(res.Path)
-	if aErr != nil {
-		return mcp.NewToolResultErrorFromErr("resolve stored csv", aErr), nil
-	}
-	raw, rErr := os.ReadFile(abs)
-	if rErr != nil {
-		return mcp.NewToolResultErrorf("read stored csv %q: %v", res.Path, rErr), nil
-	}
-	cols, rows, csvErr := csvSummary(raw)
-	if csvErr != nil {
-		return mcp.NewToolResultErrorf("invalid CSV (attachment stored at %q): %v", res.Path, csvErr), nil
-	}
-
-	// Assemble and write the note.
-	content := buildTableNote(title, res.Path, project, caption, cols, rows)
-	if _, werr := s.writeNote(ctx, tok, noteWrite{
-		rel: rel, mode: writeCreate, content: fixedContent([]byte(content)), action: audit.ActionCreate,
-		locked: true, // held since the exists-probe above
-	}); werr != nil {
-		if werr.kind == writeFailed {
-			// The attachment is content-addressed (dedup by hash) and orphan GC
-			// is tracked separately (IMP-033), so we leave it and surface its
-			// path so a retry can reference it instead of re-uploading.
-			return mcp.NewToolResultErrorf("note %s (csv stored at %q)", werr.msg, res.Path), nil
-		}
-		return werr.result(), nil
-	}
-	s.arrived(ctx, res.Path, fnForExt, rel)
-
-	out := map[string]any{
-		"path": rel,
-		"kind": "table",
-		"media": map[string]any{
-			"path": res.Path,
-			"url":  "/vault-files/" + res.Path,
-			"mime": mime,
-			"size": size,
+	return s.createFileNote(ctx, req, fileNote{
+		kind: "table",
+		file: "csv",
+		none: "provide a CSV via attachment (already-uploaded path), bridge_filename, source_path, or data (with filename)",
+		check: func(ext string) error {
+			if ext != ".csv" {
+				return fmt.Errorf("table notes support .csv only; got %q", ext)
+			}
+			return nil
 		},
-		"columns": cols,
-		"rows":    rows,
+		render:    s.renderTableNote,
+		noCaption: "empty caption: only the column headers are searchable (cell values are not indexed). Add a caption describing the table so an agent can retrieve it.",
+	})
+}
+
+// renderTableNote is the note of the CSV stored at media, whose headers and
+// row count go in its body and in the result. A file that does not parse is
+// refused: a table note never points at garbage.
+func (s *Server) renderTableNote(title, media, project, caption string, out map[string]any) (string, *mcp.CallToolResult) {
+	abs, err := s.vault.Abs(media)
+	if err != nil {
+		return "", mcp.NewToolResultErrorFromErr("resolve stored csv", err)
 	}
-	if strings.TrimSpace(caption) == "" {
-		out["warning"] = "empty caption: only the column headers are searchable (cell values are not indexed). Add a caption describing the table so an agent can retrieve it."
+	raw, err := os.ReadFile(abs)
+	if err != nil {
+		return "", mcp.NewToolResultErrorf("read stored csv %q: %v", media, err)
 	}
-	if h := s.bridgeHint(dataB64); h != "" {
-		out["hint"] = h
+	cols, rows, err := csvSummary(raw)
+	if err != nil {
+		return "", mcp.NewToolResultErrorf("invalid CSV (attachment stored at %q): %v", media, err)
 	}
-	return mcp.NewToolResultJSON(out)
+	out["columns"], out["rows"] = cols, rows
+	return buildTableNote(title, media, project, caption, cols, rows), nil
 }
 
 // csvSummary parses raw CSV bytes and returns the header record plus the

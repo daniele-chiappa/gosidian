@@ -96,7 +96,7 @@ func (s *Server) handlePromoteAgent(ctx context.Context, req mcp.CallToolRequest
 	resp := promoteAgentResponse{Path: rel}
 	profile := initprompt.Profile(strings.TrimSpace(req.GetString("profile", "claude")))
 	if initprompt.SupportsAnchors(profile) {
-		if ar, aerr := initprompt.RenderAgentAnchor(profile, anchorInputFromNote(rel, []byte(canonical))); aerr == nil {
+		if ar, aerr := initprompt.RenderAgentAnchor(profile, initprompt.AnchorInputOf(rel, []byte(canonical))); aerr == nil {
 			resp.Anchor = &anchorRef{Path: ar.Path, Content: ar.Content, MetaVersion: ar.MetaVersion, Canonical: rel}
 		}
 	}
@@ -215,7 +215,7 @@ func (s *Server) adoptIntoExisting(ctx context.Context, req mcp.CallToolRequest,
 	}
 	profile := initprompt.Profile(strings.TrimSpace(req.GetString("profile", "claude")))
 	if initprompt.SupportsAnchors(profile) {
-		if ar, aerr := initprompt.RenderAgentAnchor(profile, anchorInputFromNote(rel, canonical)); aerr == nil {
+		if ar, aerr := initprompt.RenderAgentAnchor(profile, initprompt.AnchorInputOf(rel, canonical)); aerr == nil {
 			resp.Anchor = &anchorRef{Path: ar.Path, Content: ar.Content, MetaVersion: ar.MetaVersion, Canonical: rel}
 		}
 	}

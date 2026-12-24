@@ -26,7 +26,7 @@ import FieldEditor from './FieldEditor.vue'
 import FieldValueView from './FieldValue.vue'
 import NewRowForm from './NewRowForm.vue'
 import { Pencil, Plus } from 'lucide-vue-next'
-import { noteHref } from '@/composables/planciaKey'
+import { noteHref } from '@/api/paths'
 import { useFieldNames } from './fieldNames'
 
 const props = defineProps<{ view: ViewData }>()

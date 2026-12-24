@@ -48,6 +48,10 @@ tool response:
 
 - `memory_list_notes()` → only `foo/` entries
 - `memory_search("x")` → results restricted to `foo/`
+- a wiki-link to a note of another project → as one to a note that is not
+  there, in `memory_outlinks`, in `memory_lint` and in the bootstrap's
+  count of broken links; a note of a public project, or of the
+  [global project](global-projects.md), is named as before
 - `memory_search("x", projects=["bar"])` → silently returns an empty
   set; scope intersection, no error
 - `memory_create(path="bar/new.md", …)` → rejected with a scope

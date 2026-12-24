@@ -174,7 +174,8 @@ type Node struct {
 	ID   string         `json:"id"`
 	Use  string         `json:"use"`
 	With map[string]any `json:"with,omitempty"`
-	// After are the nodes it waits for; unset, the node before it.
+	// After are the nodes it waits for, or the exits of a choice it starts
+	// from (kind.icons); unset, the node before it.
 	After []string `json:"after"`
 	// When and Unless are {{ }} conditions: false (or true) skips it.
 	When   string `json:"when,omitempty"`
@@ -627,12 +628,23 @@ func buildNode(rn rawNode, i int, all []rawNode, types Types) (Node, error) {
 		if f.v == "" {
 			continue
 		}
-		m := exprRe.FindStringSubmatchIndex(f.v)
-		if m == nil || m[0] != 0 || m[1] != len(f.v) {
+		if !oneExpr(f.v) {
 			return n, fmt.Errorf("node %q: %s is one {{ }} reference", n.ID, f.name)
 		}
 	}
+	if _, op, _ := cutCompare(n.Each); op != "" {
+		return n, fmt.Errorf("node %q: each is a list, not a comparison", n.ID)
+	}
+	if n.Use == TypeChoice {
+		return n, checkChoice(&n)
+	}
 	return n, nil
+}
+
+// oneExpr says whether s is one {{ }} and nothing else.
+func oneExpr(s string) bool {
+	m := exprRe.FindStringIndex(s)
+	return m != nil && m[0] == 0 && m[1] == len(s)
 }
 
 // check verifies the graph: known dependencies, no cycle, and references
@@ -643,7 +655,8 @@ func (s *Spec) check() error {
 		ids[s.Nodes[i].ID] = &s.Nodes[i]
 	}
 	for _, n := range s.Nodes {
-		for _, d := range n.After {
+		for _, entry := range n.After {
+			d, _ := splitAfter(entry)
 			if _, ok := ids[d]; !ok {
 				return fmt.Errorf("node %q: after names %q, which is not a node", n.ID, d)
 			}
@@ -655,20 +668,27 @@ func (s *Spec) check() error {
 	// Ancestors, and a cycle check, by depth-first search.
 	anc := map[string]map[string]bool{}
 	state := map[string]int{} // 1 visiting, 2 done
+	var path []string         // the entries of after followed to the node visited
 	var visit func(id string) error
 	visit = func(id string) error {
 		switch state[id] {
 		case 1:
+			if exit := cycleExit(path); exit != "" {
+				return fmt.Errorf("node %q: the nodes after it lead back to it (a cycle, through the exit %q)", id, exit)
+			}
 			return fmt.Errorf("node %q: the nodes after it lead back to it (a cycle)", id)
 		case 2:
 			return nil
 		}
 		state[id] = 1
 		a := map[string]bool{}
-		for _, d := range ids[id].After {
+		for _, entry := range ids[id].After {
+			d, _ := splitAfter(entry)
+			path = append(path, entry)
 			if err := visit(d); err != nil {
 				return err
 			}
+			path = path[:len(path)-1]
 			a[d] = true
 			for x := range anc[d] {
 				a[x] = true
@@ -682,6 +702,9 @@ func (s *Spec) check() error {
 		if err := visit(n.ID); err != nil {
 			return err
 		}
+	}
+	if err := s.checkExits(); err != nil {
+		return err
 	}
 	for _, n := range s.Nodes {
 		refs, err := refsIn(n.With)

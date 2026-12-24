@@ -55,10 +55,13 @@ func (s *Store) ProvisionInitialOwner(username string) (string, error) {
 	if err := os.WriteFile(path, []byte(password+"\n"), 0o600); err != nil {
 		return "", fmt.Errorf("write %s: %w", path, err)
 	}
-	s.mu.Lock()
-	s.reloadLocked()
+	unlock, err := s.lock()
+	if err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
 	if len(s.file.Users) > 0 {
-		s.mu.Unlock()
+		unlock()
 		_ = os.Remove(path)
 		return "", nil
 	}
@@ -67,7 +70,7 @@ func (s *Store) ProvisionInitialOwner(username string) (string, error) {
 	if err != nil {
 		s.file = AccountsFile{}
 	}
-	s.mu.Unlock()
+	unlock()
 	if err != nil {
 		_ = os.Remove(path)
 		return "", err

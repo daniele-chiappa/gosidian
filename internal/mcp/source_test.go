@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"mime/multipart"
 	"net/http"
@@ -11,6 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	mcplib "github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/gosidian/gosidian/internal/attach"
 	"github.com/gosidian/gosidian/internal/auth"
 )
 
@@ -204,5 +208,44 @@ func TestHTTPUpload_LargerThanANote(t *testing.T) {
 	s.handleHTTPUpload(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("a 3 MiB attachment = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// The same file as base64 data, by every tool that takes one: the note limit
+// is not an attachment's, its own is, and past it nothing is stored
+// (BUG-181).
+func TestUploadData_LargerThanANote(t *testing.T) {
+	t.Cleanup(func() { attach.SetMaxBytes(0) })
+	attach.SetMaxBytes(3 << 20)
+	png, _ := base64.StdEncoding.DecodeString(onePxPNG)
+	file := func(size int) string {
+		return base64.StdEncoding.EncodeToString(append(png[:len(png):len(png)], make([]byte, size-len(png))...))
+	}
+	fits, over := file(3<<20), file(3<<20+1)
+	type tool = func(context.Context, mcplib.CallToolRequest) (*mcplib.CallToolResult, error)
+	for name, pick := range map[string]func(s *Server) tool{
+		"memory_upload_attachment": func(s *Server) tool { return s.handleUploadAttachment },
+		"memory_upload_resource":   func(s *Server) tool { return s.handleUploadResource },
+		"memory_ingest":            func(s *Server) tool { return s.handleIngest },
+		"memory_create_media_note": func(s *Server) tool { return s.handleCreateMediaNote },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, ctx := newScopedServer(t, "", []string{auth.ScopeRead, auth.ScopeWrite})
+			s.vault.SetMediaNotes(true)
+			s.SetWriteLimits(100, 1<<20)
+			send := func(data string) *mcplib.CallToolResult {
+				return mustRes(pick(s)(ctx, call(map[string]any{"project": "pics", "filename": "big.png", "data": data})))
+			}
+			if msg := expectError(t, send(over)); !strings.Contains(msg, attach.TooLarge()) {
+				t.Errorf("past the attachments' limit: %q", msg)
+			}
+			if left, _ := s.vault.ListAttachments("pics", nil, attach.ExtSet()); len(left) != 0 {
+				t.Errorf("a refused file was stored: %v", left)
+			}
+			resultText(t, send(fits))
+			if stored, _ := s.vault.ListAttachments("pics", nil, attach.ExtSet()); len(stored) != 1 || stored[0].Size != 3<<20 {
+				t.Errorf("stored %v", stored)
+			}
+		})
 	}
 }

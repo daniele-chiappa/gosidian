@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"github.com/gosidian/gosidian/internal/attach"
 	"github.com/gosidian/gosidian/internal/audit"
 	"github.com/gosidian/gosidian/internal/auth"
+	"github.com/gosidian/gosidian/internal/index"
+	"github.com/gosidian/gosidian/internal/uploadquota"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -80,128 +83,90 @@ func (s *Server) registerAttachmentTools() {
 	), s.handleUploadResource)
 }
 
+// storeUpload stores an uploaded file with store, which attach.Store or
+// StoreFromPath does, and records it in the audit log while its lock is
+// held: git sync leaves the file for the commit after the record (BUG-148).
+// A store that fails gives the quota its bytes back.
+func (s *Server) storeUpload(ctx context.Context, refund func(), store func(attach.Saver) (*attach.Result, error)) (*attach.Result, error) {
+	held := attach.Hold(s.vault, s.vault)
+	defer held.Release()
+	res, err := store(held)
+	if err != nil {
+		refund()
+		return nil, err
+	}
+	s.auditWrite(ctx, audit.ActionUploadAttachment, res.Path, "", res.Size)
+	return res, nil
+}
+
 // storeAttachmentFromRequest validates and stores an uploaded file from one of
 // `bridge_filename` (a file staged in the bridge dir), a server-side
 // `source_path`, or base64 `data`, applying the same auth and size checks as
-// the upload tools, and records it in the audit log while its lock is held
-// (BUG-148). Returns the stored result plus its byte size, or a
-// ready-to-return tool error result. Shared by the two upload tools and by
-// memory_create_media_note so the validation logic lives in one place.
-func (s *Server) storeAttachmentFromRequest(ctx context.Context, project, filename, dataB64, sourcePath, bridgeFilename string) (*attach.Result, int64, *mcp.CallToolResult) {
-	held := attach.Hold(s.vault, s.vault)
-	defer held.Release()
-	recorded := func(res *attach.Result, size int64) (*attach.Result, int64, *mcp.CallToolResult) {
-		s.auditWrite(ctx, audit.ActionUploadAttachment, res.Path, "", size)
-		return res, size, nil
+// the upload tools. Returns the stored result, or a ready-to-return tool
+// error result. Shared by the two upload tools, by memory_ingest and by the
+// image and table notes.
+func (s *Server) storeAttachmentFromRequest(ctx context.Context, project, filename, dataB64, sourcePath, bridgeFilename string) (*attach.Result, *mcp.CallToolResult) {
+	project = strings.TrimSpace(project)
+	var data []byte
+	var file string // the file on the server, "" for data
+	var err error
+	switch {
+	case bridgeFilename != "":
+		// The agent staged the file and passes its name, at no token cost
+		// (IMP-059); the staged copy goes once it is stored.
+		if file, err = s.bridgePath(bridgeFilename); err != nil {
+			return nil, mcp.NewToolResultError(err.Error())
+		}
+		filename = cmp.Or(filename, filepath.Base(bridgeFilename))
+	case sourcePath != "":
+		filename = cmp.Or(filename, filepath.Base(sourcePath))
+	case dataB64 == "":
+		return nil, mcp.NewToolResultError("provide one of: bridge_filename (staged file), source_path (server path), or data (base64). For large files avoid base64: POST the bytes to the HTTP /upload endpoint (your MCP base URL plus /upload, bearer token) or mint a single-use upload URL with memory_ingest transfer:\"http\"")
+	case filename == "":
+		return nil, mcp.NewToolResultError("filename is required when using data (base64)")
+	default:
+		if data, err = base64.StdEncoding.DecodeString(dataB64); err != nil {
+			return nil, mcp.NewToolResultError("invalid base64: " + err.Error())
+		}
 	}
-	// Bridge upload (IMP-059): the agent staged a file in the bridge dir and
-	// passes only its basename. We resolve it under the bridge dir (an allowed
-	// root), store it, then consume the staged copy. Near-zero token cost.
-	if bridgeFilename != "" {
-		staged, err := s.bridgePath(bridgeFilename)
-		if err != nil {
-			return nil, 0, mcp.NewToolResultError(err.Error())
-		}
-		if filename == "" {
-			filename = filepath.Base(bridgeFilename)
-		}
-		ext := strings.ToLower(filepath.Ext(filename))
-		testRel := attach.RelPath(project, "test"+ext)
-		tok, errRes := s.authorizeWrite(ctx, testRel)
-		if errRes != nil {
-			return nil, 0, errRes
-		}
-		if errRes := s.checkWriteLimits(ctx, tok, 0); errRes != nil {
-			return nil, 0, errRes
-		}
-		refund, errRes := s.reserveFileUpload(tok, staged)
-		if errRes != nil {
-			return nil, 0, errRes
-		}
-		res, err := attach.StoreFromPath(held, staged, filename, project, s.effectiveUploadRoots())
-		if err != nil {
-			refund()
-			return nil, 0, mcp.NewToolResultError(err.Error())
-		}
-		var size int64
-		if abs, absErr := s.vault.Abs(res.Path); absErr == nil {
-			if fi, stErr := os.Stat(abs); stErr == nil {
-				size = fi.Size()
-			}
-		}
-		_ = os.Remove(staged) // consume the staging copy (best-effort)
-		return recorded(res, size)
-	}
-
-	if sourcePath == "" && dataB64 == "" {
-		return nil, 0, mcp.NewToolResultError("provide one of: bridge_filename (staged file), source_path (server path), or data (base64). For large files avoid base64: POST the bytes to the HTTP /upload endpoint (your MCP base URL plus /upload, bearer token) or mint a single-use upload URL with memory_ingest transfer:\"http\"")
-	}
-
-	if sourcePath != "" {
-		// Server-side filesystem read — no base64 through context.
-		if filename == "" {
-			filename = filepath.Base(sourcePath)
-		}
-		// Auth check: verify write scope on the target attachment path.
-		ext := strings.ToLower(filepath.Ext(filename))
-		testRel := attach.RelPath(project, "test"+ext)
-		tok, errRes := s.authorizeWrite(ctx, testRel)
-		if errRes != nil {
-			return nil, 0, errRes
-		}
-		real, err := s.checkSourceFile(ctx, sourcePath)
-		if err != nil {
-			return nil, 0, mcp.NewToolResultError(err.Error())
-		}
-		if errRes := s.checkWriteLimits(ctx, tok, 0); errRes != nil {
-			return nil, 0, errRes
-		}
-		refund, errRes := s.reserveFileUpload(tok, real)
-		if errRes != nil {
-			return nil, 0, errRes
-		}
-		res, err := attach.StoreFromPath(held, real, filename, project, s.sourceRoots())
-		if err != nil {
-			refund()
-			return nil, 0, mcp.NewToolResultError(err.Error())
-		}
-		// For audit: stat the stored file to get size.
-		var size int64
-		if abs, absErr := s.vault.Abs(res.Path); absErr == nil {
-			if fi, stErr := os.Stat(abs); stErr == nil {
-				size = fi.Size()
-			}
-		}
-		return recorded(res, size)
-	}
-
-	// Base64 path.
-	if filename == "" {
-		return nil, 0, mcp.NewToolResultError("filename is required when using data (base64)")
-	}
-	data, err := base64.StdEncoding.DecodeString(dataB64)
-	if err != nil {
-		return nil, 0, mcp.NewToolResultError("invalid base64: " + err.Error())
-	}
-	ext := strings.ToLower(filepath.Ext(filename))
-	testRel := attach.RelPath(project, "test"+ext)
-	tok, errRes := s.authorizeWrite(ctx, testRel)
+	tok, errRes := s.authorizeWrite(ctx, attach.RelPath(project, "test"+strings.ToLower(filepath.Ext(filename))))
 	if errRes != nil {
-		return nil, 0, errRes
+		return nil, errRes
 	}
-	if errRes := s.checkWriteLimits(ctx, tok, len(data)); errRes != nil {
-		return nil, 0, errRes
+	if bridgeFilename == "" && sourcePath != "" {
+		if file, err = s.checkSourceFile(ctx, sourcePath); err != nil {
+			return nil, mcp.NewToolResultError(err.Error())
+		}
 	}
-	refund, refusal := s.reserveUpload(tok, int64(len(data)))
-	if refusal != nil {
-		return nil, 0, mcp.NewToolResultError(refusal.Error())
+	// The write rate, not the note size limit (BUG-104, BUG-181):
+	// attach.Store caps the file by the attachments' limit.
+	if errRes := s.checkWriteLimits(ctx, tok, 0); errRes != nil {
+		return nil, errRes
 	}
-	res, err := attach.Store(held, data, filename, project)
+	var refund func()
+	if file != "" {
+		if refund, errRes = s.reserveFileUpload(tok, file); errRes != nil {
+			return nil, errRes
+		}
+	} else {
+		var refusal *uploadquota.Refusal
+		if refund, refusal = s.reserveUpload(tok, int64(len(data))); refusal != nil {
+			return nil, mcp.NewToolResultError(refusal.Error())
+		}
+	}
+	res, err := s.storeUpload(ctx, refund, func(v attach.Saver) (*attach.Result, error) {
+		if file != "" {
+			return attach.StoreFromPath(v, file, filename, project, s.sourceRoots())
+		}
+		return attach.Store(v, data, filename, project)
+	})
 	if err != nil {
-		refund()
-		return nil, 0, mcp.NewToolResultError(err.Error())
+		return nil, mcp.NewToolResultError(err.Error())
 	}
-	return recorded(res, int64(len(data)))
+	if bridgeFilename != "" {
+		_ = os.Remove(file) // consume the staging copy (best-effort)
+	}
+	return res, nil
 }
 
 // reserveFileUpload is reserveUpload for a file on the server (staged in
@@ -226,7 +191,7 @@ func (s *Server) reserveFileUpload(tok *auth.Token, path string) (func(), *mcp.C
 
 func (s *Server) handleUploadAttachment(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	dataB64 := req.GetString("data", "")
-	res, _, errRes := s.storeAttachmentFromRequest(
+	res, errRes := s.storeAttachmentFromRequest(
 		ctx,
 		req.GetString("project", ""),
 		req.GetString("filename", ""),
@@ -284,42 +249,31 @@ func (s *Server) handleUploadResource(ctx context.Context, req mcp.CallToolReque
 			filename = filepath.Base(bridgeFilename)
 		}
 	}
-	res, dataSize, errRes := s.storeAttachmentFromRequest(ctx, project, filename, dataB64, sourcePath, bridgeFilename)
+	res, errRes := s.storeAttachmentFromRequest(ctx, project, filename, dataB64, sourcePath, bridgeFilename)
 	if errRes != nil {
 		return errRes, nil
 	}
 	s.arrived(ctx, res.Path, filename, "")
 
-	// Resolve kind and MIME from the validated extension (always reliable
-	// since attach.Store rejects unknown extensions before reaching here).
-	ext := strings.ToLower(filepath.Ext(res.Filename))
-	mime := "application/octet-stream"
-	resolvedKind := "document"
-	if info, ok := attach.AllowedExt[ext]; ok {
-		mime = info.MIME
-		if info.IsImage {
-			resolvedKind = "image"
-		}
-	}
-
-	out := map[string]any{
-		"path":              res.Path,
-		"url":               "/vault-files/" + res.Path,
-		"mime":              mime,
-		"kind":              resolvedKind,
-		"size":              dataSize,
-		"original_filename": filename,
-		"hash":              strings.TrimSuffix(res.Filename, ext),
-	}
+	out := uploadedFile(res)
+	out["original_filename"] = filename
 	if h := s.bridgeHint(dataB64); h != "" {
 		out["hint"] = h
 	}
 	return mcp.NewToolResultJSON(out)
 }
 
-// allowedExtSet builds a set of allowed extensions for vault.ListAttachments.
-func allowedExtSet() map[string]bool {
-	return attach.ExtSet()
+// uploadedFile is a stored file as an upload answers it.
+func uploadedFile(res *attach.Result) map[string]any {
+	info := attach.InfoOf(res.Filename)
+	return map[string]any{
+		"path": res.Path,
+		"url":  attach.FileURL(res.Path),
+		"mime": info.MIME,
+		"kind": info.Kind(),
+		"size": res.Size,
+		"hash": strings.TrimSuffix(res.Filename, filepath.Ext(res.Filename)),
+	}
 }
 
 func (s *Server) handleListAttachments(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -332,7 +286,7 @@ func (s *Server) handleListAttachments(ctx context.Context, req mcp.CallToolRequ
 		return errRes, nil
 	}
 
-	infos, err := s.vault.ListAttachments(project, allowedExtSet())
+	infos, err := s.vault.ListAttachments(project, s.hiddenProjects(), attach.ExtSet())
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("list attachments failed", err), nil
 	}
@@ -348,15 +302,10 @@ func (s *Server) handleListAttachments(ctx context.Context, req mcp.CallToolRequ
 		if !tok.AllowsPath(info.Path) {
 			continue
 		}
-		ext := strings.ToLower(filepath.Ext(info.Path))
-		mime := "application/octet-stream"
-		if ei, ok := attach.AllowedExt[ext]; ok {
-			mime = ei.MIME
-		}
 		out = append(out, attachEntry{
 			Path:  info.Path,
 			Size:  info.Size,
-			MIME:  mime,
+			MIME:  attach.InfoOf(info.Path).MIME,
 			Mtime: info.ModTime.Unix(),
 		})
 	}
@@ -383,14 +332,14 @@ func (s *Server) handleDeleteAttachment(ctx context.Context, req mcp.CallToolReq
 	if errRes := s.checkWriteLimits(ctx, tok, 0); errRes != nil {
 		return errRes, nil
 	}
-	if !s.vault.Exists(rel) {
-		return mcp.NewToolResultErrorf("attachment %q not found", rel), nil
-	}
 	// Locked until the record: git sync leaves the file for the commit
 	// after it (BUG-148).
 	unlock := s.vault.LockPath(rel)
 	defer unlock()
-	if err := s.vault.DeleteAttachment(rel, allowedExtSet()); err != nil {
+	if !s.vault.Exists(rel) {
+		return mcp.NewToolResultErrorf("attachment %q not found", rel), nil
+	}
+	if err := s.vault.DeleteAttachment(rel, attach.ExtSet()); err != nil {
 		return mcp.NewToolResultErrorFromErr("delete failed", err), nil
 	}
 	s.auditWrite(ctx, audit.ActionDeleteAttachment, rel, "", 0)
@@ -422,21 +371,17 @@ func (s *Server) handleAttachmentInfo(ctx context.Context, req mcp.CallToolReque
 		return mcp.NewToolResultErrorFromErr("resolve path", err), nil
 	}
 	fi, err := os.Stat(abs)
-	if err != nil {
+	if err != nil || fi.IsDir() {
 		return mcp.NewToolResultErrorf("attachment %q not found", rel), nil
-	}
-
-	ext := strings.ToLower(filepath.Ext(rel))
-	mime := "application/octet-stream"
-	if ei, ok := attach.AllowedExt[ext]; ok {
-		mime = ei.MIME
 	}
 
 	// Find notes that reference this attachment by searching the index for the
 	// hashed filename (the unique part of the path).
 	basename := filepath.Base(rel)
 	var referencedBy []string
-	if hits, err := s.index.Search(basename, 100); err == nil {
+	hits, err := s.index.SearchWith(basename, index.SearchOptions{Limit: 100,
+		Projects: tok.ProjectList(), Exclude: s.hiddenProjects()})
+	if err == nil {
 		for _, h := range hits {
 			if !tok.AllowsPath(h.Path) {
 				continue
@@ -454,7 +399,7 @@ func (s *Server) handleAttachmentInfo(ctx context.Context, req mcp.CallToolReque
 	return mcp.NewToolResultJSON(map[string]any{
 		"path":          rel,
 		"size":          fi.Size(),
-		"mime":          mime,
+		"mime":          attach.InfoOf(rel).MIME,
 		"mtime":         fi.ModTime().Unix(),
 		"referenced_by": referencedBy,
 	})

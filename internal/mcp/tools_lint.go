@@ -56,7 +56,9 @@ func (s *Server) handleLint(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 		WithSkillOversizeLimit(getBodySoftCap).
 		WithProjectTagVocabulary(s.projects != nil && s.projects.UsesTagVocabulary(project)).
 		WithPipelineTypes(pipelineHost{s}.types()).
-		WithCalendarLinks(s.calendarLinks)
+		WithCalendarLinks(s.calendarLinks).
+		WithVisible(s.attachmentsOf(tok)).
+		WithKnownNotes(s.knownNotes(tok))
 	issues, err := linter.Run(ctx, project, rules, minSeverity)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("lint run failed", err), nil

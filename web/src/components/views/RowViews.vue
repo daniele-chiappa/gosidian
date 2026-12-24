@@ -13,7 +13,7 @@
  */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useDebounceFn } from '@vueuse/core'
+import { useDebounced } from '@/composables/useDebounced'
 import { ChevronDown, ChevronRight } from 'lucide-vue-next'
 import { getRowViews, type RowView, type RowViews } from '@/api/notes'
 import { useSSE } from '@/composables/useSSE'
@@ -41,7 +41,7 @@ watch(() => [props.path, props.etag], load, { immediate: true })
 
 // After a pause in the events, and every 2 s while they keep coming: events
 // closer than the pause held the views back for good (BUG-146).
-const reload = useDebounceFn(load, 800, { maxWait: 2000 })
+const reload = useDebounced(load, 800, { maxWait: 2000 })
 useSSE(['note']).on('note', (p: { path?: string }) => {
   if (data.value?.views.length && p.path !== props.path) void reload()
 })

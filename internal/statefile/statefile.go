@@ -14,6 +14,10 @@ import (
 	"path/filepath"
 )
 
+// ErrBusy refuses a change to a file another process has kept locked all
+// the time Lock waits.
+var ErrBusy = errors.New("another process is changing the file")
+
 // Stamp is the version of a file a store holds: the file itself and its
 // modification time, as they were for the bytes it read or wrote. The zero
 // Stamp is no file.

@@ -729,6 +729,9 @@ func TestLimitsAreSettings(t *testing.T) {
 	if c.MCP.PluginToolTimeout != 2*time.Minute || c.MCP.MaxStepOutputShown != 4096 {
 		t.Errorf("mcp defaults %v %d", c.MCP.PluginToolTimeout, c.MCP.MaxStepOutputShown)
 	}
+	if m := c.MCP; m.ImagesMax != 10 || m.ImagesMaxBytes != 4<<20 || m.ImagesMaxSide != 1280 || m.ImagesMaxPixels != 50_000_000 {
+		t.Errorf("mcp image defaults %+v", m)
+	}
 	for k, v := range map[string]string{
 		"GOSIDIAN_PIPELINES_MAX_RUN_DEPTH": "6", "GOSIDIAN_PIPELINES_MAX_RUN_CHILDREN": "20000",
 		"GOSIDIAN_PIPELINES_MAX_LIST_ITEMS": "20000", "GOSIDIAN_PIPELINES_MAX_CHUNK_META": "65536",
@@ -738,6 +741,8 @@ func TestLimitsAreSettings(t *testing.T) {
 		"GOSIDIAN_PIPELINES_MAX_PLUGIN_FILES_BYTES": "1073741824",
 		"GOSIDIAN_PIPELINES_MAX_PLUGIN_GRAPH_BYTES": "33554432", "GOSIDIAN_PIPELINES_STARLARK_STEPS": "50000000",
 		"GOSIDIAN_MCP_PLUGIN_TOOL_TIMEOUT": "10m", "GOSIDIAN_MCP_MAX_STEP_OUTPUT_SHOWN": "65536",
+		"GOSIDIAN_MCP_IMAGES_MAX": "20", "GOSIDIAN_MCP_IMAGES_MAX_BYTES": "8388608",
+		"GOSIDIAN_MCP_IMAGES_MAX_SIDE": "1500", "GOSIDIAN_MCP_IMAGES_MAX_PIXELS": "100000000",
 		"GOSIDIAN_WEB_GRAPH_DEFAULT_NODES": "3000", "GOSIDIAN_WEB_GRAPH_MAX_NODES": "20000",
 		"GOSIDIAN_WEB_CUT_MAX_CHUNKS": "20000", "GOSIDIAN_WEB_PLUGIN_TIMEOUT": "5m",
 	} {
@@ -757,8 +762,12 @@ func TestLimitsAreSettings(t *testing.T) {
 		c.MCP.PluginToolTimeout != 10*time.Minute || c.MCP.MaxStepOutputShown != 65536 {
 		t.Errorf("web %+v, mcp %v %d", w, c.MCP.PluginToolTimeout, c.MCP.MaxStepOutputShown)
 	}
+	if m := c.MCP; m.ImagesMax != 20 || m.ImagesMaxBytes != 8<<20 || m.ImagesMaxSide != 1500 || m.ImagesMaxPixels != 100_000_000 {
+		t.Errorf("mcp images from the environment %+v", m)
+	}
 	for k, bad := range map[string]string{"GOSIDIAN_PIPELINES_MAX_RUN_DEPTH": "0", "GOSIDIAN_WEB_CUT_MAX_CHUNKS": "-1",
-		"GOSIDIAN_PIPELINES_STARLARK_STEPS": "0", "GOSIDIAN_WEB_PLUGIN_TIMEOUT": "soon", "GOSIDIAN_MCP_MAX_STEP_OUTPUT_SHOWN": "4K"} {
+		"GOSIDIAN_PIPELINES_STARLARK_STEPS": "0", "GOSIDIAN_WEB_PLUGIN_TIMEOUT": "soon", "GOSIDIAN_MCP_MAX_STEP_OUTPUT_SHOWN": "4K",
+		"GOSIDIAN_MCP_IMAGES_MAX": "0"} {
 		t.Run(k, func(t *testing.T) {
 			t.Setenv(k, bad)
 			if err := Default().ApplyEnv(); err == nil {

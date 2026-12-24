@@ -71,10 +71,7 @@ const (
 	archivedFactor = 0.7
 )
 
-var (
-	bm25Expr    = fmt.Sprintf("bm25(notes_fts, %.1f, %.1f, %.1f)", weightTitle, weightMeta, weightBody)
-	snippetExpr = fmt.Sprintf(`snippet(notes_fts, 2, '<mark>', '</mark>', '…', %d)`, snippetTokens)
-)
+var bm25Expr = fmt.Sprintf("bm25(notes_fts, %.1f, %.1f, %.1f)", weightTitle, weightMeta, weightBody)
 
 // now is the clock for the recency factor; tests pin it.
 var now = time.Now
@@ -103,6 +100,15 @@ type SearchOptions struct {
 // (partial.go): a query's own, or with variants those of every phrasing,
 // fused.
 func (i *Index) SearchWith(q string, opts SearchOptions) ([]SearchHit, error) {
+	hits, err := i.rankedHits(q, opts)
+	if err != nil {
+		return nil, err
+	}
+	return i.withSnippets(hits)
+}
+
+// rankedHits is SearchWith's hits, their snippets still to be cut.
+func (i *Index) rankedHits(q string, opts SearchOptions) ([]rankedHit, error) {
 	limit := opts.Limit
 	if limit <= 0 {
 		limit = 50
@@ -122,16 +128,11 @@ func (i *Index) SearchWith(q string, opts SearchOptions) ([]SearchHit, error) {
 	}
 	if len(queries) == 1 {
 		parts := i.queryParts(queries[0])
-		hits, err := i.rankedMatch(joinParts(parts, " AND "), queries[0], opts, limit)
-		if err != nil {
-			return nil, err
+		hits, err := i.rankedMatch(parts, " AND ", queries[0], opts, limit)
+		if err == nil && len(hits) < limit {
+			hits, err = i.withPartial(queries[0], parts, opts, limit, hits)
 		}
-		if len(hits) < limit {
-			if hits, err = i.withPartial(queries[0], parts, opts, limit, hits); err != nil {
-				return nil, err
-			}
-		}
-		return i.withSnippets(hits)
+		return hits, err
 	}
 	// Each phrasing ranks a full candidate pool, not just limit hits, so the
 	// fusion can see a note that several phrasings place below the top.
@@ -140,7 +141,7 @@ func (i *Index) SearchWith(q string, opts SearchOptions) ([]SearchHit, error) {
 	parts := make([][]queryPart, 0, len(queries))
 	for _, query := range queries {
 		ps := i.queryParts(query)
-		hits, err := i.rankedMatch(joinParts(ps, " AND "), query, opts, depth)
+		hits, err := i.rankedMatch(ps, " AND ", query, opts, depth)
 		if err != nil {
 			return nil, err
 		}
@@ -177,7 +178,7 @@ func (i *Index) SearchWith(q string, opts SearchOptions) ([]SearchHit, error) {
 		}
 		hits = append(hits, scoreAfter(hits, extra)...)
 	}
-	return i.withSnippets(hits)
+	return hits, nil
 }
 
 // distinctQueries returns q followed by the variants, trimmed, without empty
@@ -208,25 +209,22 @@ type candidate struct {
 }
 
 // rankedHit is a hit as one query ranks it, with what its snippet needs:
-// the note's id, that query's MATCH expression, and for a huge note
-// (hugeNote) the query itself. score is the unrounded relevance its Score is
-// relative to.
+// the note's id, and the MATCH expression that found it with its parts.
+// score is the unrounded relevance its Score is relative to.
 type rankedHit struct {
 	SearchHit
 	id    int64
-	size  int64
 	score float64
-	match string // set until withSnippets cuts the snippet
+	match string
+	parts []queryPart
 	query string
 }
 
 // rankedMatch returns up to limit hits of the query q, best first: the notes
-// match finds. Their snippets wait for withSnippets: with ORDER BY … LIMIT
-// SQLite computes the columns of every row that enters the best ones, even
-// those that then leave, and a snippet in the pool cost a search of the
-// large vault of level B more than the second statement that cuts the hits'
-// only, since the prefixes of one to three letters have an index.
-func (i *Index) rankedMatch(match, q string, opts SearchOptions, limit int) ([]rankedHit, error) {
+// its parts find, joined with op. Their snippets wait for withSnippets, which
+// reads the bodies of the hits only, not of the whole pool.
+func (i *Index) rankedMatch(parts []queryPart, op, q string, opts SearchOptions, limit int) ([]rankedHit, error) {
+	match := joinParts(parts, op)
 	if match == "" {
 		return nil, nil
 	}
@@ -235,7 +233,7 @@ func (i *Index) rankedMatch(match, q string, opts SearchOptions, limit int) ([]r
 	// Prepared once per scope shape: the text changes only with the number
 	// of projects in or out, never with the query.
 	rows, err := prepDB{i.stmts}.Query(`
-        SELECT n.id, n.path, n.title, n.mtime, n.importance, n.size, `+bm25Expr+`
+        SELECT n.id, n.path, n.title, n.mtime, n.importance, `+bm25Expr+`
         FROM notes_fts
         JOIN notes n ON n.id = notes_fts.rowid
         WHERE notes_fts MATCH ?`+scope+`
@@ -251,12 +249,12 @@ func (i *Index) rankedMatch(match, q string, opts SearchOptions, limit int) ([]r
 	var bm25 float64
 	for rows.Next() {
 		c := &candidate{}
-		if err := rows.Scan(&c.hit.id, &c.hit.Path, &c.hit.Title, &c.mtime, &c.importance, &c.hit.size, &bm25); err != nil {
+		if err := rows.Scan(&c.hit.id, &c.hit.Path, &c.hit.Title, &c.mtime, &c.importance, &bm25); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		c.score = -bm25 // bm25() is negative, lower = better
-		c.hit.match, c.hit.query = match, q
+		c.hit.match, c.hit.parts, c.hit.query = match, parts, q
 		cands = append(cands, c)
 	}
 	rows.Close()
@@ -288,75 +286,41 @@ func (i *Index) rankedMatch(match, q string, opts SearchOptions, limit int) ([]r
 	return out, nil
 }
 
-// withSnippets cuts the hits' snippets, with one statement for the hits of
-// each query, and returns the hits. The statement runs the query's
-// match again over the hits' rows only: the unary + keeps SQLite from
-// handing the list to FTS5, which would run the whole match once per row.
-// A huge note's snippet is cut from its body here (cutSnippet).
+// withSnippets cuts the hits' snippets from their bodies and returns the
+// hits. A body is dropped before the next one is read.
 func (i *Index) withSnippets(hits []rankedHit) ([]SearchHit, error) {
-	type key struct {
-		match string
-		id    int64
-	}
-	snippets := map[key]string{}
-	var matches []string
-	ids := map[string][]int64{}
-	terms := map[string][]snippetTerm{}
-	db := prepDB{i.stmts}
-	for _, h := range hits {
-		if h.match == "" {
-			continue
-		}
-		if h.size >= hugeNote {
-			if terms[h.query] == nil {
-				terms[h.query] = i.snippetTerms(h.query)
-			}
-			var body string
-			if err := db.QueryRow(`SELECT body FROM notes_fts WHERE rowid = ?`, h.id).Scan(&body); err != nil {
-				return nil, err
-			}
-			snippets[key{h.match, h.id}] = cutSnippet(body, terms[h.query])
-			continue
-		}
-		if ids[h.match] == nil {
-			matches = append(matches, h.match)
-		}
-		ids[h.match] = append(ids[h.match], h.id)
-	}
-	for _, match := range matches {
-		list, err := json.Marshal(ids[match])
-		if err != nil {
-			return nil, err
-		}
-		rows, err := db.Query(`
-        SELECT rowid, `+snippetExpr+`
-        FROM notes_fts
-        WHERE notes_fts MATCH ? AND +rowid IN (SELECT value FROM json_each(?))`, match, string(list))
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var id int64
-			var snippet string
-			if err := rows.Scan(&id, &snippet); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			snippets[key{match, id}] = snippet
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-	}
 	out := make([]SearchHit, len(hits))
-	for k, h := range hits {
-		if h.match != "" {
-			h.Snippet = snippets[key{h.match, h.id}]
-		}
-		out[k] = h.SearchHit
+	if len(hits) == 0 {
+		return out, nil
 	}
-	return out, nil
+	ids := make([]int64, len(hits))
+	at := make(map[int64]int, len(hits)) // a note is one hit
+	for k, h := range hits {
+		out[k], ids[k], at[h.id] = h.SearchHit, h.id, k
+	}
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := prepDB{i.stmts}.Query(`SELECT rowid, body FROM notes_fts WHERE rowid IN (SELECT value FROM json_each(?))`, string(list))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	phrases := map[string][]phrase{}
+	for rows.Next() {
+		var id int64
+		var body string
+		if err := rows.Scan(&id, &body); err != nil {
+			return nil, err
+		}
+		h := hits[at[id]]
+		if phrases[h.match] == nil {
+			phrases[h.match] = phrasesOf(h.parts)
+		}
+		out[at[id]].Snippet = cutSnippet(body, phrases[h.match])
+	}
+	return out, rows.Err()
 }
 
 // poolSize is how many candidates the SQL stage returns for limit hits.

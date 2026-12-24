@@ -205,48 +205,51 @@ func (n node) Run(ctx context.Context, env *pipeline.Env, with map[string]any) (
 	return m, nil
 }
 
-// Takes says whether the node's settings, as its accepted manifest's
-// input schema says them, have the setting at path (repo, resume): a
-// caller passes a setting of a newer version only to a plugin that takes
-// it. A node not accepted, or without a schema, takes nothing.
-func (n node) Takes(path ...string) bool {
+// setting is the schema of the setting at path (repo, resume) in the node's
+// accepted input schema; nil when the node is not accepted, has no schema or
+// no such setting.
+func (n node) setting(path ...string) map[string]any {
 	_, _, spec, ok := n.r.accepted(n.use)
 	if !ok || len(spec.Input) == 0 {
-		return false
+		return nil
 	}
 	var schema map[string]any
 	if json.Unmarshal(spec.Input, &schema) != nil {
-		return false
+		return nil
 	}
 	for _, k := range path {
 		props, _ := schema["properties"].(map[string]any)
 		if schema, _ = props[k].(map[string]any); schema == nil {
-			return false
+			return nil
 		}
 	}
-	return true
+	return schema
 }
 
-// Maximum is the most the node's accepted input schema lets the setting
-// at path be (its "maximum"), when it says one: a caller that passes a
-// number of its own (a task's budget) keeps it within.
+// Takes says whether the node has the setting at path: a caller passes a
+// setting of a newer version only to a plugin that takes it.
+func (n node) Takes(path ...string) bool { return n.setting(path...) != nil }
+
+// Maximum is the most the setting at path may be (its "maximum"), when the
+// schema says one: a caller that passes a number of its own (a task's
+// budget) keeps it within.
 func (n node) Maximum(path ...string) (float64, bool) {
-	_, _, spec, ok := n.r.accepted(n.use)
-	if !ok || len(spec.Input) == 0 {
-		return 0, false
-	}
-	var schema map[string]any
-	if json.Unmarshal(spec.Input, &schema) != nil {
-		return 0, false
-	}
-	for _, k := range path {
-		props, _ := schema["properties"].(map[string]any)
-		if schema, _ = props[k].(map[string]any); schema == nil {
-			return 0, false
+	most, ok := n.setting(path...)["maximum"].(float64)
+	return most, ok
+}
+
+// Values are the values the schema lists for the items of the setting at
+// path, a list (the tools of an agent's preset); nil when it lists none.
+func (n node) Values(path ...string) []string {
+	items, _ := n.setting(path...)["items"].(map[string]any)
+	enum, _ := items["enum"].([]any)
+	var out []string
+	for _, v := range enum {
+		if s, ok := v.(string); ok {
+			out = append(out, s)
 		}
 	}
-	most, ok := schema["maximum"].(float64)
-	return most, ok
+	return out
 }
 
 // runToken mints the MCP token of a call whose setting mcp asks for

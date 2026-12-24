@@ -108,6 +108,12 @@ type Linter struct {
 	// hasCalendarLink says a note has a calendar link (IMP-240), whose
 	// events need an id; nil for none (WithCalendarLinks).
 	hasCalendarLink func(path string) bool
+	// visible says which projects whoever asks may read (WithVisible); nil,
+	// every one.
+	visible func(project string) bool
+	// known says which notes whoever asks may learn of (WithKnownNotes); nil,
+	// every one.
+	known func(path string) bool
 	// run holds what one Run has read, for the rules after the first; nil
 	// outside a Run.
 	run *runCache
@@ -128,6 +134,33 @@ type runCache struct {
 func (l *Linter) WithCalendarLinks(has func(path string) bool) *Linter {
 	l.hasCalendarLink = has
 	return l
+}
+
+// WithVisible limits what the rules say of other projects to the ones whoever
+// asks may read: the linter reads the whole vault, and an issue missing told
+// that a file or a heading of a private project is there (BUG-178). Returns
+// the receiver.
+func (l *Linter) WithVisible(visible func(project string) bool) *Linter {
+	l.visible = visible
+	return l
+}
+
+// WithKnownNotes limits the notes a link of the project reaches to those
+// whoever asks may learn of: to the rules, any other is as one that is not
+// there (BUG-179). Wider than WithVisible: that a note of a public project is
+// there is no secret, what it holds is not told. Returns the receiver.
+func (l *Linter) WithKnownNotes(known func(path string) bool) *Linter {
+	l.known = known
+	return l
+}
+
+// knows says whether whoever asks may learn that the note at path is there.
+func (l *Linter) knows(path string) bool { return l.known == nil || l.known(path) }
+
+// resolve is the note that target, in a link of the note at from, reaches
+// for whoever asks, "" for none.
+func (l *Linter) resolve(from, target string) string {
+	return l.index.ResolveVisible(from, target, l.known)
 }
 
 // New wires a Linter against a live vault + index.

@@ -19,26 +19,11 @@
  * Mermaid or a flow's Obsidian canvas. `notes` are what a conversion that
  * made this diagram left out, said until the first save.
  */
-import {
-  computed,
-  defineAsyncComponent,
-  inject,
-  onBeforeUnmount,
-  onMounted,
-  ref,
-  shallowRef,
-  watch,
-} from 'vue'
+import { computed, defineAsyncComponent, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useWindowsStore, type OpenSpec } from 'plancia'
-import { getNote, updateNote, type Note } from '@/api/notes'
 import { search } from '@/api/search'
-import { isConcurrencyConflict } from '@/api/client'
-import { errorText } from '@/api/errors'
-import { useAccessStore } from '@/stores/access'
-import { noteChanges } from '@/composables/noteChanges'
-import { useSSE } from '@/composables/useSSE'
-import { planciaKey, base } from '@/composables/planciaKey'
+import { useBlockEditor } from '@/composables/useBlockEditor'
+import { base, noteWindow, useOpenWindow } from '@/composables/planciaKey'
 import { useDiagramLabels } from '@/components/domain/diagramLabels'
 import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 import DiagramExportMenu from '@/components/domain/DiagramExportMenu.vue'
@@ -49,9 +34,7 @@ const props = defineProps<{ path: string; index: number; notes?: string[] }>()
 const emit = defineEmits<{ title: [string]; dirty: [boolean]; close: [] }>()
 
 const { t } = useI18n()
-const access = useAccessStore()
-const store = useWindowsStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
+const openWindow = useOpenWindow()
 const labels = useDiagramLabels()
 
 const DiagramEditor = defineAsyncComponent(() =>
@@ -61,84 +44,36 @@ const DiagramView = defineAsyncComponent(() =>
   import('@/components/domain/diagramView').then((m) => m.DiagramView),
 )
 
-const lib = shallowRef<Lib | null>(null)
-const note = ref<Note | null>(null)
-// The block as the note has it, and the draft the editor changes.
-const saved = ref('')
-const draft = ref('')
-const loading = ref(true)
-const saving = ref(false)
-const error = ref<string | null>(null)
-const missing = ref(false)
-const conflict = ref(false)
-const remoteChanged = ref(false)
-const savedAt = ref<string | null>(null)
+let lib: Lib | null = null
 // The twin: whether the note has one under the block, and whether it should.
 const twinSaved = ref(false)
 const twin = ref(false)
+let twinSent = false
 const notes = ref<string[]>(props.notes ?? [])
 
-const dirty = computed(() => draft.value !== saved.value || twin.value !== twinSaved.value)
-watch(dirty, (d) => emit('dirty', d))
-const writable = computed(() => access.canWrite(props.path))
-
-/** The block at index in a note's text, or null. */
-function blockOf(content: string) {
-  return lib.value?.findDiagramBlocks(content)[props.index] ?? null
-}
-
-async function load() {
-  loading.value = true
-  error.value = null
-  missing.value = false
-  try {
-    lib.value ??= await import('@/components/domain/diagramView')
-    const n = await getNote(props.path)
-    note.value = n
-    const b = blockOf(n.content)
-    if (!b) {
-      missing.value = true
-      saved.value = draft.value = ''
-      twin.value = twinSaved.value = false
-    } else {
-      saved.value = draft.value = b.source
-      twin.value = twinSaved.value = !!lib.value.findTwin(n.content, b)
-    }
-    conflict.value = false
-    remoteChanged.value = false
-    emit('title', t('diagram.window_title', { name: base(props.path) }))
-  } catch (e) {
-    error.value = errorText(e, t, t('note.load_failed'))
-  } finally {
-    loading.value = false
-  }
-}
-
-/** Writes the draft in place of the block of `into`, a version of the note. */
-async function write(into: Note, ifMatch: string) {
-  const b = blockOf(into.content)
-  if (!b || !lib.value) {
-    missing.value = true
-    return
-  }
-  const sent = draft.value
-  const wantTwin = twin.value
-  const updated = await updateNote(props.path, {
-    content: lib.value.writeDiagramBlock(into.content, b, sent, twinOf(sent, wantTwin)),
-    ifMatch,
+const { note, draft, loading, saving, error, missing, conflict, remoteChanged, savedAt, dirty, writable, load, save, overwrite, onKey } =
+  useBlockEditor({
+    path: () => props.path,
+    prepare: async () => (lib ??= await import('@/components/domain/diagramView')),
+    find: (content) => lib?.findDiagramBlocks(content)[props.index] ?? null,
+    put: (content, block, yaml) => {
+      twinSent = twin.value
+      return lib!.writeDiagramBlock(content, block, yaml, twinOf(yaml, twinSent))
+    },
+    loaded: (content, block) => {
+      twin.value = twinSaved.value = !!block && !!lib!.findTwin(content, block)
+      emit('title', t('diagram.window_title', { name: base(props.path) }))
+    },
+    written: (content, block) => {
+      twinSaved.value = !!block && !!lib!.findTwin(content, block)
+      // Chosen while the save ran, it stays to save.
+      if (twin.value === twinSent) twin.value = twinSaved.value
+      notes.value = []
+    },
+    alsoDirty: computed(() => twin.value !== twinSaved.value),
+    onDirty: (d) => emit('dirty', d),
+    saveFailed: () => t('diagram.save_failed'),
   })
-  note.value = updated
-  const nb = blockOf(updated.content)
-  saved.value = nb?.source ?? sent
-  twinSaved.value = !!nb && !!lib.value.findTwin(updated.content, nb)
-  // What was typed or chosen while the save ran stays a draft.
-  if (draft.value === sent) draft.value = saved.value
-  if (twin.value === wantTwin) twin.value = twinSaved.value
-  notes.value = []
-  savedAt.value = new Date().toLocaleTimeString()
-  conflict.value = false
-  remoteChanged.value = false
-}
 
 /**
  * The twin to write with the YAML: its Mermaid when it is on (for any
@@ -146,41 +81,10 @@ async function write(into: Note, ifMatch: string) {
  * the one there when the YAML does not read.
  */
 function twinOf(yaml: string, on: boolean): string | null | undefined {
-  if (!on || !lib.value) return null
-  const d = lib.value.parseDiagram(yaml).diagram
-  const mermaid = d ? lib.value.toMermaid(d, { portable: true }) : ''
-  return mermaid ? lib.value.twinText(yaml, mermaid) : undefined
-}
-
-async function save() {
-  if (!note.value || !dirty.value || saving.value || !writable.value) return
-  saving.value = true
-  error.value = null
-  try {
-    await write(note.value, note.value.etag)
-  } catch (e) {
-    if (isConcurrencyConflict(e)) conflict.value = true
-    else error.value = errorText(e, t, t('diagram.save_failed'))
-  } finally {
-    saving.value = false
-    changes.release()
-  }
-}
-
-/** The draft into the note as it is now: the note's other changes stay. */
-async function overwrite() {
-  saving.value = true
-  error.value = null
-  try {
-    const fresh = await getNote(props.path)
-    await write(fresh, fresh.etag)
-  } catch (e) {
-    if (isConcurrencyConflict(e)) conflict.value = true
-    else error.value = errorText(e, t, t('diagram.save_failed'))
-  } finally {
-    saving.value = false
-    changes.release()
-  }
+  if (!on || !lib) return null
+  const d = lib.parseDiagram(yaml).diagram
+  const mermaid = d ? lib.toMermaid(d, { portable: true }) : ''
+  return mermaid ? lib.twinText(yaml, mermaid) : undefined
 }
 
 // The SVG of the drawing: the editor's (or, read only, the view's).
@@ -199,41 +103,8 @@ async function linkSuggest(q: string) {
 }
 
 function openNote() {
-  openWindow({
-    type: 'note',
-    key: planciaKey('note', props.path),
-    title: base(props.path),
-    props: { path: props.path },
-  })
+  openWindow(noteWindow(props.path))
 }
-
-const sse = useSSE(['note'])
-const changes = noteChanges({
-  path: () => props.path,
-  etag: () => note.value?.etag,
-  saving: () => saving.value,
-  changed: () => {
-    if (dirty.value) remoteChanged.value = true
-    else void load()
-  },
-})
-function onNoteEvent(p: { path?: string; etag?: string; action?: string }) {
-  changes.onEvent(p)
-}
-
-function onKey(e: KeyboardEvent) {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-    e.preventDefault()
-    void save()
-  }
-}
-
-let unsubscribe: (() => void) | null = null
-onMounted(() => {
-  void load()
-  unsubscribe = sse.on('note', onNoteEvent)
-})
-onBeforeUnmount(() => unsubscribe?.())
 </script>
 
 <template>

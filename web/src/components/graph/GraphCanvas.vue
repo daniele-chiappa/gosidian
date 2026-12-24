@@ -22,20 +22,12 @@
  * etc. without remounting). Group colors are HSL-generated from the
  * group name, with lightness picked for the current bg luminance.
  */
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, type Ref } from 'vue'
 import type ForceGraph from 'force-graph'
 import type { GraphEdge, GraphNode } from '@/api/graph'
-import {
-  buildAdjacency,
-  endpointId,
-  NODE_REL_SIZE,
-  nodeRadius,
-  toForceGraph,
-  nodeVal,
-  type FGLink,
-  type FGNode,
-} from './adapter'
-import { makeGroupColor, resolveTheme, withAlpha } from './theme'
+import { NODE_REL_SIZE, nodeRadius, nodeVal, type FGLink, type FGNode } from './adapter'
+import { withAlpha } from './theme'
+import { spaceNodes, useForceCanvas } from './useForceCanvas'
 
 interface Props {
   nodes: GraphNode[]
@@ -48,12 +40,7 @@ const emit = defineEmits<{
   (e: 'select', path: string): void
 }>()
 
-const host = ref<HTMLDivElement | null>(null)
-let graph: ForceGraph<FGNode, FGLink> | null = null
-let presetObserver: MutationObserver | null = null
-let resizeObserver: ResizeObserver | null = null
-let resizeRaf = 0
-let fitTimer = 0
+type Graph2D = ForceGraph<FGNode, FGLink>
 
 // Labels fade in between these zoom levels; below the range the
 // canvas shows shape only (hover always reveals the full title).
@@ -70,22 +57,27 @@ const HUB_LABEL_BOOST = 0.6
 const WEAK_LINK_MIN_ZOOM = 0.5
 let currentZoom = 1
 
-// Hover state, read by the per-frame paint accessors. force-graph
-// redraws on pointer interaction, so mutating these in onNodeHover is
-// enough — no explicit invalidation needed.
-let hoverNode: FGNode | null = null
-let highlightIds = new Set<string>()
-let adjacency = new Map<string, Set<string>>()
-
-let theme = resolveTheme()
-let groupColor = makeGroupColor(theme)
-
-function reapplyTheme() {
-  theme = resolveTheme()
-  groupColor = makeGroupColor(theme)
-  // Any prop setter triggers a redraw; the accessors re-read `theme`.
-  graph?.nodeRelSize(NODE_REL_SIZE)
-}
+// force-graph redraws on pointer interaction, and each frame reads `look`:
+// what is under the pointer, and the theme's colours.
+let fitTimer = 0
+const { host, look, onHover, onEngineStop, linkTouchesHover, graph } = useForceCanvas<Graph2D>({
+  data: () => ({ nodes: props.nodes, edges: props.edges }),
+  create,
+  // Any prop setter triggers a redraw; the accessors re-read the theme.
+  themed: (g) => g.nodeRelSize(NODE_REL_SIZE),
+  resized: (g) => g.zoomToFit(200, 40),
+  fit: (g) => {
+    g.zoomToFit(300, 40)
+    // zoomToFit on a tiny ego graph can over-zoom past readability;
+    // clamp after the transition settles.
+    window.clearTimeout(fitTimer)
+    fitTimer = window.setTimeout(() => {
+      const now = graph()
+      if (now && now.zoom() > 3) now.zoom(3, 200)
+    }, 350)
+  },
+})
+onBeforeUnmount(() => window.clearTimeout(fitTimer))
 
 function trimLabel(label: string): string {
   return label.length > LABEL_MAX_CHARS ? label.slice(0, LABEL_MAX_CHARS - 1) + '…' : label
@@ -93,16 +85,17 @@ function trimLabel(label: string): string {
 
 function drawNode(node: FGNode, ctx: CanvasRenderingContext2D, scale: number) {
   const r = nodeRadius(node)
-  const hovered = hoverNode !== null && hoverNode.id === node.id
-  const lit = highlightIds.has(node.id)
-  const dimmed = hoverNode !== null && !lit
+  const { theme } = look
+  const hovered = look.hover !== null && look.hover.id === node.id
+  const lit = look.lit.has(node.id)
+  const dimmed = look.hover !== null && !lit
   const x = node.x ?? 0
   const y = node.y ?? 0
 
   ctx.globalAlpha = dimmed ? 0.15 : 1
   ctx.beginPath()
   ctx.arc(x, y, r, 0, 2 * Math.PI)
-  ctx.fillStyle = hovered ? theme.warning : groupColor(node.group)
+  ctx.fillStyle = hovered ? theme.warning : look.groupColor(node.group)
   ctx.fill()
   if (hovered || lit) {
     ctx.lineWidth = Math.max(1.5 / scale, 0.75)
@@ -114,7 +107,7 @@ function drawNode(node: FGNode, ctx: CanvasRenderingContext2D, scale: number) {
   // full titles regardless of zoom level.
   const fadeStart = LABEL_FADE_START - (Math.min(node.degree, 24) / 24) * HUB_LABEL_BOOST
   const zoomAlpha = Math.min(Math.max((scale - fadeStart) / LABEL_FADE_RANGE, 0), 1)
-  const labelAlpha = hovered || (lit && hoverNode !== null) ? 1 : zoomAlpha
+  const labelAlpha = hovered || (lit && look.hover !== null) ? 1 : zoomAlpha
   if (labelAlpha > 0 && !dimmed) {
     const fontSize = (hovered ? 13 : 11) / scale
     ctx.font = `${hovered ? 600 : 400} ${fontSize}px ui-sans-serif, system-ui, sans-serif`
@@ -132,37 +125,15 @@ function drawNode(node: FGNode, ctx: CanvasRenderingContext2D, scale: number) {
   ctx.globalAlpha = 1
 }
 
-function linkTouchesHover(l: FGLink): boolean {
-  if (!hoverNode) return false
-  return endpointId(l.source) === hoverNode.id || endpointId(l.target) === hoverNode.id
-}
-
-function applyData(nodes: GraphNode[], edges: GraphEdge[]) {
-  if (!graph) return
-  const prev = new Map<string, { x: number; y: number }>()
-  for (const n of graph.graphData().nodes) {
-    if (n.x !== undefined && n.y !== undefined) prev.set(n.id, { x: n.x, y: n.y })
-  }
-  const data = toForceGraph(nodes, edges, prev)
-  adjacency = buildAdjacency(data)
-  hoverNode = null
-  highlightIds = new Set()
-  pendingFit = true
-  graph.graphData(data)
-}
-
-let pendingFit = false
-
-async function mount() {
-  if (!host.value) return
+async function create(host: Ref<HTMLElement | null>): Promise<Graph2D | null> {
   const [{ default: ForceGraphCtor }, { forceCollide, forceX, forceY }] = await Promise.all([
     import('force-graph'),
     import('d3-force-3d'),
   ])
-  if (!host.value) return // unmounted while the chunk loaded
+  if (!host.value) return null // unmounted while the chunk loaded
 
   const box = host.value.getBoundingClientRect()
-  graph = new ForceGraphCtor<FGNode, FGLink>(host.value)
+  const g = new ForceGraphCtor<FGNode, FGLink>(host.value)
     .width(box.width)
     .height(box.height)
     .minZoom(0.2)
@@ -173,9 +144,9 @@ async function mount() {
     .nodeCanvasObjectMode(() => 'replace')
     .nodeCanvasObject(drawNode)
     .linkColor((l) => {
-      if (linkTouchesHover(l)) return theme.accent
+      if (linkTouchesHover(l)) return look.theme.accent
       const base = l.cross ? 0.25 : 0.45
-      return withAlpha(theme.textMuted, hoverNode ? base * 0.25 : base)
+      return withAlpha(look.theme.textMuted, look.hover ? base * 0.25 : base)
     })
     .linkWidth((l) => {
       const w = 0.8 + Math.min(l.count, 6) * 0.4
@@ -190,80 +161,15 @@ async function mount() {
     .cooldownTime(6000)
     .d3AlphaMin(0.015)
     .onNodeClick((node) => emit('select', node.id))
-    .onNodeHover((node) => {
-      hoverNode = node
-      if (node) {
-        highlightIds = new Set(adjacency.get(node.id) ?? [])
-        highlightIds.add(node.id)
-      } else {
-        highlightIds = new Set()
-      }
-    })
-    .onEngineStop(() => {
-      if (!pendingFit || !graph) return
-      pendingFit = false
-      graph.zoomToFit(300, 40)
-      // zoomToFit on a tiny ego graph can over-zoom past readability;
-      // clamp after the transition settles.
-      window.clearTimeout(fitTimer)
-      fitTimer = window.setTimeout(() => {
-        if (graph && graph.zoom() > 3) graph.zoom(3, 200)
-      }, 350)
-    })
+    .onNodeHover(onHover)
+    .onEngineStop(onEngineStop)
 
-  // Spacing tuning — the "less hairball" knobs: stronger short-range
-  // repulsion, collision at label-friendly radii, and a weak pull
-  // toward the center so disconnected components don't drift apart.
-  graph.d3Force('charge')?.strength?.(-70)
-  graph.d3Force('charge')?.distanceMax?.(400)
-  graph.d3Force('link')?.distance?.(40)
-  graph.d3Force('collide', forceCollide<FGNode>((n) => nodeRadius(n) + 5))
-  graph.d3Force('x', forceX<FGNode>(0).strength(0.04))
-  graph.d3Force('y', forceY<FGNode>(0).strength(0.04))
-
-  applyData(props.nodes, props.edges)
-
-  // React to preset switches (Mocha → Latte → Tokyo Night, etc.) so
-  // the canvas reflects the new tokens without a remount.
-  presetObserver = new MutationObserver(reapplyTheme)
-  presetObserver.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ['data-preset'],
-  })
-
-  // Track the host box — e.g. a plancia window cycling its width step,
-  // or the sidebar drag. force-graph sizes to the window by default,
-  // so the explicit width/height must follow the container; rAF-
-  // coalesced so a drag doesn't thrash.
-  resizeObserver = new ResizeObserver(() => {
-    if (resizeRaf) cancelAnimationFrame(resizeRaf)
-    resizeRaf = requestAnimationFrame(() => {
-      if (!graph || !host.value) return
-      const b = host.value.getBoundingClientRect()
-      graph.width(b.width).height(b.height)
-      graph.zoomToFit(200, 40)
-    })
-  })
-  resizeObserver.observe(host.value)
+  spaceNodes(g, forceCollide)
+  // A weak pull toward the center, so disconnected components don't drift apart.
+  g.d3Force('x', forceX<FGNode>(0).strength(0.04))
+  g.d3Force('y', forceY<FGNode>(0).strength(0.04))
+  return g
 }
-
-onMounted(mount)
-onBeforeUnmount(() => {
-  presetObserver?.disconnect()
-  presetObserver = null
-  resizeObserver?.disconnect()
-  resizeObserver = null
-  if (resizeRaf) cancelAnimationFrame(resizeRaf)
-  window.clearTimeout(fitTimer)
-  graph?._destructor()
-  graph = null
-})
-
-watch(
-  () => [props.nodes, props.edges] as const,
-  ([nodes, edges]) => applyData(nodes, edges),
-  { deep: false },
-)
 </script>
 
 <template>

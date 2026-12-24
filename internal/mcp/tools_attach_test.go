@@ -534,3 +534,24 @@ func TestMCP_UploadResourceRejectsMIMESpoof(t *testing.T) {
 	}
 	expectError(t, res)
 }
+
+// A folder in attachments/ is no attachment, and a project named with
+// spaces around it is the project they enclose: the file went into a new
+// project " p ".
+func TestMCP_AttachmentPaths(t *testing.T) {
+	s, _, dir := newTestServer(t)
+	ctx := context.Background()
+	if err := os.MkdirAll(filepath.Join(dir, "p", "attachments", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if msg := expectError(t, mustRes(s.handleAttachmentInfo(ctx, call(map[string]any{"path": "p/attachments/sub"})))); !strings.Contains(msg, "not found") {
+		t.Errorf("info of a folder: %q", msg)
+	}
+	for name, h := range map[string]toolFn{"attachment": s.handleUploadAttachment, "resource": s.handleUploadResource} {
+		var up struct{ Path string }
+		decodeResult(t, mustRes(h(ctx, call(map[string]any{"project": " p ", "data": onePxPNG, "filename": "a.png"}))), &up)
+		if !strings.HasPrefix(up.Path, "p/attachments/") {
+			t.Errorf("%s: stored at %q", name, up.Path)
+		}
+	}
+}

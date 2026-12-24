@@ -53,6 +53,26 @@ describe('CalendarLinkPanel (IMP-240, F3)', () => {
     expect(w.emitted('change')?.at(-1)).toEqual([{ id: 'new', created: '2026-11-22T11:00:00Z', url: '/cal/s.ics' }])
   })
 
+  it('copies the address, or selects it where the clipboard is closed', async () => {
+    const link = { id: 'new', created: '2026-11-22T11:00:00Z', url: '/cal/s.ics' }
+    const w = mount(CalendarLinkPanel, { props: { path: 'p/n.md', link }, global: { plugins: [i18n()] }, attachTo: document.body })
+    const input = w.find<HTMLInputElement>('[data-calendar-link-url]')
+    const select = vi.spyOn(input.element, 'select')
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const button = w.findAll('button').find((b) => b.text() === 'Copy')!
+    await button.trigger('click')
+    await flushPromises()
+    expect(writeText).toHaveBeenCalledWith(input.element.value)
+    expect(button.text()).toBe('Copied')
+    expect(select).not.toHaveBeenCalled()
+    writeText.mockRejectedValue(new Error('NotAllowedError'))
+    await button.trigger('click')
+    await flushPromises()
+    expect(select).toHaveBeenCalled()
+    w.unmount()
+  })
+
   it('writes the address for https and for webcal', () => {
     expect(linkAddresses('/cal/s.ics', 'https://notes.example.org')).toEqual({
       https: 'https://notes.example.org/cal/s.ics',

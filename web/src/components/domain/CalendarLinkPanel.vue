@@ -11,6 +11,7 @@ import { useI18n } from 'vue-i18n'
 import { linkAddresses, makeCalendarLink, revokeCalendarLink, type CalendarLink } from '@/api/calendarLinks'
 import { errorText } from '@/api/errors'
 import { confirmAction } from '@/composables/useConfirm'
+import { useCopied } from '@/composables/useCopied'
 import DateTime from '@/components/primitives/DateTime.vue'
 import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 
@@ -20,7 +21,7 @@ const emit = defineEmits<{ change: [CalendarLink | null] }>()
 const { t } = useI18n()
 const busy = ref(false)
 const error = ref<string | null>(null)
-const copied = ref(false)
+const { copied, copy: copyText } = useCopied()
 const revoked = ref(false)
 const urlInput = ref<HTMLInputElement | null>(null)
 const addresses = computed(() => (props.link?.url ? linkAddresses(props.link.url) : null))
@@ -56,14 +57,7 @@ async function revoke() {
 
 /** The address on the clipboard; where the browser keeps it closed (http), selected to copy by hand. */
 async function copy() {
-  if (!addresses.value) return
-  try {
-    await navigator.clipboard.writeText(addresses.value.https)
-    copied.value = true
-    setTimeout(() => (copied.value = false), 1500)
-  } catch {
-    urlInput.value?.select()
-  }
+  if (addresses.value && !(await copyText(addresses.value.https))) urlInput.value?.select()
 }
 </script>
 

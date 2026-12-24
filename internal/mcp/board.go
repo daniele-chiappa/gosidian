@@ -23,8 +23,9 @@ import (
 // lock, so two agents that ask for the last place at once do not both get
 // it. The lock is in the process: one server writes a vault.
 
-// lockBoard takes the lock of the board at rel; the function it returns
-// lets it go.
+// lockBoard takes the lock of the board at rel, or, with the folder of a
+// project's tasks, of its sub-tasks, which are counted; the function it
+// returns lets it go.
 func (s *Server) lockBoard(rel string) func() {
 	m, _ := s.boardLocks.LoadOrStore(rel, &sync.Mutex{})
 	mu := m.(*sync.Mutex)

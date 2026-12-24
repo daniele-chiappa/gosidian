@@ -13,14 +13,14 @@
  * Another shows a button that starts it. «Block text» shows the YAML, as
  * the note keeps it.
  */
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useWindowsStore, type OpenSpec } from 'plancia'
 import type { PluginApp } from '@/api/layouts'
-import { base, planciaKey } from '@/composables/planciaKey'
+import { base, planciaKey, useOpenWindow } from '@/composables/planciaKey'
 import { createInlineBridge } from '@/composables/inlineBridge'
 import { blockSeen, dropBlock, liveBlock, pickBlock, registerBlock } from '@/composables/inlineLive'
 import { useUIStore } from '@/stores/ui'
+import { APP_ALLOW, APP_SANDBOX, appSrc, appTheme } from './appPage'
 
 const props = defineProps<{
   app: PluginApp
@@ -33,14 +33,8 @@ const props = defineProps<{
 }>()
 
 const { t, locale } = useI18n()
-const store = useWindowsStore()
 const ui = useUIStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
-
-/** Framed as the app's window frames it: a plugin does not choose these. */
-const SANDBOX = 'allow-scripts allow-same-origin allow-downloads allow-popups'
-const ALLOW = 'fullscreen; clipboard-read; clipboard-write'
-const DARK = new Set(['catppuccin-mocha', 'tokyo-night', 'custom'])
+const openWindow = useOpenWindow()
 
 const root = ref<HTMLElement | null>(null)
 const frame = ref<HTMLIFrameElement | null>(null)
@@ -51,15 +45,7 @@ const live = computed(() => liveBlock.value === id)
 // The language the frame opened in: a change reaches it by the bridge, not
 // by a new address that would reload it.
 const appLang = ref(String(locale.value))
-const src = computed(() => {
-  const q = new URLSearchParams({
-    host: 'gosidian',
-    origin: window.location.origin,
-    lang: appLang.value,
-    view: 'inline',
-  })
-  return `${props.app.url}?${q}`
-})
+const src = computed(() => appSrc(props.app.url, appLang.value, { view: 'inline' }))
 
 function edit(path: string) {
   openWindow({
@@ -79,7 +65,7 @@ const bridge = createInlineBridge({
   title: () => (props.path ? base(props.path) : ''),
   block: props.app.block ?? '',
   source: () => props.source,
-  theme: () => (DARK.has(ui.preset) ? 'dark' : 'light'),
+  theme: () => appTheme(ui.preset),
   lang: () => String(locale.value),
   edit,
 })
@@ -126,8 +112,8 @@ onBeforeUnmount(() => {
         ref="frame"
         :src="src"
         :title="t('plugin_app.inline_title', { app: app.title })"
-        :sandbox="SANDBOX"
-        :allow="ALLOW"
+        :sandbox="APP_SANDBOX"
+        :allow="APP_ALLOW"
         class="gosidian-app-block__frame"
         data-app-block-frame
       />

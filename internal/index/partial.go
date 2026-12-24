@@ -5,6 +5,10 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Partial hits (M1.3). Every word of a query is required, so a note that
@@ -73,7 +77,7 @@ func (s *partialSearch) hits(q string, parts []queryPart, limit int, full []rank
 		delete(s.held, q)
 	}
 	// A candidate keeps the query its hit came from, for label.
-	cands, err := s.i.rankedMatch(joinParts(rare, " OR "), q, s.opts, limit)
+	cands, err := s.i.rankedMatch(rare, " OR ", q, s.opts, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -287,4 +291,64 @@ func (i *Index) missingWords(parts []queryPart, hits []rankedHit) ([][]string, e
 		}
 	}
 	return missing, nil
+}
+
+// span is a token of a text, text[start:end].
+type span struct{ start, end int }
+
+// tokenize cuts text about as the unicode61 tokenizer does, with Go's
+// Unicode tables: a token is a run of letters, numbers, private-use
+// characters and the marks that follow them. nextToken and foldToken read a
+// text as the index does; here they would let isCommon count the notes of a
+// Korean or Japanese word, which fold writes otherwise than the index, and
+// that would change the partial hits.
+func tokenize(text string) []span {
+	out := make([]span, 0, len(text)/8)
+	start := -1
+	for k := 0; k < len(text); {
+		r, size := rune(text[k]), 1
+		var in bool
+		if r < utf8.RuneSelf {
+			in = 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9'
+		} else {
+			r, size = utf8.DecodeRuneInString(text[k:])
+			in = unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Co, r) ||
+				(start >= 0 && unicode.Is(unicode.Mn, r))
+		}
+		switch {
+		case in && start < 0:
+			start = k
+		case !in && start >= 0:
+			out = append(out, span{start, k})
+			start = -1
+		}
+		k += size
+	}
+	if start >= 0 {
+		out = append(out, span{start, len(text)})
+	}
+	return out
+}
+
+// fold lowers a token and drops its diacritics, as remove_diacritics 2
+// does. A token of lower-case ASCII, most of them, comes back as it is.
+func fold(w string) string {
+	lower := true
+	for k := 0; k < len(w); k++ {
+		c := w[k]
+		if c >= utf8.RuneSelf {
+			var b strings.Builder
+			for _, r := range norm.NFD.String(w) {
+				if !unicode.Is(unicode.Mn, r) {
+					b.WriteRune(unicode.ToLower(r))
+				}
+			}
+			return b.String()
+		}
+		lower = lower && !('A' <= c && c <= 'Z')
+	}
+	if lower {
+		return w
+	}
+	return strings.ToLower(w)
 }

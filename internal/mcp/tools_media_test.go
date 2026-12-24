@@ -50,7 +50,7 @@ func TestCreateMediaNote_Success(t *testing.T) {
 		t.Error("caption not written to body")
 	}
 	// The note resolves as a (non-broken) image media note end-to-end.
-	ref, kind := s.vault.MediaRefForNote(note.Path, note.Content)
+	ref, kind := s.vault.MediaRefForNote(note.Path, note.Content, nil)
 	if kind != "image" || ref.Broken || ref.MIME != "image/png" {
 		t.Errorf("media ref not resolved: kind=%q ref=%+v", kind, ref)
 	}
@@ -105,7 +105,7 @@ func TestCreateMediaNote_BridgeFilename(t *testing.T) {
 	if err != nil {
 		t.Fatalf("note not created at pics/shot.md: %v", err)
 	}
-	if ref, kind := s.vault.MediaRefForNote(note.Path, note.Content); kind != "image" || ref.Broken || ref.MIME != "image/png" {
+	if ref, kind := s.vault.MediaRefForNote(note.Path, note.Content, nil); kind != "image" || ref.Broken || ref.MIME != "image/png" {
 		t.Errorf("media ref not resolved: kind=%q ref=%+v", kind, ref)
 	}
 	// The staged file must be consumed after a successful upload.

@@ -185,9 +185,11 @@ func (s *Store) EnrollTOTP(userID, secret string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
+	unlock, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	for i := range s.file.Users {
 		if s.file.Users[i].ID == userID {
 			if s.file.Users[i].TOTPSec != "" {
@@ -210,9 +212,11 @@ func (s *Store) EnrollTOTP(userID, secret string) ([]string, error) {
 // returns the plaintexts (shown once). Every previous code, used or not, stops
 // working. Requires an enrolled secret (ErrTOTPNotEnrolled otherwise).
 func (s *Store) GenerateRecoveryCodes(userID string) ([]string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
+	unlock, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	for i := range s.file.Users {
 		if s.file.Users[i].ID != userID {
 			continue
@@ -243,9 +247,11 @@ func (s *Store) GenerateRecoveryCodes(userID string) ([]string, error) {
 // enrolment interstitial at its next login and re-enrols on its own; sessions
 // are untouched too — a lost device is not a compromised account.
 func (s *Store) ResetTOTP(userID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	for i := range s.file.Users {
 		if s.file.Users[i].ID == userID {
 			u := &s.file.Users[i]
@@ -298,9 +304,11 @@ func (s *Store) consumeRecoveryCode(userID, norm string) (bool, error) {
 		return false, nil
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadLocked()
+	unlock, err := s.lock()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	for i := range s.file.Users {
 		u := &s.file.Users[i]
 		if u.ID != userID {

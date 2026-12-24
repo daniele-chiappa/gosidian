@@ -33,9 +33,9 @@ import {
   listRuns,
   resumeRun,
   runEnded,
-  runStateOf,
   startRun,
   type RunBrief,
+  type RunDetail,
 } from '@/api/pipelines'
 import { isConcurrencyConflict } from '@/api/client'
 import { errorText } from '@/api/errors'
@@ -45,7 +45,7 @@ import { noteChanges } from '@/composables/noteChanges'
 import { useSSE, type SSEPayload } from '@/composables/useSSE'
 import { planciaKey, base } from '@/composables/planciaKey'
 import { usePipelineCatalog } from '@/composables/pipelineCatalog'
-import { useDiagramLabels } from '@/components/domain/diagramLabels'
+import { usePipelineWords } from '@/components/domain/pipelineWords'
 import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 
 type Lib = typeof import('@/components/domain/diagramView')
@@ -57,7 +57,7 @@ const { t } = useI18n()
 const access = useAccessStore()
 const store = useWindowsStore()
 const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
-const labels = useDiagramLabels().pipeline
+const { labels, runState } = usePipelineWords()
 const { catalog, load: loadCatalog } = usePipelineCatalog()
 
 const PipelineEditor = defineAsyncComponent(() =>
@@ -190,7 +190,8 @@ watch(draft, (src) => {
 
 const runs = ref<RunBrief[]>([])
 const runId = ref<string>('')
-const run = shallowRef<ReturnType<typeof runStateOf> | null>(null)
+const runDetail = shallowRef<RunDetail | null>(null)
+const run = computed(() => runDetail.value && runState(runDetail.value))
 const runError = ref<string | null>(null)
 const form = ref<'' | 'start' | 'resume'>('')
 const formText = ref('')
@@ -216,15 +217,15 @@ async function loadRuns(want?: string) {
 async function loadRun() {
   const id = runId.value
   if (!id) {
-    run.value = null
+    runDetail.value = null
     return
   }
   try {
-    const r = runStateOf(await getRun(id))
+    const r = await getRun(id)
     // Another run chosen meanwhile: its own answer draws it.
-    if (runId.value === id) run.value = r
+    if (runId.value === id) runDetail.value = r
   } catch {
-    if (runId.value === id) run.value = null
+    if (runId.value === id) runDetail.value = null
   }
 }
 watch(runId, () => void loadRun())

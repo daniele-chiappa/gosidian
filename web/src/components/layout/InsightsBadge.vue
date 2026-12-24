@@ -13,7 +13,7 @@ import { Lightbulb } from 'lucide-vue-next'
 import { fetchPendingInsights } from '@/api/insights'
 import { useSSE } from '@/composables/useSSE'
 import { useOpenFocused } from '@/composables/useOpenFocused'
-import { planciaKey } from '@/composables/planciaKey'
+import { noteWindow } from '@/composables/planciaKey'
 
 // A gesture's open puts the focus on the window's title (IMP-217, F-03).
 const openWindow = useOpenFocused()
@@ -43,7 +43,7 @@ sse.on('insight', () => {
 
 function open() {
   const path = `${project.value}/README.md`
-  openWindow({ type: 'note', key: planciaKey('note', path), title: t('topbar.insights_window'), props: { path } })
+  openWindow(noteWindow(path, t('topbar.insights_window')))
 }
 </script>
 

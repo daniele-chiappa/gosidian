@@ -27,7 +27,7 @@ import { useSSE } from '@/composables/useSSE'
 import { useWindowsStore, type OpenSpec } from 'plancia'
 import { Search } from 'lucide-vue-next'
 import { useOpenFocused } from '@/composables/useOpenFocused'
-import { planciaKey } from '@/composables/planciaKey'
+import { planciaKey, noteWindow } from '@/composables/planciaKey'
 import { paletteRequest } from '@/composables/usePalette'
 import { appForType } from '@/composables/pluginApps'
 
@@ -82,12 +82,7 @@ const baseItems = computed<PaletteItem[]>(() => {
       label: n.title || n.path,
       detail: n.path,
       path: n.path,
-      open: {
-        type: 'note',
-        key: planciaKey('note', n.path),
-        title: n.title || n.path,
-        props: { path: n.path },
-      },
+      open: noteWindow(n.path, n.title || n.path),
     })
   }
   for (const p of dataset.value.projects) {

@@ -1,5 +1,6 @@
 import client from './client'
 import { downloadFile } from './download'
+import type { ListResp } from './listResp'
 
 export interface MCPToken {
   id: string
@@ -119,12 +120,6 @@ export interface AuditQuery {
 export interface AuditPage {
   items: AuditEntry[]
   total: number
-}
-
-interface ListResp<T> {
-  items: T[]
-  total: number
-  limit?: number
 }
 
 // MCP tokens

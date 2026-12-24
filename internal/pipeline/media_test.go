@@ -2,10 +2,14 @@ package pipeline
 
 import (
 	"bytes"
+	"errors"
 	"image"
 	"image/color"
+	"image/gif"
 	"strings"
 	"testing"
+
+	"github.com/gosidian/gosidian/internal/imaging"
 )
 
 func TestScanImages_InlineAndCode(t *testing.T) {
@@ -80,6 +84,31 @@ func TestDownscale(t *testing.T) {
 	for _, max := range []int{0, 120_000} {
 		if out, same, err := downscale(src, max); err != nil || !same || !bytes.Equal(out, src) {
 			t.Errorf("max %d: changed (%v, %v)", max, same, err)
+		}
+	}
+	// A GIF whose first frame covers a corner of it: the frame, its aspect kept.
+	var anim bytes.Buffer
+	frame := image.NewPaletted(image.Rect(10, 10, 50, 30), color.Palette{color.Gray{Y: 200}})
+	if err := gif.EncodeAll(&anim, &gif.GIF{Image: []*image.Paletted{frame}, Delay: []int{0}, Config: image.Config{Width: 400, Height: 300}}); err != nil {
+		t.Fatal(err)
+	}
+	for maxPixels, want := range map[int]image.Point{10_000: {X: 40, Y: 20}, 200: {X: 20, Y: 10}} {
+		out, same, err := downscale(anim.Bytes(), maxPixels)
+		if err != nil || same {
+			t.Fatalf("GIF: %v %v", same, err)
+		}
+		if cfg, _, err := image.DecodeConfig(bytes.NewReader(out)); err != nil || cfg.Width != want.X || cfg.Height != want.Y {
+			t.Errorf("GIF frame at %d pixels: %d×%d, want %v (%v)", maxPixels, cfg.Width, cfg.Height, want, err)
+		}
+	}
+	// One whose first frame has no pixels decodes all the same.
+	for _, size := range []string{"\x00\x00\x2C\x01", "\x2C\x01\x00\x00", "\x00\x00\x00\x00"} {
+		empty := "GIF89a\x2C\x01\x2C\x01\x80\x00\x00\x00\x00\x00\xFF\xFF\xFF\x2C\x00\x00\x00\x00" + size + "\x00\x02\x01\x2C\x00\x3B"
+		if _, _, err := image.Decode(strings.NewReader(empty)); err != nil {
+			t.Fatalf("the fixture does not decode: %v", err)
+		}
+		if _, _, err := downscale([]byte(empty), 1000); !errors.Is(err, imaging.ErrEmpty) {
+			t.Errorf("a frame of size %q: %v", size, err)
 		}
 	}
 	if _, _, err := downscale([]byte("not an image"), 10); err == nil {

@@ -25,22 +25,33 @@ import (
 // notesOfType lists the notes of project, of every project for "", whose
 // frontmatter says type typ and meets conds.
 func (s *Server) notesOfType(project, typ string, conds ...index.FieldCond) ([]string, error) {
-	var projects []string
+	opts := index.QueryOptions{Where: append([]index.FieldCond{{Field: "type", Op: index.OpEq, Values: []string{typ}}}, conds...)}
 	if project != "" {
-		projects = []string{project}
+		opts.Projects = []string{project}
 	}
-	where := append([]index.FieldCond{{Field: "type", Op: index.OpEq, Values: []string{typ}}}, conds...)
-	var out []string
-	for offset := 0; ; offset += index.QueryMaxLimit {
-		hits, total, err := s.index.Query(index.QueryOptions{Projects: projects, Where: where,
-			Sort: "path", Limit: index.QueryMaxLimit, Offset: offset})
+	hits, err := s.everyHit(opts)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, len(hits))
+	for i, h := range hits {
+		out[i] = h.Path
+	}
+	return out, nil
+}
+
+// everyHit is every note opts matches, by path: the pages of a query.
+func (s *Server) everyHit(opts index.QueryOptions) ([]index.QueryHit, error) {
+	opts.Sort, opts.Limit = "path", index.QueryMaxLimit
+	var out []index.QueryHit
+	for {
+		hits, total, err := s.index.Query(opts)
 		if err != nil {
 			return nil, err
 		}
-		for _, h := range hits {
-			out = append(out, h.Path)
-		}
-		if len(hits) == 0 || offset+len(hits) >= total {
+		out = append(out, hits...)
+		opts.Offset += opts.Limit
+		if opts.Offset >= total {
 			return out, nil
 		}
 	}
@@ -82,17 +93,28 @@ func (s *Server) fleetProfiles() fleet.Profiles {
 
 // fleetTasks are the tasks of project.
 func (s *Server) fleetTasks(project string) ([]fleet.Task, error) {
-	paths, err := s.notesOfType(project, fleet.TaskType)
+	return s.fleetTasksIn(project, func(string) bool { return true })
+}
+
+// fleetTasksIn are the tasks of project whose state want takes, read off the
+// index: the file of a task in another state is not read. The closed ones
+// are most of a project's, and a list of the open ones read them all.
+func (s *Server) fleetTasksIn(project string, want func(status string) bool) ([]fleet.Task, error) {
+	hits, err := s.everyHit(index.QueryOptions{Projects: []string{project}, Fields: []string{fleet.KeyStatus},
+		Where: []index.FieldCond{{Field: "type", Op: index.OpEq, Values: []string{fleet.TaskType}}}})
 	if err != nil {
 		return nil, err
 	}
-	out := make([]fleet.Task, 0, len(paths))
-	for _, p := range paths {
-		note, err := s.vault.Load(p)
+	out := make([]fleet.Task, 0, len(hits))
+	for _, h := range hits {
+		if st := h.Fields[fleet.KeyStatus]; len(st) == 1 && !h.Lists[fleet.KeyStatus] && !want(strings.TrimSpace(st[0])) {
+			continue
+		}
+		note, err := s.vault.Load(h.Path)
 		if err != nil {
 			continue
 		}
-		out = append(out, fleet.ReadTask(p, note.Content))
+		out = append(out, fleet.ReadTask(h.Path, note.Content))
 	}
 	return out, nil
 }
@@ -163,20 +185,23 @@ func (s *Server) fleetUpdate(ctx context.Context, w taskWrite, rel string, build
 	return out, nil
 }
 
-// fleetCreate writes a new task of project.
+// fleetCreate writes a new task of project, at the first path free: two of
+// the same title in the same second are two tasks.
 func (s *Server) fleetCreate(ctx context.Context, w taskWrite, project string, n fleet.NewTask) (fleet.Task, error) {
 	at := clock.Now()
-	rel := fleet.TaskPath(project, n.Title, at)
+	content := n.Render(project, at)
+	first := fleet.TaskPath(project, n.Title, at)
+	rel := first
 	for i := 2; ; i++ {
-		if _, err := s.vault.Load(rel); err != nil {
+		_, werr := s.writeNote(ctx, w.tok, w.noteWrite(noteWrite{rel: rel, mode: writeCreate, action: audit.ActionCreate,
+			content: fixedContent(content), schemaCheck: true}))
+		if werr == nil {
 			break
 		}
-		rel = strings.TrimSuffix(fleet.TaskPath(project, n.Title, at), ".md") + fmt.Sprintf("-%d.md", i)
-	}
-	content := n.Render(project, at)
-	if _, werr := s.writeNote(ctx, w.tok, w.noteWrite(noteWrite{rel: rel, mode: writeCreate, action: audit.ActionCreate,
-		content: fixedContent(content), schemaCheck: true})); werr != nil {
-		return fleet.Task{}, werr
+		if werr.kind != writeExists {
+			return fleet.Task{}, werr
+		}
+		rel = strings.TrimSuffix(first, ".md") + fmt.Sprintf("-%d.md", i)
 	}
 	s.kickTasks()
 	return fleet.ReadTask(rel, content), nil

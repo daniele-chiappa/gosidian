@@ -414,6 +414,11 @@ those roots: elsewhere in the vault a source must be a path the token may
 read, and a hidden folder is none, so the call is refused with a hint. A
 staging folder declared that way stays out of git sync.
 
+The size limit is the attachments' (`uploads.max_attachment_bytes`) for
+`data` as for the other sources; the note size limit does not count. The
+JSON-RPC request itself is bounded a little above the largest file it may
+carry.
+
 ### Cheap ingestion: the bridge dir
 
 `data` (base64) routes the file's bytes **through the model context**

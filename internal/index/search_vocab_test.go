@@ -42,13 +42,9 @@ func hugeCorpus(t testing.TB, idx *Index, fixed time.Time) []string {
 	})
 }
 
-// writeVocab writes notes of length(k) words in the language of
-// vocabCorpus and returns its vocabulary, most frequent first.
-func writeVocab(t testing.TB, idx *Index, fixed time.Time, notes int, length func(k int, r *rand.Rand) int) []string {
-	t.Helper()
-	r := rand.New(rand.NewSource(17))
+// vocabulary returns 30,000 words of two to four syllables.
+func vocabulary(r *rand.Rand) []string {
 	syllables := strings.Fields("a con di per co ri mo sta ta to ne la ge zio men ca pa so ver ti in re de se ma no li pre pro tra fi vi du bi lu gu ro po fa va")
-	short := []string{"a", "di", "con", "per", "il", "la", "che"}
 	vocab := make([]string, 30000)
 	for k := range vocab {
 		var w strings.Builder
@@ -57,6 +53,16 @@ func writeVocab(t testing.TB, idx *Index, fixed time.Time, notes int, length fun
 		}
 		vocab[k] = w.String()
 	}
+	return vocab
+}
+
+// writeVocab writes notes of length(k) words in the language of
+// vocabCorpus and returns its vocabulary, most frequent first.
+func writeVocab(t testing.TB, idx *Index, fixed time.Time, notes int, length func(k int, r *rand.Rand) int) []string {
+	t.Helper()
+	r := rand.New(rand.NewSource(17))
+	vocab := vocabulary(r)
+	short := []string{"a", "di", "con", "per", "il", "la", "che"}
 	for k := 0; k < notes; k++ {
 		words := make([]string, length(k, r))
 		for w := range words {

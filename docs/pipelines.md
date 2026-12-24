@@ -293,7 +293,7 @@ nodes:
 | `id` | lowercase letters, digits and `_`; not `trigger`, `run`, `item`, `index` |
 | `use` | the node type |
 | `with` | its settings; strings may hold expressions |
-| `after` | the nodes it waits for; default the node before it, `[]` to start at once (in parallel) |
+| `after` | the nodes it waits for, or the exits of a [choice](#a-choice) it starts from (`[kind.icons]`); default the node before it, `[]` to start at once (in parallel) |
 | `when`, `unless` | an expression: the node is skipped when `when` is false or `unless` is true |
 | `each` | an expression giving a list: the node runs once per element, with `item` and `index`; its output is the list of outputs |
 | `retry` | `{attempts: 3, backoff: 30s}`: tries in all (at most 10), the wait doubling; a service's `Retry-After` is honoured |
@@ -302,8 +302,9 @@ nodes:
 
 A node waits until every node in its `after` is done or skipped. It is
 canceled when one of them failed without `on_error: continue`, or was
-canceled. A run ends `done` when every node ended and none failed (but
-those that continue on error), `failed` otherwise.
+canceled. It is skipped when all of them were skipped: one that waits for
+two branches of which one ran, runs. A run ends `done` when every node ended
+and none failed (but those that continue on error), `failed` otherwise.
 
 Beside `trigger` and `nodes`, a pipeline may say:
 
@@ -312,6 +313,60 @@ Beside `trigger` and `nodes`, a pipeline may say:
 | `answer` | the node whose output is the run's answer: a start that [waits](#starting-waiting-resuming) gets it back, and so does the callback |
 | `priority` | `interactive` for a pipeline whose runs someone waits for ([below](#interactive-runs)); `normal` (the default) otherwise |
 | `category` | the category of its runs, whose rules the server's config gives ([below](#categories)); `default` without one, `chat` for a pipeline that starts on `chat` |
+
+#### A choice
+
+A `choice` node takes **one** of its exits, and the nodes after it say from
+which exit they start. The web UI draws it as a rhombus with its exits.
+
+```pipeline
+trigger: {on: external}
+nodes:
+  - id: kind
+    use: choice
+    with:
+      cases:
+        - {exit: icons, when: '{{ trigger.images == "icons" }}'}
+        - {exit: photos, when: '{{ trigger.images == "photos" }}'}
+      default: other
+      end: [other]
+  - {id: small, use: note.read, after: [kind.icons], with: {path: prompts/icons}}
+  - {id: large, use: note.read, after: [kind.photos], with: {path: prompts/photos}}
+  - id: file
+    use: note.write
+    after: [small, large]
+    with: {path: "out/{{ kind.exit }}", body: "{{ small.body }}{{ large.body }}"}
+```
+
+- The `cases` are read in order: the first whose `when` (one
+  [expression](#expressions)) is true gives the exit, and the others are
+  not taken even when they are true too. The output is `exit`, its name.
+- When no case is true the choice takes `default`. Without one the node
+  fails, and the run with it: `no exit to take: none of its cases is true`.
+- An exit not taken counts, for the nodes that start from it, as a skipped
+  node: they are skipped, and so are the nodes after them, until one that
+  waits for a branch that ran too. So `file` above runs after either
+  branch, and reads `null` from the other. A choice skipped by its own
+  `when`, or in a branch not taken, skips all its exits.
+- A node may start from more exits of a choice (`after: [kind.icons,
+  kind.photos]`): it runs when one of them is taken.
+- A node that waits for something else as well (`after: [prep,
+  kind.icons]`) runs once `prep` is done, whatever the exit, as it does
+  beside a skipped node. To have both, put the choice after `prep`, or add
+  `when: '{{ kind.exit == "icons" }}'`.
+- An exit from which nothing starts is an error, unless `end` lists it: the
+  run then does nothing more on that side. So are an exit the choice does
+  not have, and a node that comes after the choice without naming an exit,
+  the one written after it included. The error names the node and the exit.
+- The names of the exits are written as the ids of the nodes, `yes` and
+  `no` without quotes. A choice has no `each` and no `on_error: continue`.
+- The Runs window and `memory_pipelines` say, for a step skipped, why
+  (`skip`): `reason` is `exit` with the `choice` and the exit `taken`,
+  `after` when all it waits for was skipped, `condition` for its own
+  `when` or `unless`.
+
+`when` and `unless` stay the shorter way for a single node that may not
+run.
 
 #### Interactive runs
 
@@ -443,10 +498,20 @@ offset, `2026-10-15T09:30:00+02:00`, or `2026-10-15T07:30:00Z` in UTC), the
 output of a node
 that runs before, and `item`/`index` inside an `each`. A string that is
 one expression keeps the value's type (a list, a number); text around
-an expression turns it into text. There are no operators: compute in a
-`starlark` node. A key of a map may hold expressions too, written into
-it as text: `ratings: {"{{ trigger.turn }}": "{{ trigger.rating }}"}`
-(two keys that give the same text fail the node).
+an expression turns it into text.
+
+Two sides may be compared, with `==` or `!=`: `{{ trigger.kind == "icons" }}`,
+`{{ read.frontmatter.count != 0 }}`, `{{ a.title == b.title }}`. A side is a
+reference, a text in single or double quotes (as written: no escapes, no
+braces), a number, `true`, `false` or `null`; the value is true or false,
+for a `when`, an `unless`, the case of a [choice](#a-choice) or a setting.
+The two sides must be of the same kind: `3` is not `"3"`, and a missing
+field is equal to `null` only, not to `""`. There are no other operators, and
+one comparison at a time: compute in a `starlark` node.
+
+A key of a map may hold expressions too, written into it as text:
+`ratings: {"{{ trigger.turn }}": "{{ trigger.rating }}"}` (two keys that
+give the same text fail the node).
 
 ### Node types
 
@@ -459,6 +524,7 @@ it as text: `ratings: {"{{ trigger.turn }}": "{{ trigger.rating }}"}`
 | `note.mark` | `path`, `set` (a name: `cut`, `review`), `marks` (each `base`, a chunk of `note.sections`, or `section`, the path of its headings, and `block`, its paragraph from 1; `color`: `blue`, `green`, `orange`, `red`, `cyan`, `grey`; `label`, `text`) | `path`, `set`, `count` — see [below](#marks-on-a-note) |
 | `wait.call` | `timeout` (default `24h`, at most `max_wait`) | the data the resume hands it |
 | `pipeline.run` | `pipeline` (a pipeline note of the project, relative to it), `input` (a map, the started run's `trigger`), `wait` (default yes), `timeout` (of the wait: default `24h`, at most `max_wait`), `key` | with `wait`: `run`, `pipeline`, `status`, `error`, `steps` (each node's status), `outputs` (each node's output, when they fit); without: `run`, `pipeline`, `status`, `existing` — see [below](#one-pipeline-starting-another) |
+| `choice` | `cases` (`exit`, its name, and `when`, an expression; the first true one is taken), `default` (the exit when none is), `end` (the exits after which nothing runs) | `exit`, the one taken — see [above](#a-choice) |
 | `starlark` | `code` setting `output`, a script (loops and `if` at the top level, `while`, `set`); `input`; the run's values in `ctx`, `json.encode`/`json.decode`; no `load`, no I/O, 10 million steps at most | the value of `output` itself: `{{ node }}`, or `{{ node.field }}` for a map |
 | `http.request` | `url` (in `http_allowlist`), `method`, `json` or `body`, `headers`, `secret_header: "Authorization=secret_name"`, `accept_errors` | `status`, `headers`, `json` or `body` (4 MiB at most) |
 | `llm.chat` | `prompt`, `system`, `provider` (default `default`), `model`, `max_tokens` (default 1024), `temperature`, `json: true`, `reasoning_effort` (`none`, `low`, `medium`, `high`: how much a model that reasons first may think; `none` turns it off on Ollama — a thinking model can spend all `max_tokens` before it answers), `stream: true` (the answer as it comes, to whoever [follows the run](#starting-waiting-resuming)) | `text`, `json`, `model`, `provider`, `usage`, `finish_reason` (`length` when `max_tokens` ran out), `reasoning` (the model's thinking, when it gives it) |
@@ -468,7 +534,7 @@ it as text: `ratings: {"{{ trigger.turn }}": "{{ trigger.rating }}"}`
 | `in.move` | `file` (in the IN folder), `to` (a folder, `done/`, or a path, in the IN folder; empty, or where it is already: it stays; for a file of a [source](in.md#sources), inside the source: `done/` is its `done/`), `status` (`done`, `error`, `ignored`, `new`) | `path`, `from`, `status` |
 | `in.import` | `file` (a `.md` in the IN folder), `dest` (a folder of the project), `base` (the folder of the IN folder whose tree is kept under `dest`; empty: all of it), `media_notes` (default yes), `list_images` (default yes; no keeps only their count, for an `each` over many files), `convert` (a node that converts the images, `images.convert`), `convert_with` (its settings) and `convert_batch` (the images of one call, default 25) | `path`, `created`, `attachments`, `image_count`, `images` (`note`, `attachment`, `src`, `position`, `inline`), `removed`, `unresolved`, `skipped` (`src`, `reason`), with `convert` `converted` and `convert_errors` — see [below](#documents-from-the-in-folder) |
 | `vault.commit` | `message` (default `pipeline <path>: run <id>`), `tag` (a git tag on the commit, with at least one `/`; the project needs `pipeline_tags`) | `commit` (the SHA; HEAD's when nothing was pending), `short`, `committed` (false when nothing was pending), `tag`, `pushed`, `push_error` — see [below](#revisions-as-git-history) |
-| `task.context` | `task` (default `{{ trigger.task }}`), `prompt` | `task`, `body`, `team`, `role`, `system`, `prompt`, `max_cost`, `paths`, `forbid`, `depends_on`, `children` — see [teams of agents](agents.md#the-pipelines-on-task) |
+| `task.context` | `task` (default `{{ trigger.task }}`), `prompt` | `task`, `body`, `team`, `role`, `system`, `agents`, `prompt`, `max_cost`, `paths`, `forbid`, `depends_on`, `children` — see [teams of agents](agents.md#the-pipelines-on-task) |
 | `task.update` | `task`, `status` (`working`, `input-required`, `review`, `submitted`), `message` | `task` |
 | `task.complete` | `task`, `status` (`completed`, `failed`, `canceled`), `report` | `task` |
 | `task.run` | `task`, `prompt`, `plan`, and settings for the executor | the output of the role's executor, and `next` (`checks`, `preview`: what runs after it) — see [teams of agents](agents.md#the-pipelines-of-a-team) |
@@ -736,6 +802,97 @@ sections again to answer (`only`) gives the same rule, or a long
 section's parts may differ from those of the archive. The cut view takes
 it too.
 
+### Versions of the chunks, and pruning them
+
+A cut that keeps the past does not delete a chunk whose text changed: it
+closes it. Each chunk's `id` ends with the commit (`version`), its meta
+says `status` (`active`, `superseded`) and the dates in seconds `since` and
+`until` which it holds, and at each commit the pipeline stores the new
+chunks and updates the old ones with `status: superseded` and the commit's
+date in `until`
+([the database plugin's README](https://github.com/daniele-chiappa/gosidian-plugins/tree/main/database#versions-of-the-chunks)).
+A search then filters `status: active`, or asks for the chunks of a past
+date: `since` up to it, `until` after it.
+
+The `rag` project template keeps no versions unless asked: its cut replaces
+a note's chunks. With `keep_versions: true`, in the node `settings` of its
+`pipelines/cut`, it keeps them as above, and `prune_after_months` is beside
+it in the same note. A project made from the template before has no such
+setting; the notes `cut`, `cut-versions` and `answer` of a new one can be
+copied over its own.
+
+By default every version is kept. To remove the superseded chunks after a
+number of months, set `prune_after_months`. The template has these two
+nodes; another pipeline that cuts at each commit takes them as they are
+(with the keys and the words your cut writes, if they are not `status`,
+`superseded` and `until`):
+
+```pipeline
+trigger: {on: commit, folder: documents, match: "*.md"}
+nodes:
+  - id: cutoff
+    use: starlark
+    after: []
+    on_error: continue
+    with:
+      input: {prune_after_months: 0, now: "{{ run.created }}"}
+      code: |
+        # The midnight of this day, prune_after_months ago: the chunks superseded before it go.
+        def first(k):
+            # The days from 1970 to the first of the month k (year * 12 + month, January 0).
+            y, m = (k - 2) // 12, (k - 2) % 12
+            return y * 365 + y // 4 - y // 100 + y // 400 + (153 * m + 2) // 5 - 719468
+        n, now = input["prune_after_months"], input["now"]
+        output = {"prune": False}
+        if n != None and n != 0:
+            if type(n) != "int" or n < 0:
+                fail("prune_after_months: a whole number of months, or 0 to keep every version")
+            k = int(now[:4]) * 12 + int(now[5:7]) - 1 - n
+            day = first(k) + min(int(now[8:10]), first(k + 1) - first(k)) - 1
+            zone = 0 if now.endswith("Z") else (int(now[-5:-3]) * 60 + int(now[-2:])) * (-60 if now[-6] == "-" else 60)
+            # An hour less: that day may have had another offset (summer time).
+            before = day * 86400 - zone - 3600
+            # An until before 2000 is no date in seconds: nothing to prune there.
+            if before > 946684800:
+                output = {"prune": True, "before": before}
+  - id: prune
+    use: database.delete
+    after: [cutoff]
+    when: "{{ cutoff.prune }}"
+    on_error: continue
+    with:
+      collection: documents
+      filter: {meta: {status: superseded, until: {gte: 946684800, lt: "{{ cutoff.before }}"}}}
+```
+
+- **What goes**: the chunks both superseded and closed more than
+  `prune_after_months` calendar months ago, counted from `until`, whole days
+  in the server's time zone. One superseded on 24 December, with 12 months,
+  stays through the next 24 December and goes with a commit of the days
+  after it. The day is the server's (`run.created`), not the commit's, nor
+  one given to a run by hand.
+- **What never goes**: an active chunk, one without `until`, one whose
+  `until` is a text or a number that is no date in seconds. The filter names
+  the collection of the node, and the plugin keeps each project's data
+  apart. A second run finds nothing left to remove.
+- **0, or nothing, keeps every version.** A negative number, one with
+  decimals or a text (`"12"` too) fails `cutoff`, which says why in the Runs
+  window: `prune` is skipped, and the cut goes on. Both nodes have
+  `on_error: continue` for that.
+- **It prunes when a commit touches the folder**: with no commits the
+  superseded chunks stay longer than the months set, never less.
+
+**Pruning takes away the answers to a past date**, and nothing brings them
+back but cutting the old commits again. For a date before the cutoff a
+search (`since` up to it, `until` after it) still answers, from the chunks
+of that date that are still there, those that never changed or changed
+later: a paragraph rewritten since is missing, and the search does not
+say so. A document's old version kept apart, whose chunks were stored as
+superseded from the start, leaves the archive too once its `until` is that
+old. Set enough months to cover the oldest date anyone asks about; a
+pipeline that takes a date (a chat's `as_of`) can refuse one before the
+cutoff.
+
 ### The valid version of a note
 
 A note can name the version readers must see, while it goes on changing as a
@@ -879,18 +1036,22 @@ types only, and runs nothing.
   makes the second wait for the first; from the trigger's dot, the node
   starts with the run (`after: []`). A click selects a node or a line,
   **Delete** takes it away: what waited for a node taken away waits for
-  what it waited for. The first drag fixes every node where it is, in
-  `layout:` (the server ignores it, Obsidian shows it as YAML); **Lay out
-  again** takes it away.
+  what it waited for. A `choice` is a rhombus with its exits below it, each
+  with its own dot: a line starts from the exit it is dragged from. The
+  first drag fixes every node where it is, in `layout:` (the server ignores
+  it, Obsidian shows it as YAML); **Lay out again** takes it away.
 - **The panel** of the selected node: its id (renamed, the `after`, the
   `{{ }}` and the `layout:` that name it follow), its type, its settings as
   a form made from the type's schema (a text, several lines, a script, a
   choice, yes or no, a number, a duration, YAML for a list or a map, and
   any setting the schema does not name), then `when`, `unless`, `each`,
-  `retry`, `timeout` and `on_error`. A text field offers, as you type
-  `{{`, what the node may read: the trigger's fields, the run's, the
-  outputs of the nodes that run before it, from their types' output
-  schema. The trigger's panel sets its kind, one of those the server
+  `retry`, `timeout` and `on_error`. A `choice` has a list of its exits
+  instead of the form: added, renamed (the `after` that name one follow),
+  put in order, taken away, each with its condition, the nodes that start
+  from it (more are added from there, without the mouse) and whether the
+  run ends there. A text field offers, as you type `{{`, what the node may
+  read: the trigger's fields, the run's, the outputs of the nodes that run
+  before it, from their types' output schema. The trigger's panel sets its kind, one of those the server
   knows, its `kinds` and `folder`, its `every`, for `in` its `match` and
   whether it runs per batch, for `commit` its `folder`, `match` and `skip`,
   for `run` its `status` and `pipelines`.

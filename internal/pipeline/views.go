@@ -82,6 +82,8 @@ type StepView struct {
 	QueuedAt  time.Time  `json:"queued_at,omitzero"`
 	NotBefore time.Time  `json:"not_before,omitzero"`
 	Queue     *StepQueue `json:"queue,omitempty"`
+	// Skip is why a skipped step was (IMP-187).
+	Skip *StepSkip `json:"skip,omitempty"`
 }
 
 // StepQueue is why a queued step waits: the steps the queue takes before
@@ -98,6 +100,10 @@ type StepQueue struct {
 // than max bytes is cut, and says so.
 func StepViews(run jobs.Run, steps []jobs.Step, max int) []StepView {
 	spec, _ := SpecOf(run)
+	byName := make(map[string]jobs.Step, len(steps))
+	for _, st := range steps {
+		byName[st.Name] = st
+	}
 	out := make([]StepView, 0, len(steps))
 	for _, st := range steps {
 		v := StepView{Name: st.Name, Status: st.Status, Attempt: st.Attempt, Error: st.Error, Started: st.Started, Finished: st.Finished, WaitUntil: st.WaitUntil,
@@ -108,6 +114,9 @@ func StepViews(run jobs.Run, steps []jobs.Step, max int) []StepView {
 		if spec != nil {
 			if n, ok := spec.Node(st.Name); ok {
 				v.Use = n.Use
+				if st.Status == jobs.Skipped {
+					v.Skip = skipOf(n, byName)
+				}
 			}
 		}
 		if len(st.Output) > 0 {

@@ -241,7 +241,7 @@ func (s *Server) layoutPieces(tok *auth.Token, rel string, content []byte) []lay
 // it names none tok may read.
 func (s *Server) layoutImage(tok *auth.Token, rel, src string) string {
 	found := layout.ImageTarget(rel, src, func(name string) string {
-		f, _ := s.vault.ResolveAttachment(name, auth.ProjectOf(rel), func(p string) bool { return tok.AllowsProject(p) && !s.projectHidden(p) })
+		f, _ := s.vault.ResolveAttachment(name, auth.ProjectOf(rel), s.attachmentsOf(tok))
 		return f
 	})
 	if found == "" {
@@ -250,11 +250,18 @@ func (s *Server) layoutImage(tok *auth.Token, rel, src string) string {
 	return s.layoutAttachment(tok, found)
 }
 
+// attachmentsOf says whose attachments a name may resolve to for tok, for
+// the many names of one call: the projects hidden from MCP are read once.
+func (s *Server) attachmentsOf(tok *auth.Token) func(project string) bool {
+	hidden := sync.OnceValue(s.hiddenProjects)
+	return func(p string) bool { return tok.AllowsProject(p) && !slices.Contains(hidden(), p) }
+}
+
 // layoutAttachment is p as a clean path, when it is an attachment tok may
 // read; "" otherwise.
 func (s *Server) layoutAttachment(tok *auth.Token, p string) string {
 	clean, err := s.vault.Rel(p)
-	if err != nil || !tok.AllowsPath(clean) || s.pathInHiddenProject(clean) || !strings.Contains("/"+clean, "/attachments/") || !s.vault.Exists(clean) {
+	if err != nil || !s.readable(tok)(clean) || !strings.Contains("/"+clean, "/attachments/") || !s.vault.Exists(clean) {
 		return ""
 	}
 	return clean

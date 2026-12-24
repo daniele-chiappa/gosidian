@@ -185,4 +185,15 @@ describe('CutPreview (IMP-170)', () => {
       sanitize.mockImplementation(real)
     }
   })
+
+  it('sanitizes a block once, not each time a set of marks is hidden', async () => {
+    const marks = [{ set: 'review', marks: [{ base: 'aaa.s1.p1', color: 'red', label: 'look' }] }] as unknown as MarkSet[]
+    const w = mount(CutPreview, { props: { view: view(), marks }, global: { plugins: [i18n()] } })
+    vi.mocked(sanitizePreviewHtml).mockClear()
+    await w.find('[data-mark-set] input').trigger('change')
+    expect(w.find('[data-mark]').exists()).toBe(false)
+    expect(sanitizePreviewHtml).not.toHaveBeenCalled()
+    await w.setProps({ view: view({ blocks: [{ ...view().blocks[0]!, head: '<h2>Other</h2>' }] }) })
+    expect(w.find('[data-cut-section]').text()).toContain('Other')
+  })
 })

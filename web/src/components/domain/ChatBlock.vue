@@ -158,53 +158,15 @@ const snippet = computed(() => {
   </div>
 </template>
 
+<style scoped src="./block.css"></style>
 <style scoped>
-.gosidian-diagram {
-  position: relative;
-  margin: 1.25em 0;
-}
 .gosidian-diagram__tools {
-  display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
-  gap: 0.25rem;
-  margin-bottom: 0.25rem;
 }
 .gosidian-chat__title {
   margin-right: auto;
   font-size: 0.875rem;
-}
-.gosidian-diagram__button {
-  height: 26px;
-  padding: 0 0.5rem;
-  border: 1px solid rgb(var(--color-border));
-  border-radius: 0.25rem;
-  background: rgb(var(--color-surface));
-  color: rgb(var(--color-text-muted));
-  font-size: 0.75rem;
-  line-height: 1;
-}
-.gosidian-diagram__button:hover,
-.gosidian-diagram__button:focus-visible {
-  color: rgb(var(--color-text));
-  border-color: rgb(var(--color-accent));
-}
-.gosidian-diagram__code {
-  margin: 0;
-  padding: 0.75rem;
-  overflow: auto;
-  border: 1px solid rgb(var(--color-border));
-  border-radius: 0.375rem;
-  background: rgb(var(--color-bg-elevated));
-  font-family: ui-monospace, monospace;
-  font-size: 0.8125rem;
-  white-space: pre;
-}
-.gosidian-diagram__status {
-  margin: 0.25rem 0;
-  font-size: 0.75rem;
-  color: rgb(var(--color-text-muted));
 }
 .gosidian-diagram__tools .gosidian-diagram__status {
   flex-basis: 100%;

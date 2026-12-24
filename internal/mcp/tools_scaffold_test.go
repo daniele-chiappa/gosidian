@@ -71,7 +71,7 @@ func TestMCP_ProjectScaffold_RAG(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("scaffold: %v %s", err, resultText(t, res))
 	}
-	for _, p := range []string{"docs/pipelines/arrive.md", "docs/pipelines/cut.md", "docs/pipelines/cut-note.md", "docs/pipelines/answer.md", "docs/pipelines/bot.md", "docs/bots/assistant.md"} {
+	for _, p := range []string{"docs/pipelines/arrive.md", "docs/pipelines/cut.md", "docs/pipelines/cut-note.md", "docs/pipelines/cut-versions.md", "docs/pipelines/answer.md", "docs/pipelines/bot.md", "docs/bots/assistant.md"} {
 		n, err := s.vault.Load(p)
 		if err != nil {
 			t.Fatalf("%s: %v", p, err)
@@ -82,7 +82,7 @@ func TestMCP_ProjectScaffold_RAG(t *testing.T) {
 		}
 	}
 	n, _ := s.vault.Load("docs/pipelines/answer.md")
-	if !strings.Contains(string(n.Content), `query: "{{ trigger.question }}"`) {
+	if !strings.Contains(string(n.Content), `question: "{{ trigger.question }}"`) {
 		t.Error("an expression of a pipeline was changed")
 	}
 }

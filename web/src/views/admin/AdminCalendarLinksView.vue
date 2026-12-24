@@ -6,21 +6,19 @@
  * calendar's catalogue.
  */
 import { useI18n } from 'vue-i18n'
-import { inject, onMounted, ref } from 'vue'
-import { useWindowsStore, type OpenSpec } from 'plancia'
+import { onMounted, ref } from 'vue'
 import { adminCalendarLinks, revokeCalendarLink, type AdminCalendarLink } from '@/api/calendarLinks'
 import { errorText } from '@/api/errors'
 import { confirmAction } from '@/composables/useConfirm'
 import { useExtraCatalog } from '@/composables/useExtraCatalog'
-import { planciaKey, base } from '@/composables/planciaKey'
+import { noteWindow, useOpenWindow } from '@/composables/planciaKey'
 import ScrollRegion from '@/components/primitives/ScrollRegion.vue'
 import DateTime from '@/components/primitives/DateTime.vue'
 import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 
 const { t } = useI18n()
 const { ready } = useExtraCatalog('calendar')
-const store = useWindowsStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
+const openWindow = useOpenWindow()
 
 const enabled = ref(true)
 const links = ref<AdminCalendarLink[]>([])
@@ -50,7 +48,7 @@ async function revoke(l: AdminCalendarLink) {
 }
 
 function openNote(path: string) {
-  openWindow({ type: 'note', key: planciaKey('note', path), title: base(path), props: { path } })
+  openWindow(noteWindow(path))
 }
 
 onMounted(load)

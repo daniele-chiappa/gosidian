@@ -174,6 +174,23 @@ func (s *SpaTokenStore) reloadIfStale() {
 	}
 }
 
+// lock starts a change: the file's lock among processes, then s.mu, then the
+// file read again when it is no longer the one held (BUG-176). A change
+// the CLI made between the reload and the save was lost. The file's lock comes
+// first, so what only reads never waits for another process.
+func (s *SpaTokenStore) lock() (unlock func(), err error) {
+	release, err := statefile.Lock(s.path)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.reloadIfStale()
+	return func() {
+		s.mu.Unlock()
+		release()
+	}, nil
+}
+
 func (s *SpaTokenStore) save() error {
 	data, err := json.MarshalIndent(spaTokenFile{Tokens: s.tokens}, "", "  ")
 	if err != nil {
@@ -200,8 +217,11 @@ func (s *SpaTokenStore) Create(userID, userAgent string) (plaintext string, tok 
 	}
 	plaintext = spaTokenPrefix + base64.RawURLEncoding.EncodeToString(raw[:])
 	hash := tokenHash(plaintext)
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock, err := s.lock()
+	if err != nil {
+		return "", SpaToken{}, err
+	}
+	defer unlock()
 	// The lifetimes under the lock, which SetTTL takes.
 	now := time.Now().UTC()
 	hard := now.Add(s.hardTTL)
@@ -215,7 +235,6 @@ func (s *SpaTokenStore) Create(userID, userAgent string) (plaintext string, tok 
 		HardExpiry: hard,
 		LastSeenAt: now,
 	}
-	s.reloadIfStale()
 	s.tokens = append(s.tokens, tok)
 	if err := s.save(); err != nil {
 		// Not kept: nobody holds its plaintext.
@@ -281,9 +300,11 @@ func (s *SpaTokenStore) Check(plaintext string) (*SpaToken, error) {
 // (refresh keeps the same token value; only metadata updates).
 func (s *SpaTokenStore) Refresh(plaintext string) (*SpaToken, error) {
 	hash := tokenHash(plaintext)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	now := time.Now().UTC()
 	for i := range s.tokens {
 		if s.tokens[i].Hash != hash {
@@ -341,7 +362,10 @@ func (s *SpaTokenStore) RevokeByHash(hash string) error {
 // count revoked. Mirrors the cascade used by auth.Store on user
 // disable.
 func (s *SpaTokenStore) RevokeByUser(userID string) int {
-	revoked, _ := s.remove(func(t SpaToken) bool { return t.UserID == userID })
+	revoked, err := s.remove(func(t SpaToken) bool { return t.UserID == userID })
+	if err != nil {
+		log.Printf("auth: revoking the sessions of user %s: %v", userID, err)
+	}
 	return revoked
 }
 
@@ -350,7 +374,10 @@ func (s *SpaTokenStore) RevokeByUser(userID string) int {
 // its password (IMP-063). Returns the count revoked.
 func (s *SpaTokenStore) RevokeByUserExcept(userID, keep string) int {
 	keepHash := tokenHash(keep)
-	revoked, _ := s.remove(func(t SpaToken) bool { return t.UserID == userID && t.Hash != keepHash })
+	revoked, err := s.remove(func(t SpaToken) bool { return t.UserID == userID && t.Hash != keepHash })
+	if err != nil {
+		log.Printf("auth: revoking the other sessions of user %s: %v", userID, err)
+	}
 	return revoked
 }
 
@@ -365,9 +392,11 @@ func (s *SpaTokenStore) PruneExpired() error {
 // remove drops the sessions drop picks and saves when it dropped any: how
 // many, and the save's error.
 func (s *SpaTokenStore) remove(drop func(SpaToken) bool) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reloadIfStale()
+	unlock, err := s.lock()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	n := len(s.tokens)
 	s.tokens = slices.DeleteFunc(s.tokens, drop)
 	if removed := n - len(s.tokens); removed > 0 {

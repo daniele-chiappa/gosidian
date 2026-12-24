@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createOfficeBridge, OFFICE_BRIDGE, openable, type OfficeBridgeDeps } from '@/composables/officeBridge'
+import { createOfficeBridge, OFFICE_BRIDGE, type OfficeBridgeDeps } from '@/composables/officeBridge'
+import { openable } from '@/composables/frameBridge'
 
 // The window's side of the bridge office/1 (IMP-233): the office's page in
 // the frame says ready and asks; the window reads the team with the API and
@@ -53,7 +54,8 @@ describe('the bridge office/1', () => {
     expect(bridge.handle({ data: { bridge: 'layout/2', type: 'ready' }, origin: ORIGIN, source: frame })).toBe(false)
     expect(bridge.handle({ data: 'ready', origin: ORIGIN, source: frame })).toBe(false)
     await settle()
-    expect(bridge.ready).toBe(false)
+    // Not ready yet: a refresh of the window's own reads nothing either.
+    await bridge.refresh()
     expect(deps.read).not.toHaveBeenCalled()
   })
 

@@ -1,0 +1,27 @@
+{
+  "pipeline": {
+    "exits": "Salidas",
+    "exit_case": "Caso {n}",
+    "exit_fallback": "Cuando ningún caso es verdadero",
+    "exit_taken": "tomada en esta ejecución",
+    "exit_name": "Nombre de la salida",
+    "exit_when": "Condición",
+    "exit_up": "Probar antes",
+    "exit_down": "Probar después",
+    "exit_remove": "Quitar la salida",
+    "exit_in_use": "Hay nodos que parten de esta salida: sepáralos primero",
+    "exit_leads": "Lleva a",
+    "exit_ends": "nada: la ejecución termina ahí",
+    "exit_to": "Elige un nodo",
+    "exit_connect": "Unir",
+    "add_exit": "Añadir una salida",
+    "add_fallback": "Añadir la salida predeterminada",
+    "exits_hint": "El primer caso verdadero da la salida; los nodos de las demás se omiten.",
+    "took": "salida tomada: {exit}",
+    "skipped": {
+      "exit": "{choice} tomó la salida {taken}, este nodo parte de {after}",
+      "after": "todo lo que espera se omitió: {after}",
+      "condition": "omitido por su propia condición (when o unless)"
+    }
+  }
+}

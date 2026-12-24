@@ -7,7 +7,7 @@
  *  show on their entries; the project's admin names them there and chooses
  *  the valid one (IMP-201). */
 import { useI18n } from 'vue-i18n'
-import { onMounted, ref, watch, computed, inject, nextTick } from 'vue'
+import { onMounted, ref, watch, computed, nextTick } from 'vue'
 import {
   clearValidVersion,
   getHistory,
@@ -21,8 +21,7 @@ import {
   type Version,
   type Versions,
 } from '@/api/history'
-import { useWindowsStore, type OpenSpec } from 'plancia'
-import { planciaKey, base } from '@/composables/planciaKey'
+import { noteWindow, useOpenWindow } from '@/composables/planciaKey'
 import { errorText } from '@/api/errors'
 import { formatDateTime } from '@/api/format'
 import { useAccessStore } from '@/stores/access'
@@ -39,8 +38,7 @@ const { t } = useI18n()
 // it opens under its entry, again at each ask.
 const props = defineProps<{ path: string; sha?: string; shaAt?: number }>()
 
-const store = useWindowsStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
+const openWindow = useOpenWindow()
 const access = useAccessStore()
 
 const root = ref<HTMLElement | null>(null)
@@ -163,13 +161,14 @@ async function restore() {
   }
 }
 
-/** One change of the named versions at a time: its error stays in the panel. */
-async function change(run: () => Promise<void>, failed: string) {
+/** One change of the named versions at a time: its error stays in the panel.
+ *  A pin is a commit of the note, so the history is read again; a name is not. */
+async function change(run: () => Promise<void>, failed: string, reread = load) {
   changing.value = true
   versionsError.value = null
   try {
     await run()
-    await load()
+    await reread()
   } catch (e) {
     versionsError.value = errorText(e, t, failed)
   } finally {
@@ -184,7 +183,7 @@ function nameVersion(sha: string) {
     await tagVersion(path.value, name, sha)
     label.value = ''
     announce(t('history.tag_done', { label: name }))
-  }, t('history.tag_failed'))
+  }, t('history.tag_failed'), loadVersions)
 }
 
 async function makeValid(tag: NoteTag) {
@@ -233,12 +232,7 @@ const LINE_CLASS: Record<DiffLine['kind'], string> = {
 const MARK: Record<DiffLine['kind'], string> = { hunk: '', same: ' ', removed: '−', added: '+', note: '' }
 
 function openNote() {
-  openWindow({
-    type: 'note',
-    key: planciaKey('note', path.value),
-    title: base(path.value),
-    props: { path: path.value },
-  })
+  openWindow(noteWindow(path.value))
 }
 
 function showAsked() {

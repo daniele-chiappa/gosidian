@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gosidian/gosidian/internal/infolder"
+	"github.com/gosidian/gosidian/internal/statefile"
 )
 
 // FileName is the file of the accepted manifests, in the state dir.
@@ -130,8 +131,15 @@ func (s *store) set(name string, a *Accepted) error {
 	})
 }
 
-// update changes the file with change, which may refuse.
+// update changes the file with change, which may refuse. It holds the
+// file's lock from the read to the rename: the CLI and the server, or two
+// commands at once, keep each other's changes (BUG-174).
 func (s *store) update(change func(*acceptedFile) error) error {
+	unlock, err := statefile.Lock(s.path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur, err := readAccepted(s.path)

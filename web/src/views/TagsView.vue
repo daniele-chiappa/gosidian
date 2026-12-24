@@ -3,10 +3,9 @@
  *  state (initialised from the `tag` window prop); picking a tag on the left
  *  browses within this window, picking a note opens it as a sibling window. */
 import { useI18n } from 'vue-i18n'
-import { onMounted, ref, watch, inject } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { listTags, notesByTag, type TagCount, type NoteSummary } from '@/api/tags'
-import { useWindowsStore, type OpenSpec } from 'plancia'
-import { planciaKey } from '@/composables/planciaKey'
+import { noteWindow, useOpenWindow } from '@/composables/planciaKey'
 import { errorText } from '@/api/errors'
 import ErrorMessage from '@/components/primitives/ErrorMessage.vue'
 
@@ -14,8 +13,7 @@ const { t } = useI18n()
 
 const props = defineProps<{ tag?: string }>()
 
-const store = useWindowsStore()
-const openWindow = inject<(spec: OpenSpec) => string>('openWindow', (s) => store.open(s))
+const openWindow = useOpenWindow()
 
 const tags = ref<TagCount[]>([])
 const notes = ref<NoteSummary[]>([])
@@ -58,12 +56,7 @@ async function loadNotes(tag: string) {
 }
 
 function openNote(n: NoteSummary) {
-  openWindow({
-    type: 'note',
-    key: planciaKey('note', n.path),
-    title: n.title || n.path,
-    props: { path: n.path },
-  })
+  openWindow(noteWindow(n.path, n.title || n.path))
 }
 
 onMounted(async () => {

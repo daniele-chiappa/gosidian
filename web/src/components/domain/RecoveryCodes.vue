@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useCopied } from '@/composables/useCopied'
 
 // One-time display of a freshly minted set of recovery codes (after enrolment
 // or a regeneration). The server keeps only hashes, so this is the user's only
@@ -8,17 +8,8 @@ import { useI18n } from 'vue-i18n'
 const props = defineProps<{ codes: string[] }>()
 const emit = defineEmits<{ done: [] }>()
 const { t } = useI18n()
-const copied = ref(false)
-
-async function copyAll() {
-  try {
-    await navigator.clipboard.writeText(props.codes.join('\n'))
-    copied.value = true
-    setTimeout(() => (copied.value = false), 1500)
-  } catch {
-    /* clipboard blocked (e.g. insecure context) — the codes are on screen anyway */
-  }
-}
+// With the clipboard closed the codes are on screen anyway.
+const { copied, copy } = useCopied()
 </script>
 
 <template>
@@ -34,7 +25,7 @@ async function copyAll() {
       <button
         type="button"
         class="h-control rounded border border-border px-3 text-sm hover:bg-surface-hover"
-        @click="copyAll"
+        @click="copy(codes.join('\n'))"
       >
         {{ copied ? t('totp.recovery_copied') : t('totp.recovery_copy') }}
       </button>

@@ -1,4 +1,5 @@
 import client from './client'
+import { encodePath } from './paths'
 import type { OfficeEditAnswer, OfficeEditBody } from '@/composables/officeBridge'
 
 /** What the steps of a team's runs spent today (IMP-195). */
@@ -46,13 +47,13 @@ export interface FleetTeamView {
 }
 
 export async function getFleetTeam(path: string): Promise<FleetTeamView> {
-  const { data } = await client.get<FleetTeamView>(`/fleet/teams/${path.split('/').map(encodeURIComponent).join('/')}`)
+  const { data } = await client.get<FleetTeamView>(`/fleet/teams/${encodePath(path)}`)
   return data
 }
 
 /** POST /api/v1/fleet/teams/{path}: a draft of the office's map (IMP-233,
  *  phase C), checked, or written when save. */
 export async function editFleetTeam(path: string, body: OfficeEditBody): Promise<OfficeEditAnswer> {
-  const { data } = await client.post<OfficeEditAnswer>(`/fleet/teams/${path.split('/').map(encodeURIComponent).join('/')}`, body)
+  const { data } = await client.post<OfficeEditAnswer>(`/fleet/teams/${encodePath(path)}`, body)
   return data
 }
