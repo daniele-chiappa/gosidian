@@ -169,7 +169,16 @@ type queryPart struct {
 // are inert) and prefix-matched, and when it has indexed inflections
 // outside its own prefix, those too, exactly: "retry" → ("retry"* OR
 // "retries" OR "retried"). A search ANDs them (joinParts).
-func (i *Index) queryParts(q string) []queryPart {
+//
+// For the reader of text (nil, of the whole vault) the inflections are all
+// those of the vocabulary, not the ones among its first maxCandidates words:
+// which come first depends on notes it does not read. One that is in none of
+// its notes changes nothing of its search.
+func (i *Index) queryParts(q string, text *readerText) []queryPart {
+	most := maxCandidates
+	if text != nil {
+		most = -1
+	}
 	var parts []queryPart
 	for _, t := range strings.Fields(q) {
 		t = strings.ReplaceAll(t, `"`, ``)
@@ -180,7 +189,7 @@ func (i *Index) queryParts(q string) []queryPart {
 			continue
 		}
 		part := `"` + t + `"*`
-		forms := i.inflections(t)
+		forms := i.inflections(t, most)
 		if len(forms) > 0 {
 			part = `(` + part + ` OR "` + strings.Join(forms, `" OR "`) + `")`
 		}
@@ -203,8 +212,8 @@ func joinParts(parts []queryPart, op string) string {
 // not already matched by word as a prefix. Candidates come from the index
 // vocabulary under the common prefix of word and its stem, and each is kept
 // only when its own stem is the same: "retry" reaches "retries", never
-// "retrieval".
-func (i *Index) inflections(word string) []string {
+// "retrieval". At most that many words are candidates (-1, all).
+func (i *Index) inflections(word string, most int) []string {
 	folded := foldWord(word)
 	st := i.stems.stem(word)
 	if len(st) < minStemLen || st == folded {
@@ -215,7 +224,7 @@ func (i *Index) inflections(word string) []string {
 		return nil
 	}
 	rows, err := prepDB{i.stmts}.Query(`SELECT term FROM notes_vocab WHERE term >= ? AND term < ? LIMIT ?`,
-		prefix, prefix+"￿", maxCandidates)
+		prefix, prefix+"￿", most)
 	if err != nil {
 		return nil
 	}

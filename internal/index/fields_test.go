@@ -211,6 +211,45 @@ func TestQuery_ScopeSortLimitFields(t *testing.T) {
 	}
 }
 
+// The total is of every match whatever the page: short, full, the last one or
+// past the end.
+func TestQuery_TotalOfAnyPage(t *testing.T) {
+	idx := seedQuery(t)
+	for limit := 1; limit <= 6; limit++ {
+		for offset := 0; offset <= 6; offset++ {
+			hits, total, err := idx.Query(QueryOptions{Exclude: []string{"hidden"}, Sort: "path", Limit: limit, Offset: offset})
+			if err != nil || total != 5 || len(hits) != min(limit, max(5-offset, 0)) {
+				t.Errorf("limit %d, offset %d: %d notes of %d, %v", limit, offset, len(hits), total, err)
+			}
+		}
+	}
+	if hits, total, err := idx.Query(QueryOptions{Projects: []string{"nope"}, Offset: 2}); err != nil || total != 0 || hits != nil {
+		t.Errorf("no note, past the end: %v %d %v", hits, total, err)
+	}
+}
+
+// QueryAll gives what one query without a limit would, across its pages.
+func TestQueryAll(t *testing.T) {
+	idx := seedQuery(t)
+	defer func(n int) { queryAllPage = n }(queryAllPage)
+	opts := QueryOptions{Exclude: []string{"hidden"}, Sort: "path", Fields: []string{"status"}, Limit: 1, Offset: 3}
+	want, total, err := idx.Query(QueryOptions{Exclude: opts.Exclude, Sort: opts.Sort, Fields: opts.Fields, Limit: 100})
+	if err != nil || total != 5 {
+		t.Fatalf("%d notes: %v", total, err)
+	}
+	for queryAllPage = 1; queryAllPage <= 6; queryAllPage++ {
+		if got, err := idx.QueryAll(opts); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("pages of %d: %v %v, want %v", queryAllPage, got, err, want)
+		}
+	}
+	if got, err := idx.QueryAll(QueryOptions{Projects: []string{"nope"}}); err != nil || got != nil {
+		t.Errorf("no note: %v %v", got, err)
+	}
+	if _, err := idx.QueryAll(QueryOptions{Where: []FieldCond{cond("status", "like", "x")}}); !errors.Is(err, ErrBadQuery) {
+		t.Errorf("a bad condition: %v", err)
+	}
+}
+
 func TestQuery_ListsStayLists(t *testing.T) {
 	idx := seedQuery(t)
 	hits, _, err := idx.Query(QueryOptions{Where: []FieldCond{cond("implements_imp", "exists")}, Fields: []string{"implements_imp", "status"}})
@@ -535,7 +574,7 @@ func TestQueryPlan_EqFromValueIndex(t *testing.T) {
 		{Field: "type", Op: OpIn, Values: []string{"database", "table"}},
 	} {
 		where, args := scopeClause([]string{"p"}, nil)
-		sqlc, cargs, err := condSQL(c, nil)
+		sqlc, cargs, err := condSQL(c, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

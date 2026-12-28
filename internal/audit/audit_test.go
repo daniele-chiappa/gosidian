@@ -257,6 +257,73 @@ func TestLog_OnWriteAndEach(t *testing.T) {
 	}
 }
 
+// EachAfter goes on from where a read ended, as long as the log still begins
+// with what was read; a last line without its newline is read, but the next
+// read does not start after it.
+func TestLog_EachAfter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	l, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(s), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(m Mark) (string, Mark, bool) {
+		t.Helper()
+		var got []string
+		next, ok, err := l.EachAfter(m, func(e Entry) { got = append(got, e.Path) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(got, ","), next, ok
+	}
+	a, b, c := `{"path":"a"}`+"\n", "not json\n"+`{"path":"b"}`+"\r\n", `{"path":"c"}`
+	if got, next, ok := read(Mark{}); got != "" || next != (Mark{}) || !ok {
+		t.Errorf("a missing log: %q %+v %v", got, next, ok)
+	}
+	put(a)
+	got, first, ok := read(Mark{})
+	if got != "a" || first.Size != int64(len(a)) || !ok {
+		t.Fatalf("the first read: %q %+v %v", got, first, ok)
+	}
+	if got, next, ok := read(first); got != "" || next != first || !ok {
+		t.Errorf("nothing new: %q %+v %v", got, next, ok)
+	}
+	put(a + b)
+	got, second, ok := read(first)
+	if got != "b" || !ok {
+		t.Errorf("a line more: %q %v", got, ok)
+	}
+	if _, whole, _ := read(Mark{}); whole != second {
+		t.Errorf("read in two parts it ends at %+v, in one at %+v", second, whole)
+	}
+	put(a + b + c)
+	if got, next, ok := read(second); got != "c" || next != (Mark{}) || !ok {
+		t.Errorf("a line without its newline: %q %+v %v", got, next, ok)
+	}
+	for name, log := range map[string]string{
+		"edited":   strings.Replace(a, "a", "x", 1) + b,
+		"cut":      a + b[:4],
+		"rotated":  "",
+		"replaced": c + "\n" + a + b + c + "\n",
+	} {
+		put(log)
+		if got, next, ok := read(second); got != "" || next != (Mark{}) || ok {
+			t.Errorf("%s: %q %+v %v, want it not to go on", name, got, next, ok)
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := read(second); ok {
+		t.Error("gone: it goes on")
+	}
+}
+
 func must(b []byte, err error) []byte {
 	if err != nil {
 		panic(err)

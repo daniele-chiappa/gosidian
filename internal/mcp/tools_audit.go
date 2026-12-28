@@ -25,7 +25,7 @@ func (s *Server) registerAuditTools() {
 		mcp.WithString("actor", mcp.Description("Exact match on actor (token name, possibly suffixed with @<correlation_id> for MCP sessions).")),
 		mcp.WithString("action", mcp.Description("The action, one of: create, update, append, delete, rename, restore, create_project, delete_project, rename_project, upload_attachment, delete_attachment, ingest_package, pipeline_run, pipeline_resume, pipeline_cancel, plugin_call.")),
 		mcp.WithString("path_prefix", mcp.Description("Prefix match on the vault-relative path. Scoped tokens always prepend their project.")),
-		mcp.WithString("source", mcp.Description("Filter by source: 'http' (web UI), 'mcp' (agent), 'automation' (the automations of a database note) or 'pipeline' (a pipeline run). Empty = all.")),
+		mcp.WithString("source", mcp.Description("Filter by source: 'http' (web UI), 'mcp' (agent), 'automation' (the automations of a database note), 'pipeline' (a pipeline run) or 'cli' (the owner's command line). Empty = all.")),
 		mcp.WithNumber("limit", mcp.Description("Max entries to return (default 50, max 500).")),
 	), s.handleAuditTail)
 }
@@ -68,9 +68,9 @@ func (s *Server) handleAuditTail(ctx context.Context, req mcp.CallToolRequest) (
 	}
 	if raw := strings.TrimSpace(req.GetString("source", "")); raw != "" {
 		switch audit.Source(raw) {
-		case audit.SourceHTTP, audit.SourceMCP, audit.SourceAutomation, audit.SourcePipeline:
+		case audit.SourceHTTP, audit.SourceMCP, audit.SourceAutomation, audit.SourcePipeline, audit.SourceCLI:
 		default:
-			return mcp.NewToolResultErrorf("unknown source %q (expected 'http', 'mcp', 'automation' or 'pipeline')", raw), nil
+			return mcp.NewToolResultErrorf("unknown source %q (expected 'http', 'mcp', 'automation', 'pipeline' or 'cli')", raw), nil
 		}
 		opts.Source = audit.Source(raw)
 	}

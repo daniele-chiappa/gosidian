@@ -223,7 +223,7 @@ describe('PipelineWindow (IMP-169, F4)', () => {
       () => expect(shown(w).problems).toEqual(['node a: unknown node type x.y']),
       { timeout: 3000 },
     )
-    expect(checkPipeline).toHaveBeenLastCalledWith(`${BLOCK}# edited\n`)
+    expect(checkPipeline).toHaveBeenLastCalledWith(`${BLOCK}# edited\n`, PATH)
   })
 
   it('says when the note has no pipeline block', async () => {
@@ -289,6 +289,50 @@ describe('PipelineWindow (IMP-169, F4)', () => {
       timeout: 3000,
     })
     expect(w.find('[data-run-cancel]').exists()).toBe(false)
+  })
+
+  it('stays on the run just started when an older list of runs comes after it', async () => {
+    const old = brief({ id: 'r1' })
+    vi.mocked(listRuns).mockResolvedValue([old])
+    vi.mocked(getRun).mockImplementation(async (id: string) => detail(brief({ id, status: id === 'r2' ? 'running' : 'done' })))
+    const { w } = await mountWindow()
+    // The event of another run asks for the list just before the start.
+    let late: (r: RunBrief[]) => void = () => {}
+    vi.mocked(listRuns).mockReturnValueOnce(new Promise((r) => (late = r)))
+    const asked = vi.mocked(listRuns).mock.calls.length
+    handlers.job!({ pipeline: PATH })
+    await vi.waitFor(() => expect(vi.mocked(listRuns).mock.calls.length).toBe(asked + 1), { timeout: 3000 })
+    vi.mocked(startRun).mockResolvedValue(brief({ id: 'r2', status: 'queued' }))
+    vi.mocked(listRuns).mockResolvedValue([brief({ id: 'r2', status: 'running' }), old])
+    await w.find('[data-run-start]').trigger('click')
+    await w.find('[data-run-go]').trigger('click')
+    await settle()
+    expect(shown(w).run).toMatchObject({ id: 'r2' })
+    late([old])
+    await settle()
+    expect(shown(w).run).toMatchObject({ id: 'r2' })
+  })
+
+  it('goes to the run just started when a newer list of runs comes first', async () => {
+    const old = brief({ id: 'r1' })
+    vi.mocked(listRuns).mockResolvedValue([old])
+    vi.mocked(getRun).mockImplementation(async (id: string) => detail(brief({ id, status: id === 'r2' ? 'running' : 'done' })))
+    const { w } = await mountWindow()
+    vi.mocked(startRun).mockResolvedValue(brief({ id: 'r2', status: 'queued' }))
+    // The start's own list is slow; the one its event asks for comes first.
+    let late: (r: RunBrief[]) => void = () => {}
+    vi.mocked(listRuns).mockReturnValueOnce(new Promise((r) => (late = r)))
+    await w.find('[data-run-start]').trigger('click')
+    await w.find('[data-run-go]').trigger('click')
+    await settle()
+    const now = [brief({ id: 'r2', status: 'running' }), old]
+    vi.mocked(listRuns).mockResolvedValue(now)
+    handlers.job!({ pipeline: PATH })
+    await new Promise((r) => setTimeout(r, 400))
+    await settle()
+    late(now)
+    await settle()
+    expect(shown(w).run).toMatchObject({ id: 'r2' })
   })
 
   it('does not start a run of a pipeline not saved yet', async () => {

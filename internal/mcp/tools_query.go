@@ -99,7 +99,7 @@ func (s *Server) handleQuery(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	}
 	filter := buildProjectsFilter(requested, tok.ProjectList())
 	hidden := s.hiddenProjects()
-	opts := index.QueryOptions{Exclude: hidden, Folders: from, Where: where, Limit: limit, Fields: fields}
+	opts := index.QueryOptions{Exclude: hidden, Folders: from, Where: where, Limit: limit, Fields: fields, View: s.readerView(tok)}
 	opts.SetSortKeys(keys)
 	if filter.active {
 		opts.Projects = append([]string{}, filter.allowed...) // non-nil: empty matches nothing

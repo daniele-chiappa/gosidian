@@ -7,8 +7,11 @@ package insights
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/smtp"
 	"sort"
 	"strings"
@@ -36,6 +39,11 @@ type DigestConfig struct {
 	SMTP        SMTPConfig
 }
 
+// emailTimeout bounds the sending of a digest's email, from the connection
+// to the server's last word: a server that says nothing would hold the
+// digests that follow.
+const emailTimeout = time.Minute
+
 // Digester compiles pending insights into a dated digest note and, when SMTP
 // is configured, emails it.
 type Digester struct {
@@ -43,6 +51,8 @@ type Digester struct {
 	index  *index.Index
 	cfg    DigestConfig
 	logger *slog.Logger
+
+	emailTimeout time.Duration
 }
 
 // New builds a Digester. An empty project defaults to "insights"; a nil
@@ -54,7 +64,7 @@ func New(v *vault.Vault, idx *index.Index, cfg DigestConfig, logger *slog.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Digester{vault: v, index: idx, cfg: cfg, logger: logger}
+	return &Digester{vault: v, index: idx, cfg: cfg, logger: logger, emailTimeout: emailTimeout}
 }
 
 // pending returns the insights with status:pending in the project
@@ -158,7 +168,54 @@ func (d *Digester) email(count int, notePath string) error {
 		"Content-Type: text/plain; charset=utf-8\r\n" +
 		"\r\n" +
 		fmt.Sprintf("%d pending insight(s) await triage in the '%s' project.\nSee the digest note: %s\n", count, d.cfg.Project, notePath)
-	return smtp.SendMail(addr, auth, from, []string{d.cfg.NotifyEmail}, []byte(msg))
+	return sendMail(addr, s.Host, auth, from, d.cfg.NotifyEmail, []byte(msg), d.emailTimeout)
+}
+
+// sendMail is smtp.SendMail with a deadline, which that has not.
+func sendMail(addr, host string, auth smtp.Auth, from, to string, msg []byte, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	conn, err := (&net.Dialer{Deadline: deadline}).Dial("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	c, err := smtp.NewClient(conn, host)
+	if err != nil {
+		return err
+	}
+	if ok, _ := c.Extension("STARTTLS"); ok {
+		if err := c.StartTLS(&tls.Config{ServerName: host}); err != nil {
+			return err
+		}
+	}
+	if auth != nil {
+		if ok, _ := c.Extension("AUTH"); !ok {
+			return errors.New("smtp: server doesn't support AUTH")
+		}
+		if err := c.Auth(auth); err != nil {
+			return err
+		}
+	}
+	if err := c.Mail(from); err != nil {
+		return err
+	}
+	if err := c.Rcpt(to); err != nil {
+		return err
+	}
+	w, err := c.Data()
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write(msg); err != nil {
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	return c.Quit()
 }
 
 func renderDigest(project, date string, rows []index.NoteRow) string {

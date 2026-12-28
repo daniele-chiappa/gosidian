@@ -18,7 +18,7 @@ func TestIndex_Hubs(t *testing.T) {
 	// orphan.md has no links — must never appear among hubs.
 	upsert(t, idx, "orphan.md", "Orphan", "nothing here")
 
-	hubs, err := idx.Hubs("", 10)
+	hubs, err := idx.Hubs("", 10, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestIndex_Hubs(t *testing.T) {
 	}
 
 	// limit caps the result, keeping the highest-degree first.
-	top, err := idx.Hubs("", 1)
+	top, err := idx.Hubs("", 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestIndex_Hubs_ProjectScoped(t *testing.T) {
 	// (GraphData includeCross=false), so it must not inflate phub's degree.
 	upsert(t, idx, "other/x.md", "X", "[[proj/phub]]")
 
-	hubs, err := idx.Hubs("proj", 10)
+	hubs, err := idx.Hubs("proj", 10, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestIndex_GraphData_CrossDegrees(t *testing.T) {
 	for k := 1; k <= 5; k++ {
 		upsert(t, idx, fmt.Sprintf("other/x%d.md", k), fmt.Sprintf("X%d", k), "leaf")
 	}
-	nodes, edges, err := idx.GraphData("proj", true)
+	nodes, edges, err := idx.GraphData("proj", true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,21 +196,21 @@ func BenchmarkGraph(b *testing.B) {
 	defer idx.Close()
 	b.Run("hubs-project", func(b *testing.B) {
 		for b.Loop() {
-			if _, err := idx.Hubs("q3", 20); err != nil {
+			if _, err := idx.Hubs("q3", 20, nil); err != nil {
 				b.Fatal(err)
 			}
 		}
 	})
 	b.Run("graph-cross", func(b *testing.B) {
 		for b.Loop() {
-			if _, _, err := idx.GraphData("q3", true); err != nil {
+			if _, _, err := idx.GraphData("q3", true, nil); err != nil {
 				b.Fatal(err)
 			}
 		}
 	})
 	b.Run("hubs-vault", func(b *testing.B) {
 		for b.Loop() {
-			if _, err := idx.Hubs("", 20); err != nil {
+			if _, err := idx.Hubs("", 20, nil); err != nil {
 				b.Fatal(err)
 			}
 		}

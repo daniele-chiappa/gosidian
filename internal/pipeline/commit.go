@@ -53,7 +53,15 @@ const commitNotice = "it starts on a commit, and the server's git sync is off: i
 // Infos lists ps with their last run, and the notice of a commit pipeline
 // while git sync makes no commits.
 func (e *Engine) Infos(ps []Pipeline) []Info {
-	out := Infos(ps, e.runner.Store())
+	refs := make([]string, len(ps))
+	for i, p := range ps {
+		refs[i] = p.Path
+	}
+	last, err := e.runner.Store().LastRuns(refs)
+	if err != nil {
+		e.log.Warn("pipeline: the last runs, the list goes without", "err", err)
+	}
+	out := Infos(ps, last)
 	off := e.commits == nil || !e.commits()
 	for i, p := range ps {
 		if off && p.Spec != nil && p.Spec.Trigger.On == TriggerCommit {
@@ -62,6 +70,9 @@ func (e *Engine) Infos(ps []Pipeline) []Info {
 		if p.Spec != nil {
 			out[i].Category = p.Spec.CategoryOf()
 			_, out[i].CategoryRules = e.Category(out[i].Category)
+			if err := p.Spec.CheckSecrets(func(name string) error { return e.CheckSecret(p.Project, name) }); err != nil {
+				out[i].SecretProblem = err.Error()
+			}
 		}
 	}
 	return out

@@ -140,9 +140,15 @@ func inVaultPath(project, p string) string {
 	return root + "/" + p
 }
 
+// inDir is a folder of a project's IN folder, as inVaultPath takes it,
+// relative to the IN folder: "" for its root.
+func inDir(project, dir string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(inVaultPath(project, dir), vault.INRoot(project)), "/")
+}
+
 func (r *Router) listIN(w http.ResponseWriter, req *http.Request, project string) {
 	q := req.URL.Query()
-	dir := strings.TrimPrefix(strings.TrimPrefix(inVaultPath(project, q.Get("dir")), vault.INRoot(project)), "/")
+	dir := inDir(project, q.Get("dir"))
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	query := infolder.Query{
 		Folder: dir, Shallow: q.Get("recursive") != "true",

@@ -49,7 +49,11 @@ func (c fakeConn) Search(r *goldap.SearchRequest) (*goldap.SearchResult, error) 
 	res := &goldap.SearchResult{}
 	for name, dn := range c.d.entries {
 		if strings.Contains(r.Filter, "="+name+")") {
-			res.Entries = append(res.Entries, &goldap.Entry{DN: dn})
+			e := &goldap.Entry{DN: dn}
+			if slices.Contains(r.Attributes, "entryUUID") {
+				e.Attributes = []*goldap.EntryAttribute{{Name: "entryUUID", ByteValues: [][]byte{[]byte(name + "-1")}}}
+			}
+			res.Entries = append(res.Entries, e)
 		}
 	}
 	return res, nil
@@ -84,9 +88,9 @@ func TestRounds_TheSameWhateverTheName(t *testing.T) {
 		want  []string
 		err   bool
 	}{
-		{"a directory's account, its password", func(c *Client) error { return c.Authenticate("alice", "alicepass") }, []string{"dial", "bind " + svc, "search", "close", "dial", alice, "close"}, false},
-		{"a directory's account, a wrong password", func(c *Client) error { return c.Authenticate("alice", "wrong") }, []string{"dial", "bind " + svc, "search", "close", "dial", alice, "close"}, true},
-		{"a name the directory does not have", func(c *Client) error { return c.Authenticate("nobody", "wrong") }, []string{"dial", "bind " + svc, "search", "close", "dial", "bind " + svc, "close"}, true},
+		{"a directory's account, its password", func(c *Client) error { _, err := c.Authenticate("alice", "alicepass"); return err }, []string{"dial", "bind " + svc, "search", "close", "dial", alice, "close"}, false},
+		{"a directory's account, a wrong password", func(c *Client) error { _, err := c.Authenticate("alice", "wrong"); return err }, []string{"dial", "bind " + svc, "search", "close", "dial", alice, "close"}, true},
+		{"a name the directory does not have", func(c *Client) error { _, err := c.Authenticate("nobody", "wrong"); return err }, []string{"dial", "bind " + svc, "search", "close", "dial", "bind " + svc, "close"}, true},
 		{"a local account's decoy, a name the directory has", func(c *Client) error { c.Decoy("alice"); return nil }, []string{"dial", "bind " + svc, "search", "close", "dial", "bind " + svc, "close"}, false},
 		{"a local account's decoy", func(c *Client) error { c.Decoy("owner"); return nil }, []string{"dial", "bind " + svc, "search", "close", "dial", "bind " + svc, "close"}, false},
 	} {
@@ -122,7 +126,7 @@ func TestRounds_ADirectoryAway(t *testing.T) {
 	d := newDir()
 	d.down = true
 	c := client(d, svc)
-	if err := c.Authenticate("alice", "alicepass"); err == nil {
+	if _, err := c.Authenticate("alice", "alicepass"); err == nil {
 		t.Error("a login with the directory away")
 	}
 	c.Decoy("owner")
@@ -209,5 +213,41 @@ func TestEndpoint(t *testing.T) {
 		if _, err := New(Config{URL: raw, UserBaseDN: "dc=x"}); err == nil {
 			t.Errorf("%s accepted", raw)
 		}
+	}
+}
+
+// The identifiers of an entry: what the directory gives for good first,
+// whatever the case of the attribute's name, a binary one in hex, and the
+// DN last, in one spelling.
+func TestEntryIDs(t *testing.T) {
+	attr := func(name, value string) *goldap.EntryAttribute {
+		return &goldap.EntryAttribute{Name: name, ByteValues: [][]byte{[]byte(value)}}
+	}
+	for _, c := range []struct {
+		name  string
+		entry goldap.Entry
+		want  []string
+	}{
+		{"OpenLDAP", goldap.Entry{DN: "uid=Alice, ou=Users,dc=example,dc=org", Attributes: []*goldap.EntryAttribute{attr("entryUUID", "6C3F0E2A-0000-4000-8000-0123456789AB")}},
+			[]string{"entryUUID:6c3f0e2a-0000-4000-8000-0123456789ab", "dn:uid=alice,ou=users,dc=example,dc=org"}},
+		{"Active Directory", goldap.Entry{DN: "CN=Alice Hill,CN=Users,DC=example,DC=org", Attributes: []*goldap.EntryAttribute{attr("objectGUID", "\x01\xff AB")}},
+			[]string{"objectGUID:01ff204142", "dn:cn=alice hill,cn=users,dc=example,dc=org"}},
+		{"another case, and two", goldap.Entry{DN: "uid=a", Attributes: []*goldap.EntryAttribute{attr("nsuniqueid", "9-8"), attr("entryuuid", "7")}},
+			[]string{"entryUUID:7", "nsUniqueId:9-8", "dn:uid=a"}},
+		{"no attribute, or an empty one", goldap.Entry{DN: "uid=a", Attributes: []*goldap.EntryAttribute{attr("entryUUID", " ")}}, []string{"dn:uid=a"}},
+	} {
+		if got := entryIDs(&c.entry); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// A login asks the directory for the identifiers, which it leaves out
+// otherwise, and gives them.
+func TestAuthenticate_GivesTheEntry(t *testing.T) {
+	d := newDir()
+	got, err := client(d, svc).Authenticate("alice", "alicepass")
+	if want := []string{"entryUUID:alice-1", "dn:uid=alice,ou=users,dc=example,dc=org"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("%q, %v, want %q", got, err, want)
 	}
 }

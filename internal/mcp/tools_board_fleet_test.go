@@ -11,6 +11,7 @@ import (
 
 	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/gosidian/gosidian/internal/clock"
+	"github.com/gosidian/gosidian/internal/discussion"
 	"github.com/gosidian/gosidian/internal/fleet"
 	"github.com/gosidian/gosidian/internal/jobs"
 	"github.com/gosidian/gosidian/internal/pipeline"
@@ -215,5 +216,52 @@ func TestBoardFleet_ARunsWritesMoveTheCard(t *testing.T) {
 	}, "task")
 	if err != nil || rev.Column != "Verifica" || rev.Status != fleet.Review || rev.ClaimedBy != "" || rev.Finished != "" {
 		t.Fatalf("to review: %+v %v", rev, err)
+	}
+}
+
+// The agent of a task's run speaks in its team's discussion as the task's
+// role, whatever it names, and in no other team's; what a command writes
+// outside the run's folders is refused before the message.
+func TestDiscussion_ATaskRunSpeaksAsItsRole(t *testing.T) {
+	s, e, _ := boardFleet(t, "wip: {agents: warn}\n")
+	ctx := context.Background()
+	other := strings.ReplaceAll(testFleetTeam, "squadra", "altra")
+	for rel, body := range map[string]string{"p/altra.md": other, "p/discussioni/rag.md": testDiscussion,
+		"p/discussioni/altra.md": strings.Replace(testDiscussion, "team: squadra", "team: altra", 1)} {
+		if res, _ := s.handleCreate(ctx, call(map[string]any{"path": rel, "content": body})); res.IsError {
+			t.Fatal(expectError(t, res))
+		}
+	}
+	runOf := func(role string) context.Context {
+		card := teamCard(t, s, "Per "+role, role, nil)
+		e.TickTasks()
+		id, ok := strings.CutPrefix(taskOf(t, s, card.Path).ClaimedBy, "run-")
+		if !ok {
+			t.Fatalf("the card of %s did not start: %+v", role, taskOf(t, s, card.Path))
+		}
+		return ctxWithToken(&auth.Token{ID: role, Name: "run-" + id + "-w", Kind: auth.KindRun, RunID: id, Projects: []string{"p"},
+			Scopes: []string{auth.ScopeRead, auth.ScopeWrite}, WritePaths: []string{"p/discussioni/rag/", "p/discussioni/altra/"}})
+	}
+	post := func(ctx context.Context, rel, as, text string) *mcplib.CallToolResult {
+		return mustCall(s.handleDiscussion(ctx, call(map[string]any{"path": rel, "action": "post", "as": as, "text": text})))
+	}
+	dev := runOf("dev")
+	var out struct {
+		Message discussion.Message `json:"message"`
+	}
+	decodeResult(t, post(dev, "p/discussioni/rag.md", "capo", "Fatto."), &out)
+	if out.Message.Author != "dev" || out.Message.Level != discussion.LevelMember {
+		t.Errorf("dev's run speaks as %s, level %d", out.Message.Author, out.Message.Level)
+	}
+	if msg := expectError(t, post(dev, "p/discussioni/altra.md", "capo", "Fatto.")); !strings.Contains(msg, "p/squadra.md") {
+		t.Errorf("in another team's discussion: %s", msg)
+	}
+	capo := runOf("capo")
+	if msg := expectError(t, post(capo, "p/discussioni/rag.md", "", "/decide Due archivi.")); !strings.Contains(msg, "this token writes only in") {
+		t.Errorf("a decision, written outside the run's folders: %s", msg)
+	}
+	page := discussionCall(t, s, ctx, map[string]any{"path": "p/discussioni/rag.md"})
+	if len(page.Messages) != 1 {
+		t.Errorf("messages: %+v", page.Messages)
 	}
 }

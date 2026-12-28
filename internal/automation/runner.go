@@ -46,24 +46,32 @@ func (e *Engine) SetRunner(r *jobs.Runner) {
 }
 
 // queue submits the action of r on the runner and marks its keys as
-// pending in rs, so that the next ticks do not fire them again.
+// pending in rs, so that the next ticks do not fire them again. The mark is
+// saved before the run is stored: a server that stops in between leaves a
+// run that is not there, which reconcile frees, and never a run no rule
+// knows of, whose action would be done twice.
 func (e *Engine) queue(db Database, r Rule, rs *RuleState, in actionInput, run Run, fail func(error) (Run, bool)) (Run, bool) {
 	input, err := json.Marshal(in)
 	if err != nil {
 		return fail(err)
 	}
-	job, _, err := e.runner.Submit(jobs.Run{Kind: Kind, Ref: db.Path, Project: db.Project, Trigger: Kind, Input: input, Actor: Kind},
-		[]jobs.Step{{Name: actionStep}})
-	if err != nil {
-		return fail(fmt.Errorf("queue the action: %w", err))
-	}
+	id := jobs.NewID()
 	if rs.Pending == nil {
 		rs.Pending = map[string]string{}
 	}
 	for _, k := range in.Keys {
-		rs.Pending[k] = job.ID
+		rs.Pending[k] = id
 	}
-	run.Job = job.ID
+	e.save()
+	_, _, err = e.runner.Submit(jobs.Run{ID: id, Kind: Kind, Ref: db.Path, Project: db.Project, Trigger: Kind, Input: input, Actor: Kind},
+		[]jobs.Step{{Name: actionStep}})
+	if err != nil {
+		for _, k := range in.Keys {
+			delete(rs.Pending, k)
+		}
+		return fail(fmt.Errorf("queue the action: %w", err))
+	}
+	run.Job = id
 	return run, true
 }
 
@@ -86,13 +94,19 @@ func (e *Engine) Step(_ context.Context, run jobs.Run, st jobs.Step, _ []jobs.St
 		path, err = e.host.Handoff(db, r, in.Summary, in.Items, in.At)
 	}
 	if err != nil {
-		if st.Attempt < actionAttempts {
-			return jobs.Outcome{Status: jobs.Queued, Error: err.Error(), RetryAt: time.Now().Add(actionBackoff << (st.Attempt - 1))}
-		}
-		return jobs.Outcome{Status: jobs.Failed, Error: err.Error()}
+		return e.Crashed(run, st, err)
 	}
 	out, _ := json.Marshal(map[string]string{"path": path})
 	return jobs.Outcome{Status: jobs.Done, Output: out}
+}
+
+// Crashed is how a try that failed with err ends, one the server went down
+// with as any other (jobs.Executor).
+func (e *Engine) Crashed(_ jobs.Run, st jobs.Step, err error) jobs.Outcome {
+	if st.Attempt < actionAttempts {
+		return jobs.Outcome{Status: jobs.Queued, Error: err.Error(), RetryAt: time.Now().Add(actionBackoff << (st.Attempt - 1))}
+	}
+	return jobs.Outcome{Status: jobs.Failed, Error: err.Error()}
 }
 
 // findRule reads the rule named name of the database note at ref.
@@ -127,8 +141,9 @@ func (e *Engine) Next(_ jobs.Run, steps []jobs.Step) ([]jobs.StepChange, *jobs.R
 
 // Ended records the action's end in its rule's state. The runner calls it
 // on its own goroutine, which a tick holding the state may be waiting on
-// (a Submit): the record waits for the state on another goroutine.
-func (e *Engine) Ended(run jobs.Run, steps []jobs.Step) {
+// (a Submit): the record waits for the state on another goroutine. What a
+// stop loses of it, reconcile finds in the state.
+func (e *Engine) Ended(run jobs.Run, steps []jobs.Step, _ *jobs.Ending) {
 	go func() {
 		e.mu.Lock()
 		defer e.mu.Unlock()

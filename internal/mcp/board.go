@@ -387,7 +387,8 @@ func (s *Server) movePerson(ctx context.Context, actor, rel string, m fleet.Card
 // giving back the cards an agent held past their lease, before b counts
 // its columns: to the top of b's first column of submitted, or failed at
 // the last attempt (closed, in its column if b has one), as the pipelines
-// give back a team's task. The caller holds b's lock.
+// give back a team's task; one that waits for a person stays in its column.
+// The caller holds b's lock.
 func (s *Server) boardCards(ctx context.Context, b fleet.Board, project string) ([]fleet.Task, error) {
 	cards, err := s.fleetTasks(project)
 	if err != nil {
@@ -400,9 +401,13 @@ func (s *Server) boardCards(ctx context.Context, b fleet.Board, project string) 
 		if t.Board != b.Path || !t.LeaseOver(now) {
 			continue
 		}
-		target, err := b.Target(t, "", fleet.AfterLease(t, max))
-		if err != nil {
-			continue // the board lost its columns of submitted: memory_lint says so
+		// A card that waits for a person stays where it is, held by nobody.
+		asks := fleet.AsksPerson(t.Status)
+		target := fleet.Column{Status: t.Status}
+		if !asks {
+			if target, err = b.Target(t, "", fleet.AfterLease(t, max)); err != nil {
+				continue // the board lost its columns of submitted: memory_lint says so
+			}
 		}
 		var in []fleet.Task
 		var ranks []float64
@@ -411,8 +416,8 @@ func (s *Server) boardCards(ctx context.Context, b fleet.Board, project string) 
 				return nil, pipeline.ErrTaskSkip
 			}
 			out, err := fleet.GiveBack(c, content, max, clock.Now())
-			if err != nil {
-				return nil, err
+			if err != nil || asks {
+				return out, err
 			}
 			// Failed at the last attempt, it finished.
 			set, unset := fleet.Dates(c, target.Status, now)

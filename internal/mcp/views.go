@@ -35,6 +35,7 @@ func (s *Server) scopedQuery(tok *auth.Token, o index.QueryOptions) ([]index.Que
 	if filter.active {
 		o.Projects = append([]string{}, filter.allowed...)
 	}
+	o.View = s.readerView(tok)
 	hits, total, err := s.index.Query(o)
 	if err != nil {
 		return nil, 0, 0, err

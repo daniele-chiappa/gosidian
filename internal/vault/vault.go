@@ -546,9 +546,13 @@ func skipVanished(root, path string, err error) error {
 
 // List returns all note paths, in the walk's order (each folder's names
 // sorted).
-func (v *Vault) List() ([]string, error) {
+func (v *Vault) List() ([]string, error) { return v.list(nil) }
+
+// list is List; with shut, it goes on past the folders that cannot be read
+// (walkOpen).
+func (v *Vault) list(shut func(rel string, err error)) ([]string, error) {
 	var out []string
-	err := v.walkFiles(v.Root, v.isNote, func(rel string, _ fs.DirEntry) error {
+	err := v.walkOpen(v.Root, v.isNote, shut, func(rel string, _ fs.DirEntry) error {
 		out = append(out, rel)
 		return nil
 	})
@@ -564,8 +568,24 @@ func (v *Vault) List() ([]string, error) {
 // files (keeping the listings to what Rel can address, ADR-020), and an
 // entry that vanishes meanwhile is skipped.
 func (v *Vault) walkFiles(root string, keep func(d fs.DirEntry) bool, fn func(rel string, d fs.DirEntry) error) error {
+	return v.walkOpen(root, keep, nil, fn)
+}
+
+// walkOpen is walkFiles for a caller that a folder closed to the server
+// must not stop: with shut, a folder below root whose permissions do not
+// let the server list it is told to shut, by its vault-relative slash path,
+// and the walk goes on. Without, it ends the walk with an error, as any
+// other error does: what a listing cannot see must not look removed to a
+// mirror, or unused to the collection of the attachments.
+func (v *Vault) walkOpen(root string, keep func(d fs.DirEntry) bool, shut func(rel string, err error), fn func(rel string, d fs.DirEntry) error) error {
 	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if shut != nil && path != root && errors.Is(err, fs.ErrPermission) {
+				if rel, rerr := filepath.Rel(v.Root, path); rerr == nil {
+					shut(filepath.ToSlash(rel), err)
+					return nil
+				}
+			}
 			return skipVanished(root, path, err)
 		}
 		if d.IsDir() {
@@ -626,6 +646,17 @@ type ScanStats struct {
 	Notes     int // notes on disk
 	Reindexed int // upserted: new, changed, or with a cleared hash
 	Dropped   int // indexed but gone from disk
+	// Shut are the folders and the notes the server's user may not read, in
+	// the order of the walk, folders first. What the index held of them stays.
+	Shut []Shut
+}
+
+// Shut is a folder or a note that the scan could not read for its
+// permissions.
+type Shut struct {
+	Path  string // vault-relative
+	Notes int    // how many of its notes the index keeps
+	Err   error
 }
 
 // ScanInto brings the index in line with the vault; see Scan.
@@ -651,10 +682,17 @@ var scanBatch = 256
 // transaction, the next one is read and extracted on every core
 // (readBatch). The writes keep the order of the paths, so the rows are the
 // ones upserting the notes one by one leaves.
+//
+// A folder or a note closed to the server's user (its permissions) does not
+// end the scan, which ended the start of the server with it (BUG-185): it is
+// in ScanStats.Shut, and the index keeps what it held of it, since nobody
+// removed those notes. The next scan reads it, if it can.
 func (v *Vault) Scan(idx *index.Index) (ScanStats, error) {
 	var st ScanStats
 	v.removeStaleWrites()
-	paths, err := v.List()
+	paths, err := v.list(func(rel string, err error) {
+		st.Shut = append(st.Shut, Shut{Path: rel, Err: err})
+	})
 	if err != nil {
 		return st, err
 	}
@@ -688,6 +726,10 @@ func (v *Vault) Scan(idx *index.Index) (ScanStats, error) {
 		}
 		var changed []index.Extracted
 		for _, s := range batch {
+			if errors.Is(s.err, fs.ErrPermission) {
+				st.Shut = append(st.Shut, Shut{Path: s.path, Err: s.err})
+				continue
+			}
 			if s.err != nil {
 				return st, s.err
 			}
@@ -714,7 +756,7 @@ func (v *Vault) Scan(idx *index.Index) (ScanStats, error) {
 	}
 	st.Notes = len(onDisk)
 	for p := range stamps {
-		if onDisk[p] {
+		if onDisk[p] || keptShut(st.Shut, p) {
 			continue
 		}
 		if err := idx.Delete(p); err != nil {
@@ -737,8 +779,21 @@ func (v *Vault) Scan(idx *index.Index) (ScanStats, error) {
 	return st, nil
 }
 
+// keptShut says whether the indexed note p is one of shut, or in a folder of
+// shut, and counts it there.
+func keptShut(shut []Shut, p string) bool {
+	for i := range shut {
+		if p == shut[i].Path || strings.HasPrefix(p, shut[i].Path+"/") {
+			shut[i].Notes++
+			return true
+		}
+	}
+	return false
+}
+
 // scanned is a note of the scan as readBatch hands it to the writer.
 type scanned struct {
+	path string // as listed, set with err
 	doc  index.NoteDoc
 	held bool            // the index holds this content: at most a Touch
 	gone bool            // no note to index after all: dropped if indexed
@@ -777,7 +832,7 @@ func (v *Vault) readNote(idx *index.Index, p string, stamps map[string]index.Sta
 		return scanned{gone: true}
 	}
 	if err != nil {
-		return scanned{err: fmt.Errorf("load %s: %w", p, err)}
+		return scanned{path: p, err: fmt.Errorf("load %s: %w", p, err)}
 	}
 	s := scanned{doc: toIndexNote(n)}
 	if old, ok := stamps[s.doc.Path]; ok && old.Holds(s.doc) {
@@ -866,7 +921,7 @@ func (v *Vault) ProjectsWhere(keep func(name string) bool) ([]Project, error) {
 // countNotesIn counts the notes List gives under the project dir.
 func (v *Vault) countNotesIn(dir string) int {
 	n := 0
-	_ = v.walkFiles(filepath.Join(v.Root, dir), v.isNote, func(string, fs.DirEntry) error {
+	_ = v.walkOpen(filepath.Join(v.Root, dir), v.isNote, func(string, error) {}, func(string, fs.DirEntry) error {
 		n++
 		return nil
 	})
@@ -1104,6 +1159,13 @@ var wikiLinkRegex = regexp.MustCompile(`\[\[([^\]]+)\]\]`)
 // a note of its own: they take the path of the note they reached, when it is
 // one known lets through (nil, any): written in the note, the path of another
 // told the writer that it is there (BUG-179).
+//
+// The links are the ones that reach the note by the notes known lets through
+// (nil, any), and so is what the new name would reach. Where another note
+// could answer the new name first, whoever may not learn of every note finds
+// the new path written whether one is there or not, or the choice would tell
+// (BUG-183): in a link by name of another project, and in one with a folder,
+// which is read as a path first.
 func (v *Vault) RenameNoteRewriting(idx *index.Index, from, to string, rewrite, known func(path string) bool) ([]string, error) {
 	fromRel, err := v.Rel(from)
 	if err != nil {
@@ -1146,7 +1208,7 @@ func (v *Vault) RenameNoteRewriting(idx *index.Index, from, to string, rewrite, 
 
 	// Find notes that currently link to the source, BEFORE the rename, so we
 	// can rewrite their content. Uses the existing backlinks query.
-	backs, err := idx.Backlinks(fromRel)
+	backs, err := idx.Backlinks(fromRel, &index.View{Knows: known})
 	if err != nil {
 		return nil, fmt.Errorf("lookup backlinks: %w", err)
 	}
@@ -1172,8 +1234,8 @@ func (v *Vault) RenameNoteRewriting(idx *index.Index, from, to string, rewrite, 
 			continue
 		}
 		// The index still has the note under its old path.
-		resolve := func(target string) string { return idx.Resolve(b.Path, target) }
-		newBody := rewriteWikiLinks(note.Content, oldBase, newBase, fromRel, toRel, ownFolder(b.Path), resolve)
+		resolve := func(target string) string { return idx.ResolveVisible(b.Path, target, known) }
+		newBody := rewriteWikiLinks(note.Content, oldBase, newBase, fromRel, toRel, ownFolder(b.Path), known != nil, resolve)
 		if !bytes.Equal(newBody, note.Content) {
 			if err := v.Save(b.Path, newBody); err != nil {
 				return rewritten, fmt.Errorf("rewrite %s: %w", b.Path, err)
@@ -1218,8 +1280,8 @@ func (v *Vault) keepLinks(idx *index.Index, fromRel, toRel string, known func(pa
 		return nil // as a referrer that cannot be read
 	}
 	body := replaceWikiLinks(note.Content, func(base string) string {
-		was := idx.Resolve(fromRel, base)
-		if was == "" || was == fromRel || known != nil && !known(was) || idx.Resolve(toRel, base) == was {
+		was := idx.ResolveVisible(fromRel, base, known)
+		if was == "" || was == fromRel || idx.ResolveVisible(toRel, base, known) == was {
 			return ""
 		}
 		return stripNoteExt(was)
@@ -1235,15 +1297,19 @@ func (v *Vault) keepLinks(idx *index.Index, fromRel, toRel string, known func(pa
 // index's resolution for the note of the body, whose project's folder is
 // own, with the renamed note still under its old path: a link by name that
 // reaches another note stays, and one whose new name another note would
-// answer takes the new path. Targets outside the match set are left
-// untouched.
-func rewriteWikiLinks(body []byte, oldBase, newBase, oldRel, newRel, own string, resolve func(target string) string) []byte {
+// answer takes the new path. partial says that resolve does not know of every
+// note: the new path is then taken wherever one it does not know of could
+// answer. Targets outside the match set are left untouched.
+func rewriteWikiLinks(body []byte, oldBase, newBase, oldRel, newRel, own string, partial bool, resolve func(target string) string) []byte {
 	oldRelNoExt := stripNoteExt(oldRel)
 	newRelNoExt := stripNoteExt(newRel)
 	// byName is the link by name to the renamed note, or its path when the
 	// name is not its own: the project's notes come before the others', and
 	// a path before any name.
 	byName := func(name string) string {
+		if partial && (own != ownFolder(newRel) || strings.Contains(name, "/")) {
+			return newRelNoExt
+		}
 		other := resolve(name)
 		if other == "" || other == oldRel {
 			return name

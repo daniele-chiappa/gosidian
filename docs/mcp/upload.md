@@ -325,7 +325,7 @@ Single multipart field:
 - `file` — the binary payload. The multipart `filename` header
   determines the extension, which must be in the allowlist:
   - **Images**: `.png .jpg .jpeg .gif .webp .svg`
-  - **Documents**: `.pdf .csv .json .txt .zip .docx .xlsx`
+  - **Documents**: `.pdf .csv .json .txt .zip .docx .xlsx .pptx`
 
 ### Example
 

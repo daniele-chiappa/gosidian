@@ -3,6 +3,7 @@ package discussion
 import (
 	"errors"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -239,12 +240,21 @@ func Count(msgs []Message, role string) int {
 }
 
 // Since are the messages a role's agent has not seen: those after its last
-// message in msgs, or all of them when it wrote none.
+// message in msgs, or all of them when it wrote none. A run writes its
+// answer when its agent ends, and what others wrote meanwhile comes before
+// it: then they are those after the message it answered, but for its own.
 func Since(msgs []Message, role string) []Message {
+	own := func(m Message) bool { return !m.Person && !m.System && m.Author == role }
 	for i := len(msgs) - 1; i >= 0; i-- {
-		if !msgs[i].Person && !msgs[i].System && msgs[i].Author == role {
-			return msgs[i+1:]
+		if !own(msgs[i]) {
+			continue
 		}
+		if m := msgs[i]; m.Re != "" && strings.HasPrefix(m.By, "run:") {
+			if j := slices.IndexFunc(msgs[:i], func(x Message) bool { return x.ID == m.Re }); j >= 0 {
+				return slices.DeleteFunc(slices.Clone(msgs[j+1:]), own)
+			}
+		}
+		return msgs[i+1:]
 	}
 	return msgs
 }

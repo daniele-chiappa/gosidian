@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -118,6 +119,7 @@ func TestTaskTools_CreateChecksTheTeam(t *testing.T) {
 		"no role":       {"project": "p", "team": "squadra", "assignee": "ops", "title": "x"},
 		"two levels":    {"project": "p", "team": "squadra", "assignee": "dev", "title": "x", "parent": out.Task.Path},
 		"no dependency": {"project": "p", "team": "squadra", "assignee": "dev", "title": "x", "depends_on": []any{"p/tasks/zz"}},
+		"its objective": {"project": "p", "team": "squadra", "assignee": "dev", "title": "x", "parent": obj, "depends_on": []any{obj}},
 		"no title":      {"project": "p", "team": "squadra", "assignee": "dev"},
 	} {
 		if res := mustCall(s.handleTaskCreate(ctx, call(args))); !res.IsError {
@@ -438,4 +440,140 @@ func TestTaskTools_ListByStateAndDependencies(t *testing.T) {
 		}
 	}
 	resultText(t, mustCall(s.handleTaskClaim(ctx, call(map[string]any{"path": "p/tasks/a.md"}))))
+}
+
+// A task whose agent went silent is taken again by its path, also where no
+// pipeline runs to give it back; at the last attempt it fails.
+func TestTaskTools_AnEndedLeaseLetsAnotherClaim(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	ctx := context.Background()
+	rel := seedFleet(t, s, ctx, fleetTask("submitted", ""))
+	resultText(t, mustCall(s.handleTaskClaim(ctx, call(map[string]any{"path": rel}))))
+	pastLease(t, s, rel, 1)
+	other := ctxWithToken(&auth.Token{ID: "w1", Name: "altro", Projects: []string{"p"}, Scopes: []string{auth.ScopeRead, auth.ScopeWrite}})
+	resultText(t, mustCall(s.handleTaskClaim(other, call(map[string]any{"path": rel}))))
+	task := taskOf(t, s, rel)
+	if task.Status != fleet.Working || task.Attempts != 2 || !strings.HasPrefix(task.ClaimedBy, "altro") || !task.LeaseUntil.After(time.Now()) {
+		t.Fatalf("claimed again: %+v", task)
+	}
+	if note := readNote(t, s, rel); !strings.Contains(note, "without a heartbeat (attempt 1 of 3)") {
+		t.Fatalf("the note:\n%s", note)
+	}
+	resultText(t, mustCall(s.handleTaskUpdate(other, call(map[string]any{"path": rel, "status": "review", "message": "Guarda."}))))
+	pastLease(t, s, rel, 2)
+	if msg := expectError(t, mustCall(s.handleTaskClaim(ctx, call(map[string]any{"path": rel})))); !strings.Contains(msg, "status review") {
+		t.Fatalf("a task that waits for a person: %s", msg)
+	}
+	resultText(t, mustCall(s.handleTaskUpdate(other, call(map[string]any{"path": rel, "status": "working"}))))
+	pastLease(t, s, rel, 3)
+	if msg := expectError(t, mustCall(s.handleTaskClaim(ctx, call(map[string]any{"path": rel})))); !strings.Contains(msg, "attempt 3 of 3") {
+		t.Fatalf("at the last attempt: %s", msg)
+	}
+	if task = taskOf(t, s, rel); task.Status != fleet.Failed || task.ClaimedBy != "" {
+		t.Fatalf("at the last attempt: %+v", task)
+	}
+}
+
+// setStatus writes a task's status as a person does in its note.
+func setStatus(t *testing.T, s *Server, rel, status string, unset ...string) {
+	t.Helper()
+	out, err := fleet.Set([]byte(readNote(t, s, rel)), map[string]any{fleet.KeyStatus: status}, unset...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultText(t, mustCall(s.handleUpdate(context.Background(), call(map[string]any{"path": rel, "content": string(out)}))))
+}
+
+// An agent that asked and went away leaves no holder for the answer to
+// reach: put back to working, another agent takes the task by its path, and
+// memory_tasks says so. A person's own task and an objective that waits for
+// its sub-tasks are nobody's to take.
+func TestTaskTools_AnAnswerWithoutItsHolderIsTakenAgain(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	ctx := context.Background()
+	rel := seedFleet(t, s, ctx, fleetTask("input-required", "attempts: 1\n"))
+	if msg := expectError(t, mustCall(s.handleTaskClaim(ctx, call(map[string]any{"path": rel})))); !strings.Contains(msg, "status input-required, it waits for a person") {
+		t.Fatalf("while a person decides: %s", msg)
+	}
+	setStatus(t, s, rel, fleet.Working)
+	if out := resultText(t, mustCall(s.handleTasks(ctx, call(map[string]any{"project": "p"})))); !strings.Contains(out, "held by nobody") {
+		t.Fatalf("the list says nothing: %s", out)
+	}
+	resultText(t, mustCall(s.handleTaskClaim(ctx, call(map[string]any{"path": rel}))))
+	if task := taskOf(t, s, rel); task.Status != fleet.Working || task.ClaimedBy == "" || task.Attempts != 2 {
+		t.Fatalf("taken again: %+v", task)
+	}
+	setStatus(t, s, rel, fleet.Working, fleet.KeyClaimedBy, fleet.KeyLeaseUntil, fleet.KeyAttempts)
+	if msg := expectError(t, mustCall(s.handleTaskClaim(ctx, call(map[string]any{"path": rel})))); !strings.Contains(msg, "status working") {
+		t.Fatalf("a person's own task: %s", msg)
+	}
+	sub := "---\ntitle: sub\ntype: task\nstatus: submitted\nparent: \"[[" + strings.TrimSuffix(rel, ".md") + "]]\"\n---\n"
+	resultText(t, mustCall(s.handleCreate(ctx, call(map[string]any{"path": "p/tasks/sub.md", "content": sub}))))
+	out, err := fleet.Set([]byte(readNote(t, s, rel)), map[string]any{fleet.KeyAttempts: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultText(t, mustCall(s.handleUpdate(ctx, call(map[string]any{"path": rel, "content": string(out)}))))
+	if msg := expectError(t, mustCall(s.handleTaskClaim(ctx, call(map[string]any{"path": rel})))); !strings.Contains(msg, "status working") {
+		t.Fatalf("an objective: %s", msg)
+	}
+}
+
+// The tasks kept from one listing to the next follow their notes: changed
+// by the server or on disk, taken away, and never changed by a caller.
+func TestFleetTasks_KeptTasksFollowTheirNotes(t *testing.T) {
+	s, _, dir := newTestServer(t)
+	ctx := context.Background()
+	rel := seedFleet(t, s, ctx, fleetTask("submitted", "depends_on: [\"[[p/tasks/b]]\"]\n"))
+	disk := filepath.Join(dir, filepath.FromSlash(rel))
+	read := func() fleet.Task {
+		t.Helper()
+		tasks, err := s.fleetTasks("p")
+		if err != nil || len(tasks) != 1 {
+			t.Fatalf("%d tasks, %v", len(tasks), err)
+		}
+		return tasks[0]
+	}
+	s.vault.SetCacheSize(0)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(disk, old, old); err != nil {
+		t.Fatal(err)
+	}
+	read().DependsOn[0] = "changed by who asked"
+	if s.tasksRead["p"][rel].mod.IsZero() {
+		t.Error("an old note's task is not kept")
+	}
+	if got := read(); got.Status != fleet.Submitted || got.DependsOn[0] != "p/tasks/b.md" {
+		t.Fatalf("read again: %+v", got)
+	}
+	// The same size: its time tells.
+	raw, err := os.ReadFile(disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(disk, []byte(strings.Replace(string(raw), "assignee: dev", "assignee: ops", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); got.Assignee != "ops" {
+		t.Fatalf("changed on disk: %+v", got)
+	}
+	// Two changes within the resolution of the file's time.
+	now := time.Now()
+	for _, who := range []string{"dev", "ops"} {
+		if err := os.WriteFile(disk, []byte(strings.Replace(string(raw), "assignee: dev", "assignee: "+who, 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(disk, now, now); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(); got.Assignee != who {
+			t.Fatalf("changed twice at once: %+v, want %s", got, who)
+		}
+	}
+	if res := mustCall(s.handleDelete(ctx, call(map[string]any{"path": rel}))); res.IsError {
+		t.Fatal(expectError(t, res))
+	}
+	if tasks, _ := s.fleetTasks("p"); len(tasks) != 0 || len(s.tasksRead["p"]) != 0 {
+		t.Fatalf("after the delete: %d tasks, %d kept", len(tasks), len(s.tasksRead["p"]))
+	}
 }

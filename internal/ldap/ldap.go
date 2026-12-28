@@ -4,11 +4,12 @@
 // password. It exposes only Authenticate, and Decoy, the same round without
 // a password for a login that does not go to the directory (IMP-250) —
 // gosidian keeps its own account records (auto-provisioned on first LDAP
-// login), so no attribute mapping beyond locating the entry is needed.
+// login), so no attribute is read but those that say which entry it is.
 package ldap
 
 import (
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -149,37 +150,68 @@ func (c *Client) dial(deadline time.Time) (dirConn, error) {
 // errNotFound is a search that found no entry, or more than one.
 var errNotFound = errors.New("ldap: user not found or ambiguous")
 
-// Authenticate verifies username+password against the directory. Returns nil on
-// success. Transport/config failures are wrapped (so callers can log them) and
-// kept distinct from a clean credential rejection; the login handler maps both
-// to a generic 401 for the end user. A name the directory does not have
+// Authenticate verifies username+password against the directory, and gives
+// what tells the entry it found from any other (entryIDs). Transport/config
+// failures are wrapped (so callers can log them) and kept distinct from a clean
+// credential rejection; the login handler maps both to a generic 401 for the
+// end user. A name the directory does not have
 // pays the decoy bind, as Decoy does: the time does not tell (IMP-250).
-func (c *Client) Authenticate(username, password string) error {
+func (c *Client) Authenticate(username, password string) (entry []string, err error) {
 	if c == nil {
-		return errors.New("ldap: disabled")
+		return nil, errors.New("ldap: disabled")
 	}
 	if username == "" || password == "" {
-		return errors.New("ldap: empty credentials")
+		return nil, errors.New("ldap: empty credentials")
 	}
 	deadline := time.Now().Add(timeout)
-	userDN, err := c.search(username, deadline)
+	found, err := c.search(username, deadline)
 	if errors.Is(err, errNotFound) {
 		c.decoyBind(deadline)
-		return err
+		return nil, err
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Re-bind as the user on a fresh connection to verify the password.
 	conn, err := c.open(deadline)
 	if err != nil {
-		return fmt.Errorf("ldap: dial(user): %w", err)
+		return nil, fmt.Errorf("ldap: dial(user): %w", err)
 	}
 	defer conn.Close()
-	if err := conn.Bind(userDN, password); err != nil {
-		return errors.New("ldap: invalid credentials")
+	if err := conn.Bind(found.DN, password); err != nil {
+		return nil, errors.New("ldap: invalid credentials")
 	}
-	return nil
+	return entryIDs(found), nil
+}
+
+// entryAttributes hold the identifier a directory gives an entry once and
+// for all, and lets nobody write: OpenLDAP's and most others' (RFC 4530),
+// Active Directory's, 389 Directory Server's. The search asks for them by
+// name: a directory does not return them otherwise.
+var entryAttributes = []string{"entryUUID", "objectGUID", "nsUniqueId"}
+
+// entryIDs are the identifiers of an entry, "<attribute>:<value>", the
+// steadiest first: the attributes above that the directory gives, then
+// "dn:<dn>", which an entry moved or renamed loses. The DN is always there,
+// so an account that has it recorded is known when the directory begins to
+// give an attribute.
+func entryIDs(e *goldap.Entry) []string {
+	var ids []string
+	for _, name := range entryAttributes {
+		raw := e.GetEqualFoldRawAttributeValue(name)
+		value := strings.ToLower(strings.TrimSpace(string(raw)))
+		if name == "objectGUID" {
+			value = hex.EncodeToString(raw) // 16 bytes, not a text
+		}
+		if value != "" {
+			ids = append(ids, name+":"+value)
+		}
+	}
+	dn := e.DN
+	if parsed, err := goldap.ParseDN(dn); err == nil {
+		dn = parsed.String() // one spelling for the spaces and the escapes
+	}
+	return append(ids, "dn:"+strings.ToLower(dn))
 }
 
 // Decoy does what Authenticate does for username without its password, and
@@ -198,31 +230,31 @@ func (c *Client) Decoy(username string) {
 }
 
 // search binds as the service account (anonymous without bind_dn) and gives
-// the DN of username's entry. SizeLimit 2 so an ambiguous filter is
+// username's entry, with its identifiers. SizeLimit 2 so an ambiguous filter is
 // rejected, as errNotFound.
-func (c *Client) search(username string, deadline time.Time) (string, error) {
+func (c *Client) search(username string, deadline time.Time) (*goldap.Entry, error) {
 	conn, err := c.open(deadline)
 	if err != nil {
-		return "", fmt.Errorf("ldap: dial: %w", err)
+		return nil, fmt.Errorf("ldap: dial: %w", err)
 	}
 	defer conn.Close()
 	if c.cfg.BindDN != "" {
 		if err := conn.Bind(c.cfg.BindDN, c.cfg.BindPassword); err != nil {
-			return "", fmt.Errorf("ldap: service bind: %w", err)
+			return nil, fmt.Errorf("ldap: service bind: %w", err)
 		}
 	}
 	filter := fmt.Sprintf(c.cfg.UserFilter, goldap.EscapeFilter(username))
 	res, err := conn.Search(goldap.NewSearchRequest(
 		c.cfg.UserBaseDN, goldap.ScopeWholeSubtree, goldap.NeverDerefAliases,
-		2, 0, false, filter, []string{"dn"}, nil,
+		2, 0, false, filter, entryAttributes, nil,
 	))
 	if err != nil {
-		return "", fmt.Errorf("ldap: search: %w", err)
+		return nil, fmt.Errorf("ldap: search: %w", err)
 	}
 	if len(res.Entries) != 1 {
-		return "", errNotFound
+		return nil, errNotFound
 	}
-	return res.Entries[0].DN, nil
+	return res.Entries[0], nil
 }
 
 // decoyBind stands for the user's bind: on a fresh connection, the service

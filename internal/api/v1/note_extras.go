@@ -38,17 +38,13 @@ func (r *Router) readBacklinks(w http.ResponseWriter, req *http.Request, notePat
 		writeLoadError(w, err)
 		return
 	}
-	rows, err := r.deps.Index.Backlinks(notePath)
+	rows, err := r.deps.Index.Backlinks(notePath, r.readerView(p))
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
 		return
 	}
-	visible := r.visibleFn(p)
 	out := make([]backlinkView, 0, len(rows))
 	for _, b := range rows {
-		if !visible(b.Path) {
-			continue // don't reveal inbound links from projects the reader can't see
-		}
 		out = append(out, backlinkView{Path: b.Path, Title: b.Title, Fields: b.Fields})
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"items": out, "total": len(out)})

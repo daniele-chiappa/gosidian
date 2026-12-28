@@ -74,8 +74,9 @@ func ValidFolder(name string) bool {
 // Sources are the bound sources and the sessions to read them: the
 // plugins' registry.
 type Sources interface {
-	// Bindings are the bindings of every project.
-	Bindings() []Binding
+	// Bindings are the bindings of every project; an error is no list, not
+	// an empty one.
+	Bindings() ([]Binding, error)
 	// Session opens a session with a binding's source, once its plugin's
 	// accepted manifest offers it.
 	Session(ctx context.Context, b Binding) (SourceSession, error)
@@ -162,7 +163,11 @@ func (s *Service) binding(project, folder string) (Binding, bool) {
 	if src == nil {
 		return Binding{}, false
 	}
-	for _, b := range src.Bindings() {
+	list, err := src.Bindings()
+	if err != nil {
+		return Binding{}, false // not bound, as far as is known: checkSources says why
+	}
+	for _, b := range list {
 		if b.Project == project && b.Folder == folder {
 			return b, true
 		}
@@ -226,7 +231,8 @@ func (s *Service) SourceStates(project string) ([]SourceState, error) {
 	}
 	byFolder := map[string]*SourceState{}
 	if src := s.sourcesOf(); src != nil {
-		for _, b := range src.Bindings() {
+		list, _ := src.Bindings() // unread, the folders show as off
+		for _, b := range list {
 			if b.Project != project {
 				continue
 			}
@@ -319,9 +325,16 @@ func (s *Service) checkSources(ctx context.Context, key string) {
 		s.opts.Log.Warn("IN: sources", "err", err)
 		return
 	}
+	list, err := src.Bindings()
+	if err != nil {
+		// Not known which folders are bound: none is checked, and none is
+		// forgotten with what the pipelines did with its files.
+		s.opts.Log.Warn("IN: the bindings of the sources", "err", err)
+		return
+	}
 	bound := map[string]bool{}
 	now := s.opts.Now()
-	for _, b := range src.Bindings() {
+	for _, b := range list {
 		k := b.Project + "/" + b.Folder
 		bound[k] = true
 		if !withIN[b.Project] || !ValidFolder(b.Folder) {
@@ -586,7 +599,6 @@ func (s *Service) applyRemote(b Binding, files []RemoteFile, full bool) (bool, e
 	prefix := INPrefix(b.Project, b.Folder)
 	now := s.opts.Now()
 	changed := false
-	touched := map[string]bool{}
 	seen := map[string]bool{}
 	markers := map[string]bool{}
 
@@ -597,19 +609,7 @@ func (s *Service) applyRemote(b Binding, files []RemoteFile, full bool) (bool, e
 		return false, err
 	}
 	defer tx.Rollback()
-	batchOf := func(group string) (string, error) {
-		bt, ok := open[group]
-		if !ok {
-			bt = Batch{ID: newID(), Project: b.Project, Dir: group, Opened: now}
-			if _, err := tx.Exec(`INSERT INTO batches (id, project, dir, opened, last_change) VALUES (?, ?, ?, ?, ?)`,
-				bt.ID, b.Project, group, nanos(now), nanos(now)); err != nil {
-				return "", err
-			}
-			open[group] = bt
-		}
-		touched[group] = true
-		return bt.ID, nil
-	}
+	j := newJoining(tx, b.Project, open, now)
 	for _, f := range files {
 		rel, isMarker, ok := s.cleanRemote(f.Path)
 		if !ok {
@@ -627,6 +627,9 @@ func (s *Service) applyRemote(b Binding, files []RemoteFile, full bool) (bool, e
 			continue
 		}
 		p := prefix + rel
+		if full && seen[p] {
+			continue // named twice: the first one stands, at every listing
+		}
 		seen[p] = true
 		r, known := rows[p]
 		if f.Deleted {
@@ -635,12 +638,13 @@ func (s *Service) applyRemote(b Binding, files []RemoteFile, full bool) (bool, e
 				if _, err := tx.Exec(`DELETE FROM files WHERE project = ? AND path = ?`, b.Project, p); err != nil {
 					return false, err
 				}
+				delete(rows, p)
 			}
 			continue
 		}
 		mtime := f.Modified.UTC()
 		if known && sameContent(r, f) {
-			if r.ETag != f.ETag || (f.SHA256 != "" && r.SHA256 != f.SHA256) || !r.Modified.Equal(mtime) {
+			if r.ETag != f.ETag || (f.SHA256 != "" && r.SHA256 != f.SHA256) || !sameTime(r.Modified, mtime) {
 				if _, err := tx.Exec(`UPDATE files SET etag = ?, sha256 = ?, mtime = ? WHERE project = ? AND path = ?`,
 					f.ETag, firstOf(f.SHA256, r.SHA256), nanos(mtime), b.Project, p); err != nil {
 					return false, err
@@ -650,20 +654,23 @@ func (s *Service) applyRemote(b Binding, files []RemoteFile, full bool) (bool, e
 		}
 		changed = true
 		dir := dirOf(root, p)
-		id, err := batchOf(remoteGroup(b.Folder, rel))
+		id, err := j.batch(remoteGroup(b.Folder, rel))
 		if err != nil {
 			return false, err
 		}
 		if known {
-			_, err = tx.Exec(`UPDATE files SET size = ?, mtime = ?, sha256 = ?, etag = ?, status = ?, run = '', batch = ?, source = ?, updated = ? WHERE project = ? AND path = ?`,
+			_, err = tx.Exec(`UPDATE files SET size = ?, mtime = ?, sha256 = ?, etag = ?, error = '', status = ?, run = '', batch = ?, source = ?, updated = ? WHERE project = ? AND path = ?`,
 				f.Size, nanos(mtime), f.SHA256, f.ETag, StatusNew, id, b.ID(), nanos(now), b.Project, p)
 		} else {
-			_, err = tx.Exec(`INSERT INTO files (`+fileCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)`,
+			_, err = tx.Exec(`INSERT INTO files (`+fileCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, '')`,
 				b.Project, p, dir, f.Size, nanos(mtime), f.SHA256, StatusNew, b.ID(), id, nanos(now), nanos(now), f.ETag)
 		}
 		if err != nil {
 			return false, err
 		}
+		// The same file may come again among the changes: it is this one.
+		r.Size, r.Modified, r.SHA256, r.ETag = f.Size, mtime, f.SHA256, f.ETag
+		rows[p] = r
 	}
 	if full {
 		for p := range rows {
@@ -675,12 +682,7 @@ func (s *Service) applyRemote(b Binding, files []RemoteFile, full bool) (bool, e
 			}
 		}
 	}
-	for g := range touched {
-		if _, err := tx.Exec(`UPDATE batches SET last_change = ? WHERE id = ?`, nanos(now), open[g].ID); err != nil {
-			return false, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
+	if err := j.commit(); err != nil {
 		return false, err
 	}
 	s.mu.Lock()
@@ -716,7 +718,7 @@ func sameContent(r File, f RemoteFile) bool {
 		return strings.EqualFold(r.SHA256, f.SHA256)
 	}
 	if r.ETag == "" && f.ETag == "" {
-		return r.Modified.Equal(f.Modified.UTC())
+		return sameTime(r.Modified, f.Modified)
 	}
 	return r.ETag == f.ETag
 }

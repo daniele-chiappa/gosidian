@@ -18,7 +18,7 @@ import (
 // seconds of CPU (IMP-209). On a copy of a 1.1 GB repository, 95% PNG, a
 // repack went from 21.5 to 6.4 s of CPU, the pack 0.1% larger. svg, csv,
 // json, txt and the notes keep their deltas.
-var binaryExts = []string{"png", "jpg", "jpeg", "gif", "webp", "pdf", "zip", "docx", "xlsx"}
+var binaryExts = []string{"png", "jpg", "jpeg", "gif", "webp", "pdf", "zip", "docx", "xlsx", "pptx"}
 
 // DefaultMaintenance is the time of day of git's maintenance when [git]
 // maintenance is unset.

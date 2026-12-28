@@ -140,6 +140,59 @@ func TestDescribeMedia_WritesDescriptions(t *testing.T) {
 	}
 }
 
+// What is written in an image note while the model looks at its image is
+// kept: the description goes into the note as it is then.
+func TestDescribeMedia_KeepsWhatWasWrittenMeanwhile(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status int
+		during func(host *fakeHost)
+		check  func(t *testing.T, note string)
+	}{
+		{"a key", http.StatusOK, func(h *fakeHost) {
+			h.put(img1Note, strings.Replace(h.note(img1Note), "type: image", "type: image\nreviewed_by: anna", 1))
+		}, func(t *testing.T, note string) {
+			mustContain(t, "the note", note, "reviewed_by: anna", "label: A screen", "It shows the window.")
+		}},
+		{"a key, and the model fails", http.StatusBadRequest, func(h *fakeHost) {
+			h.put(img1Note, strings.Replace(h.note(img1Note), "type: image", "type: image\nreviewed_by: anna", 1))
+		}, func(t *testing.T, note string) {
+			mustContain(t, "the note", note, "reviewed_by: anna", "describe_error:")
+		}},
+		{"a description", http.StatusOK, func(h *fakeHost) {
+			h.put(img1Note, h.note(img1Note)+"\nBy hand.\n")
+		}, func(t *testing.T, note string) {
+			if !strings.Contains(note, "By hand.") || strings.Contains(note, "It shows the window.") {
+				t.Errorf("the note:\n%s", note)
+			}
+		}},
+		{"deleted", http.StatusOK, func(h *fakeHost) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			delete(h.notes, img1Note)
+		}, func(t *testing.T, note string) {
+			if note != "" {
+				t.Errorf("a deleted note is back:\n%s", note)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			v := &visionServer{}
+			e, host := newDescribeFixture(t, v, 0)
+			var once sync.Once
+			v.answer = func(prompt string) (int, string) {
+				if strings.Contains(prompt, "small image") {
+					return http.StatusOK, `{"label": "Icon", "description": "An icon."}`
+				}
+				once.Do(func() { c.during(host) })
+				return c.status, `{"label": "A screen", "description": "It shows the window."}`
+			}
+			describeRun(t, e, map[string]any{"redo": false}, jobs.Done)
+			c.check(t, host.note(img1Note))
+		})
+	}
+}
+
 // An image inside a sentence gets the inline prompt only up to
 // inline_max_side: a screenshot put in a line gets the full one (BUG-124).
 func TestDescribeMedia_LargeInlineImageGetsTheFullPrompt(t *testing.T) {

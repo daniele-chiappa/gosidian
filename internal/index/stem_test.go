@@ -8,7 +8,7 @@ import (
 
 // matchExpr is the FTS5 query a search runs for q, its words ANDed.
 func (i *Index) matchExpr(q string) string {
-	return joinParts(i.queryParts(q), " AND ")
+	return joinParts(i.queryParts(q, nil), " AND ")
 }
 
 func TestStemmer_PorterStems(t *testing.T) {

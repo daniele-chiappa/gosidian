@@ -130,7 +130,15 @@ func TestBind(t *testing.T) {
 	if err := reg.ProjectRenamed("q", "r"); err != nil {
 		t.Fatal(err)
 	}
-	list := reg.Bindings()
+	bindings := func(r *Registry) []infolder.Binding {
+		t.Helper()
+		list, err := r.Bindings()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list
+	}
+	list := bindings(reg)
 	if len(list) != 2 || list[1].Project != "r" || !list[1].Write || list[1].Folder != "nc" {
 		t.Errorf("bindings %+v", list)
 	}
@@ -140,7 +148,7 @@ func TestBind(t *testing.T) {
 	if err := reg.ProjectRemoved("gone"); err != nil {
 		t.Fatal(err)
 	}
-	for _, b := range reg.Bindings() {
+	for _, b := range bindings(reg) {
 		if b.Project == "gone" {
 			t.Errorf("a binding of a project deleted stays: %+v", b)
 		}
@@ -151,7 +159,7 @@ func TestBind(t *testing.T) {
 	if _, err := reg.Unbind("p", "docs"); err == nil {
 		t.Error("unbound twice")
 	}
-	if list := reg.Bindings(); len(list) != 1 || list[0].Project != "r" {
+	if list := bindings(reg); len(list) != 1 || list[0].Project != "r" {
 		t.Errorf("after unbind %+v", list)
 	}
 	// What the CLI wrote, the server reads.
@@ -159,8 +167,16 @@ func TestBind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if list := again.Bindings(); len(list) != 1 || list[0].Folder != "nc" {
+	if list := bindings(again); len(list) != 1 || list[0].Folder != "nc" {
 		t.Errorf("read again %+v", list)
+	}
+	// A file that does not read is no list, not an empty one: the IN folders
+	// would forget the files of every source.
+	if err := os.WriteFile(again.store.path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := again.Bindings(); err == nil {
+		t.Errorf("a broken file read as %+v", list)
 	}
 }
 

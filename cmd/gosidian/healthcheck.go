@@ -22,7 +22,7 @@ func runHealthcheckCmd(args []string) {
 	fs := flag.NewFlagSet("healthcheck", flag.ExitOnError)
 	url := fs.String("url", healthURL(config.Env("GOSIDIAN_ADDR")), "healthcheck URL (default: from GOSIDIAN_ADDR)")
 	timeout := fs.Duration("timeout", 2*time.Second, "request timeout")
-	_ = fs.Parse(args)
+	parseArgs(fs, args, 0)
 
 	client := &http.Client{Timeout: *timeout}
 	resp, err := client.Get(*url)

@@ -1,0 +1,10 @@
+{
+  "in": {
+    "unread": {
+      "file": "Le serveur ne peut pas le lire : {reason}. Il réessaie à chaque contrôle ; en attendant, son lot continue sans lui.",
+      "folder": "Le serveur ne peut pas ouvrir ce dossier : {reason}. Il réessaie à chaque contrôle ; en attendant, les fichiers qui y arrivent ne se voient pas.",
+      "denied": "accès refusé",
+      "disk": "erreur de lecture du disque"
+    }
+  }
+}

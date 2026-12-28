@@ -777,6 +777,36 @@ func TestLimitsAreSettings(t *testing.T) {
 	}
 }
 
+// The longest Retry-After of a service the steps honour: an hour, from the
+// file, from the environment.
+func TestPipelinesMaxRetryAfter(t *testing.T) {
+	if d := Default().Pipelines.MaxRetryAfter; d != time.Hour {
+		t.Errorf("default %s", d)
+	}
+	path := filepath.Join(t.TempDir(), "cfg.toml")
+	if err := os.WriteFile(path, []byte("[pipelines]\nmax_retry_after = \"26h\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := c.Pipelines.MaxRetryAfter; d != 26*time.Hour {
+		t.Errorf("from the file: %s", d)
+	}
+	t.Setenv("GOSIDIAN_PIPELINES_MAX_RETRY_AFTER", "10m")
+	if err := c.ApplyEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if d := c.Pipelines.MaxRetryAfter; d != 10*time.Minute {
+		t.Errorf("from the environment: %s", d)
+	}
+	t.Setenv("GOSIDIAN_PIPELINES_MAX_RETRY_AFTER", "1hour")
+	if err := c.ApplyEnv(); err == nil {
+		t.Error("1hour accepted")
+	}
+}
+
 // The settings of the chat's runs (IMP-191): the interactive lane, the
 // longest a start waits, the starts of a run token.
 func TestPipelinesInteractiveSettings(t *testing.T) {

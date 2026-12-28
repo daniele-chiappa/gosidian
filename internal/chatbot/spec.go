@@ -381,7 +381,7 @@ func Parse(src, notePath string) (Spec, []Problem) {
 		s.Sources.BaseURL = u
 	}
 	if f := strings.Trim(strings.TrimSpace(r.Conversations.Folder), "/"); f != "" {
-		if strings.Contains(f, "..") || path.Clean(f) != f {
+		if f == "." || strings.Contains(f, "..") || path.Clean(f) != f {
 			bad("conversations.folder %q: a folder of the project", f)
 		}
 		s.Conversations.Folder = f
@@ -421,6 +421,10 @@ func DefaultName(notePath string) string {
 	return n
 }
 
+// maxKeepDays is a century: a time.Duration holds 292 years, and more days
+// would come out as a few.
+const maxKeepDays = 36500
+
 // ParseKeep reads how long conversations are kept: 90d, 12h, 0.
 func ParseKeep(s string) (time.Duration, error) {
 	s = strings.TrimSpace(s)
@@ -431,6 +435,9 @@ func ParseKeep(s string) (time.Duration, error) {
 		n, err := strconv.Atoi(d)
 		if err != nil || n <= 0 {
 			return 0, fmt.Errorf("%q: days (90d), or a duration (12h)", s)
+		}
+		if n > maxKeepDays {
+			return 0, fmt.Errorf("%q: at most %d days, or no keep to keep them always", s, maxKeepDays)
 		}
 		return time.Duration(n) * 24 * time.Hour, nil
 	}

@@ -1,7 +1,9 @@
 package pipeline
 
 import (
+	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -98,7 +100,7 @@ nodes:
 
 // A sub-task that may still start keeps the objective at work.
 func TestStuck(t *testing.T) {
-	now := time.Now()
+	obj := fleet.Task{Path: "o", Status: fleet.Working, Parent: "team"}
 	mk := func(p, status string, deps ...string) fleet.Task {
 		return fleet.Task{Path: p, Status: status, DependsOn: deps}
 	}
@@ -110,18 +112,42 @@ func TestStuck(t *testing.T) {
 		return m
 	}
 	a, b, c := mk("a", fleet.Canceled), mk("b", fleet.Submitted, "a"), mk("c", fleet.Submitted)
-	if why := stuck([]fleet.Task{a, b}, by(a, b), now); !strings.Contains(why, "b waits for a (canceled)") {
+	if why := stuck(obj, []fleet.Task{a, b}, by(a, b)); !strings.Contains(why, "b waits for a (canceled)") {
 		t.Errorf("behind a canceled task: %q", why)
 	}
-	if why := stuck([]fleet.Task{a, b, c}, by(a, b, c), now); why != "" {
+	if why := stuck(obj, []fleet.Task{a, b, c}, by(a, b, c)); why != "" {
 		t.Errorf("one may start: %q", why)
 	}
 	w := mk("w", fleet.Working)
 	d := mk("d", fleet.Submitted, "w")
-	if why := stuck([]fleet.Task{w, d}, by(w, d), now); why != "" {
+	if why := stuck(obj, []fleet.Task{w, d}, by(w, d)); why != "" {
 		t.Errorf("one works: %q", why)
 	}
-	if why := stuck([]fleet.Task{a}, by(a), now); why != "" {
+	if why := stuck(obj, []fleet.Task{a}, by(a)); why != "" {
 		t.Errorf("all closed: %q", why)
+	}
+	x, y := mk("x", fleet.Submitted, "y"), mk("y", fleet.Submitted, "x")
+	if why := stuck(obj, []fleet.Task{x, y}, by(x, y)); !strings.Contains(why, "x waits for x, which waits for itself") {
+		t.Errorf("one behind the other: %q", why)
+	}
+	if why := stuck(obj, []fleet.Task{x, y, c}, by(x, y, c)); why != "" {
+		t.Errorf("a third may start: %q", why)
+	}
+	// The objective closes after its sub-tasks, and so does the one it is
+	// under.
+	for _, up := range []string{"o", "team"} {
+		k := mk("k", fleet.Submitted, up)
+		if why := stuck(obj, []fleet.Task{k}, by(obj, mk("team", fleet.Working), k)); !strings.Contains(why, "the objective it is under") {
+			t.Errorf("behind %s: %q", up, why)
+		}
+	}
+	// A long line of tasks behind one that failed.
+	line := []fleet.Task{mk("n000", fleet.Failed)}
+	for i := 1; i < 80; i++ {
+		line = append(line, mk(fmt.Sprintf("n%03d", i), fleet.Submitted, fmt.Sprintf("n%03d", i-1)))
+	}
+	slices.Reverse(line)
+	if why := stuck(obj, line[:1], by(line...)); !strings.Contains(why, "n000 (failed)") {
+		t.Errorf("a long line: %q", why)
 	}
 }

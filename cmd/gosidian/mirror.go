@@ -24,11 +24,7 @@ const defaultMirrorDir = ".gosidian/mirror"
 // runMirrorCmd implements `gosidian mirror <action>`: a local read-only copy
 // of one project, synced over HTTP with an MCP token (IMP-102).
 func runMirrorCmd(args []string) {
-	if len(args) == 0 {
-		mirrorUsage()
-		os.Exit(2)
-	}
-	action, rest := args[0], args[1:]
+	action, rest := cliAction("mirror", args, mirrorUsage, "sync", "status", "purge")
 	switch action {
 	case "sync":
 		mirrorSync(rest)
@@ -36,12 +32,6 @@ func runMirrorCmd(args []string) {
 		mirrorPurge(rest)
 	case "status":
 		mirrorStatus(rest)
-	case "-h", "--help", "help":
-		mirrorUsage()
-	default:
-		fmt.Fprintf(os.Stderr, "unknown mirror action %q\n\n", action)
-		mirrorUsage()
-		os.Exit(2)
 	}
 }
 
@@ -75,7 +65,7 @@ func mirrorConfig(fs *flag.FlagSet, args []string) (dir, baseURL, project, token
 	projectFlag := fs.String("project", "", "project")
 	dirFlag := fs.String("dir", defaultMirrorDir, "mirror root")
 	envFile := fs.String("env-file", ".claude/gosidian.env", "KEY=VALUE file")
-	_ = fs.Parse(args)
+	parseArgs(fs, args, 0)
 	file := readEnvFile(*envFile)
 	pick := func(flagVal, key string) string {
 		if flagVal != "" {

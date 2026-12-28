@@ -136,16 +136,16 @@ func (r *Registry) Bound() ([]Bound, error) {
 }
 
 // Bindings lists the bindings (infolder.Sources).
-func (r *Registry) Bindings() []infolder.Binding {
+func (r *Registry) Bindings() ([]infolder.Binding, error) {
 	list, err := r.store.bindings()
 	if err != nil {
-		r.log.Warn("plugins: the bindings of the sources", "err", err)
+		return nil, err
 	}
 	out := make([]infolder.Binding, 0, len(list))
 	for _, b := range list {
 		out = append(out, b.Binding)
 	}
-	return out
+	return out, nil
 }
 
 func sourceNames(m Manifest) string {

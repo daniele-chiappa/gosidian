@@ -44,6 +44,8 @@ export interface PipelineInfo {
   problem?: string
   /** What keeps it from starting by itself: a commit trigger with git sync off. */
   notice?: string
+  /** Why a node would not get a secret it names: it starts, and fails there. */
+  secret_problem?: string
   last_run?: RunBrief
   /** The category of its runs, and whether the server has rules for it
    *  (IMP-196). */
@@ -232,9 +234,9 @@ export async function getPipelineNodes(): Promise<PipelineCatalog> {
   }
 }
 
-/** Whether the server would run a ```pipeline block not saved yet, and why not. */
-export async function checkPipeline(source: string): Promise<{ ok: boolean; problem?: string }> {
-  const { data } = await client.post<{ ok: boolean; problem?: string }>('/pipeline-check', { source })
+/** Whether the server would run a ```pipeline block of the note at path, not saved yet, and why not. */
+export async function checkPipeline(source: string, path: string): Promise<{ ok: boolean; problem?: string }> {
+  const { data } = await client.post<{ ok: boolean; problem?: string }>('/pipeline-check', { source, path })
   return data
 }
 

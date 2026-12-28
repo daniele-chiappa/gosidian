@@ -91,8 +91,7 @@ func (r *Router) openUpload(w http.ResponseWriter, req *http.Request, user *Requ
 		body.Files[i].N, body.Files[i].Received, body.Files[i].SHA256 = i, 0, ""
 		body.Files[i].Dropped, body.Files[i].Exists, body.Files[i].Result = false, nil, nil
 	}
-	dir := strings.TrimPrefix(strings.TrimPrefix(inVaultPath(project, body.Dir), vault.INRoot(project)), "/")
-	u, err := r.deps.IN.OpenUpload(infolder.UploadRequest{Project: project, Dir: dir, Policy: body.Policy,
+	u, err := r.deps.IN.OpenUpload(infolder.UploadRequest{Project: project, Dir: inDir(project, body.Dir), Policy: body.Policy,
 		Owner: user.Username, OwnerID: user.ID, Channel: inChannel, Files: body.Files})
 	if err != nil {
 		uploadError(w, err)

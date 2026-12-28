@@ -54,3 +54,22 @@ func TestStore_ConcurrentProcesses(t *testing.T) {
 		t.Errorf("%d plugins accepted, want %d", len(got), procs*10)
 	}
 }
+
+// A read that fails is tried again at the next call, the file not having
+// changed: kept, it would leave every plugin not accepted until a restart.
+func TestStore_FailedReadIsNotKept(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	if err := os.Mkdir(path, 0o700); err != nil { // read as a file, it fails
+		t.Fatal(err)
+	}
+	s := newStore(path)
+	if _, err := s.all(); err == nil {
+		t.Fatal("a folder read as the file")
+	}
+	if s.cur != nil {
+		t.Error("the failed read is kept, by the file's time and size")
+	}
+	if _, err := s.all(); err == nil {
+		t.Error("the second call says nothing")
+	}
+}

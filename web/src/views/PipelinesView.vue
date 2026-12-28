@@ -84,6 +84,8 @@ const shownPipelines = computed(() =>
 let loadGen = 0
 let stepsGen = 0
 let runsGen = 0
+/** The read of the runs that shows: an older one does not replace it. */
+let runsShown = 0
 
 /** The runs, the queue and the run open: what a job changes. The
  *  pipelines and the plugins it does not; they come with load(). */
@@ -95,6 +97,7 @@ async function loadRuns() {
       getQueue(project.value).catch(() => null),
     ])
     if (mine !== runsGen) return
+    runsShown = mine
     runs.value = rs
     queue.value = q
     error.value = null
@@ -108,7 +111,7 @@ async function load() {
   const mine = ++loadGen
   // The runs it reads drop those a job event asked before: with another
   // filter, they landed after and listed the runs of the filter of before.
-  runsGen++
+  const mineRuns = ++runsGen
   loading.value = true
   error.value = null
   try {
@@ -122,9 +125,14 @@ async function load() {
     ])
     if (mine !== loadGen) return
     pipelines.value = ps
-    runs.value = rs
     plugins.value = pl
-    queue.value = q
+    // Those a job event asked meanwhile are newer: a run that ended while
+    // the pipelines were on their way went back to running, for good.
+    if (mineRuns > runsShown) {
+      runsShown = mineRuns
+      runs.value = rs
+      queue.value = q
+    }
     loaded.value = true
     if (openRun.value) await loadSteps(openRun.value)
   } catch (e) {
@@ -147,6 +155,8 @@ async function loadSteps(id: string) {
   }
 }
 
+/** The pipeline of the open run, read once when the run opens and not at
+ *  each of its events (setOpenRun forgets the one before). */
 let sourceOf = ''
 async function loadRunSource(path: string) {
   if (sourceOf === path && runSource.value) return
@@ -155,20 +165,22 @@ async function loadRunSource(path: string) {
     const [lib, n] = await Promise.all([import('@/components/domain/diagramView'), getNote(path), loadCatalog()])
     if (sourceOf === path) runSource.value = lib.findDiagramBlocks(n.content, 'pipeline')[0]?.source ?? ''
   } catch {
-    runSource.value = ''
+    if (sourceOf === path) runSource.value = ''
   }
 }
 
-async function toggleRun(id: string) {
-  if (openRun.value === id) {
-    openRun.value = null
-    steps.value = []
-    detail.value = null
-    return
-  }
+/** The run whose steps show, empty until they come; null for none. */
+function setOpenRun(id: string | null) {
   openRun.value = id
   steps.value = []
   detail.value = null
+  sourceOf = ''
+  runSource.value = ''
+}
+
+async function toggleRun(id: string) {
+  if (openRun.value === id) return setOpenRun(null)
+  setOpenRun(id)
   await loadSteps(id)
 }
 
@@ -207,7 +219,7 @@ async function start(p: PipelineInfo) {
   try {
     const run = await startRun(p.path, input as Record<string, unknown>)
     message.value = t('runs.started', { name: p.title })
-    openRun.value = run.id
+    setOpenRun(run.id)
     await load()
   } catch (e) {
     error.value = errorText(e, t, t('runs.start_failed'))
@@ -298,9 +310,10 @@ function namedCategory(p: PipelineInfo): string {
 function waitText(s: number): string {
   const n = Math.round(s)
   if (n < 60) return `${n} s`
-  if (n < 3600) return `${Math.round(n / 60)} min`
-  const h = Math.floor(n / 3600)
-  const m = Math.round((n % 3600) / 60)
+  const min = Math.round(n / 60)
+  if (min < 60) return `${min} min`
+  const h = Math.floor(min / 60)
+  const m = min % 60
   return m ? `${h} h ${m} min` : `${h} h`
 }
 
@@ -430,6 +443,7 @@ onMounted(() => {
           <p v-else-if="p.nodes?.length" class="basis-full text-xs text-text-muted font-mono truncate">
             {{ p.nodes.join(' → ') }}
           </p>
+          <p v-if="p.secret_problem" class="basis-full text-xs text-warning" data-secret-problem>{{ p.secret_problem }}</p>
           <p v-if="!p.problem && p.notice" class="basis-full text-xs text-warning">{{ t('runs.commit_off') }}</p>
           <p v-if="!p.problem && namedCategory(p) && !p.category_rules" class="basis-full text-xs text-warning" data-category-no-rules>
             {{ t('runs.category_no_rules', { name: namedCategory(p) }) }}

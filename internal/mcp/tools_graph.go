@@ -53,16 +53,12 @@ func (s *Server) handleHubs(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 
 	limit := limitArg(ctx, req, 20, 100)
 
-	hubs, err := s.index.Hubs(project, limit)
+	hubs, err := s.index.Hubs(project, limit, s.readerView(tok))
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("hubs failed", err), nil
 	}
-	out, hidden := make([]hubEntry, 0, len(hubs)), s.hiddenPaths()
+	out := make([]hubEntry, 0, len(hubs))
 	for _, h := range hubs {
-		// Vault-wide ranking may surface notes the token cannot read; drop them.
-		if !tok.AllowsPath(h.Path) || hidden(h.Path) {
-			continue
-		}
 		out = append(out, hubEntry{Path: h.Path, Title: h.Title, Degree: h.Degree})
 	}
 	return mcp.NewToolResultJSON(map[string]any{"hubs": out})
@@ -92,8 +88,7 @@ func (s *Server) handlePath(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 
 	// Only through the notes the caller sees: outside its scope, or in a
 	// project hidden from MCP, there is none.
-	hidden := s.hiddenPaths()
-	path, err := s.index.BFSPath(from, to, maxDepth, func(p string) bool { return tok.AllowsPath(p) && !hidden(p) })
+	path, err := s.index.BFSPath(from, to, maxDepth, s.readerView(tok))
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("path search failed", err), nil
 	}

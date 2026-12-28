@@ -62,19 +62,28 @@ type AuthorEvent struct {
 
 // Author is the authors row of one note.
 type Author struct {
-	CreatedBy, CreatedAt, ModifiedBy, ModifiedAt string
+	CreatedBy  string `json:"cb,omitempty"`
+	CreatedAt  string `json:"ca,omitempty"`
+	ModifiedBy string `json:"mb,omitempty"`
+	ModifiedAt string `json:"ma,omitempty"`
 }
 
-type authorTable map[string]*Author
+// values are the author fields of a, in authorColumns' order.
+func (a *Author) values() [4]string {
+	return [4]string{a.CreatedBy, a.ModifiedBy, a.CreatedAt, a.ModifiedAt}
+}
 
-// apply folds one event into t: a create sets the creator, every write the
+// AuthorTable is the authors table in memory, by path: a replay of events.
+type AuthorTable map[string]*Author
+
+// Apply folds one event into t: a create sets the creator, every write the
 // last modifier, a rename moves the row (the renamer modifies), a delete
 // drops it, and the project actions do the same for every row of the
 // project. Other actions are ignored. Only a create names the creator: a
 // note whose creation the log does not hold (written before the audit, or
 // outside gosidian) has none, rather than its first writer passed off as
 // one.
-func (t authorTable) apply(e AuthorEvent) {
+func (t AuthorTable) Apply(e AuthorEvent) {
 	at := e.TS.UTC().Format(time.RFC3339)
 	switch e.Action {
 	case AuthorCreate, AuthorUpdate, AuthorAppend, AuthorRestore:
@@ -123,14 +132,11 @@ func (t authorTable) apply(e AuthorEvent) {
 	}
 }
 
-// RebuildAuthors replaces the authors table with the replay of events, in
-// the order of the log, and refreshes the author fields of every note.
-// Called at start, before the first query.
-func (i *Index) RebuildAuthors(events []AuthorEvent) error {
-	t := authorTable{}
-	for _, e := range events {
-		t.apply(e)
-	}
+// RebuildAuthors makes t, the replay of the whole log, the authors table,
+// and refreshes the author fields of every note. Called at start, before
+// the first query: most often both are as t gives them already, kept by
+// RecordAuthor, and it reads them and writes nothing.
+func (i *Index) RebuildAuthors(t AuthorTable) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	defer i.changed()
@@ -139,6 +145,10 @@ func (i *Index) RebuildAuthors(events []AuthorEvent) error {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	// An error there is no answer: writing them all again is.
+	if ok, err := authorsHold(tx, t); ok && err == nil {
+		return nil
+	}
 	if _, err := tx.Exec(`DELETE FROM authors`); err != nil {
 		return err
 	}
@@ -156,6 +166,129 @@ func (i *Index) RebuildAuthors(events []AuthorEvent) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// authorsHold tells whether the authors table is t, row by row, and the
+// author fields of every note are what syncAuthorFields would write from it.
+func authorsHold(tx *sql.Tx, t AuthorTable) (bool, error) {
+	rows, err := tx.Query(`SELECT path, created_by, created_at, modified_by, modified_at FROM authors`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var p string
+		var a Author
+		if err := rows.Scan(&p, &a.CreatedBy, &a.CreatedAt, &a.ModifiedBy, &a.ModifiedAt); err != nil {
+			return false, err
+		}
+		if w := t[p]; w == nil || *w != a {
+			return false, nil
+		}
+		n++
+	}
+	if err := rows.Err(); err != nil || n != len(t) {
+		return false, err
+	}
+
+	// The fields there are: the values of source audit, and which names the
+	// frontmatter has.
+	type field struct {
+		note int64
+		col  int // of authorColumns
+	}
+	audited, own := map[field]string{}, map[field]bool{}
+	rows, err = tx.Query(`SELECT note_id, key, value, num, date, source FROM note_fields WHERE key IN (?,?,?,?)`,
+		authorColumns[0].key, authorColumns[1].key, authorColumns[2].key, authorColumns[3].key)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var f field
+		var key, value, source string
+		var num sql.NullFloat64
+		var date sql.NullString
+		if err := rows.Scan(&f.note, &key, &value, &num, &date, &source); err != nil {
+			return false, err
+		}
+		for k, ac := range authorColumns {
+			if ac.key == key {
+				f.col = k
+			}
+		}
+		if source != "audit" {
+			own[f] = true
+			continue
+		}
+		want := sql.NullString{}
+		if authorColumns[f.col].date {
+			want = sql.NullString{String: value, Valid: true}
+		}
+		if _, twice := audited[f]; twice || num.Valid || date != want {
+			return false, nil
+		}
+		audited[f] = value
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+
+	// Each one that should be there is, and there is no other.
+	rows, err = tx.Query(`SELECT id, path FROM notes`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	n = 0
+	for rows.Next() {
+		var f field
+		var p string
+		if err := rows.Scan(&f.note, &p); err != nil {
+			return false, err
+		}
+		a := t[p]
+		if a == nil {
+			continue
+		}
+		for k, v := range a.values() {
+			f.col = k
+			if v == "" || own[f] {
+				continue
+			}
+			if got, ok := audited[f]; !ok || got != v {
+				return false, nil
+			}
+			n++
+		}
+	}
+	return n == len(audited), rows.Err()
+}
+
+// authorsReplayKey is the row of meta where the replay of the audit log is
+// kept from one start to the next.
+const authorsReplayKey = "authors_replay"
+
+// AuthorsReplay returns what KeepAuthorsReplay stored last, "" for nothing:
+// an index made anew has none.
+func (i *Index) AuthorsReplay() (string, error) {
+	var s string
+	err := i.db.QueryRow(`SELECT value FROM meta WHERE key = ?`, authorsReplayKey).Scan(&s)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return s, err
+}
+
+// KeepAuthorsReplay stores the replay of the audit log for the next start,
+// as its caller writes it.
+func (i *Index) KeepAuthorsReplay(s string) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	_, err := i.db.Exec(`INSERT INTO meta(key, value) VALUES(?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, authorsReplayKey, s)
+	return err
 }
 
 // RecordAuthor applies one event of the audit log as it is written, and
@@ -186,7 +319,7 @@ func (i *Index) RecordAuthor(e AuthorEvent) error {
 	default:
 		return nil
 	}
-	t := authorTable{}
+	t := AuthorTable{}
 	q := `SELECT path, created_by, created_at, modified_by, modified_at FROM authors WHERE path IN (` + placeholders(len(paths)) + `)`
 	args := make([]any, 0, len(paths)+1)
 	for _, p := range paths {
@@ -215,7 +348,7 @@ func (i *Index) RecordAuthor(e AuthorEvent) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	t.apply(e)
+	t.Apply(e)
 	touched := append(before, paths...)
 	if e.Action == AuthorRenameProject {
 		for p := range t {
@@ -243,8 +376,6 @@ func (i *Index) RecordAuthor(e AuthorEvent) error {
 
 // AuthorOf returns the authors row of a note, and whether it has one.
 func (i *Index) AuthorOf(path string) (Author, bool, error) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
 	var a Author
 	err := i.db.QueryRow(`SELECT created_by, created_at, modified_by, modified_at FROM authors WHERE path = ?`, path).
 		Scan(&a.CreatedBy, &a.CreatedAt, &a.ModifiedBy, &a.ModifiedAt)

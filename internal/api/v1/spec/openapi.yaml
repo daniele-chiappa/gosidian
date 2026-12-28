@@ -1654,6 +1654,8 @@ paths:
         The checks of a pipeline note (`pipeline-invalid`) on a block not
         saved yet: its YAML, trigger, node types, ids, after and references.
         Answers with the pipelines off too, against the base node types.
+        With `path`, and the pipelines on, the secrets it names must be of
+        the note's project too: such a pipeline starts, and fails at the node.
       requestBody:
         required: true
         content:
@@ -1663,9 +1665,12 @@ paths:
               required: [source]
               properties:
                 source: {type: string, description: "The YAML of the block, 256 KiB at most."}
+                path: {type: string, description: "The pipeline's note, one the caller sees."}
       responses:
         "200":
           description: "`{ok: true}`, or `{ok: false, problem}`"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "413":
           description: The block is larger than 256 KiB.
 
@@ -2040,7 +2045,7 @@ paths:
         - {name: cursor, in: query, schema: {type: string}}
       responses:
         "200":
-          description: "`{project, root, dir, counts: {files, bytes, new, working, errors}, folders: [{path, files, bytes, new}], files: [{path, name, stem, ext, dir, size, modified, sha256, etag, status, run, source, batch, first_seen, updated}], next, sources: [{folder, plugin, source, kind, description, changes, move, write, status (ok, checking, error, off), error, checked, every}], track_in_git}`. A file of a source's folder has the source (`<plugin>/<source>`) in source, its etag, and its SHA-256 only when the source gives it."
+          description: "`{project, root, dir, counts: {files, bytes, new, working, errors}, folders: [{path, files, bytes, new}], files: [{path, name, stem, ext, dir, size, modified, sha256, etag, status, run, source, batch, error, first_seen, updated}], next, sources: [{folder, plugin, source, kind, description, changes, move, write, status (ok, checking, error, off), error, checked, every}], track_in_git}`. A file of a source's folder has the source (`<plugin>/<source>`) in source, its etag, and its SHA-256 only when the source gives it. A file the server cannot read has status error and the reason in error (`permission denied`); a folder it cannot list is a row too, with `folder: ` before the reason and size -1."
         "400":
           description: A bad glob.
         "404":

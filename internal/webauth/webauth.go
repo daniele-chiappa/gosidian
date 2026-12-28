@@ -138,7 +138,16 @@ type User struct {
 	// AuthSource is "" / "local" for password accounts, or "ldap" for accounts
 	// auto-provisioned on first LDAP login (no local password hash).
 	AuthSource string `json:"auth_source,omitempty"`
-	Role       Role   `json:"role"`
+	// LDAPEntry says which entry of the directory an LDAP account stands
+	// for, "<attribute>:<value>" as internal/ldap gives it: whoever signs in
+	// as that entry has the account, whatever name they type, and nobody
+	// else has it. Empty until the first sign-in after v2.197.0; the name
+	// decides till then.
+	LDAPEntry string `json:"ldap_entry,omitempty"`
+	// LDAPName is the name the last sign-in gave the directory, when it is
+	// not the account's: the entry was renamed, or has more names than one.
+	LDAPName string `json:"ldap_name,omitempty"`
+	Role     Role   `json:"role"`
 	// MustChangePassword marks a password the owner chose (an account
 	// created or reset from Admin): until the account sets its own, every
 	// route but the change itself is refused (IMP-063).
@@ -564,6 +573,10 @@ var (
 	ErrInvalidCredentials  = errors.New("invalid credentials")
 	ErrAccountDisabled     = errors.New("account disabled")
 	ErrInvalidSecondFactor = errors.New("invalid TOTP code")
+	// ErrOtherEntry refuses the right password of a directory's entry: the
+	// account of its name stands for another one, as when a name is given
+	// again to a new person.
+	ErrOtherEntry = errors.New("the name belongs to the account of another entry of the directory")
 )
 
 // Verify checks a local account's credentials. When TOTP is enabled on the
@@ -647,18 +660,6 @@ func (s *Store) secondFactor(u *User, code string) (usedRecovery bool, err error
 	return true, nil
 }
 
-// LDAPAuthenticator verifies a username/password against an external directory.
-// internal/ldap implements it; a nil value passed to Authenticate means LDAP is
-// disabled.
-type LDAPAuthenticator interface {
-	Authenticate(username, password string) error
-	// Decoy spends, for username, the directory's part of a login without
-	// its password and without binding to its entry: the round a login of
-	// a local account pays too, so that the time does not tell a local
-	// account from a directory's name (IMP-250). It reports nothing.
-	Decoy(username string)
-}
-
 // UserByUsername returns a copy of the account with the given username.
 func (s *Store) UserByUsername(username string) (*User, bool) {
 	s.mu.RLock()
@@ -670,25 +671,6 @@ func (s *Store) UserByUsername(username string) (*User, bool) {
 		}
 	}
 	return nil, false
-}
-
-// AddLDAPUser provisions a guest account for an LDAP-authenticated user, with no
-// local password. Fails if the username already exists.
-func (s *Store) AddLDAPUser(username string) (*User, error) {
-	if username == "" {
-		return nil, errors.New("username required")
-	}
-	now := time.Now().UTC()
-	u := User{
-		ID:         deriveUserID(username, now),
-		Username:   username,
-		Role:       RoleGuest,
-		AuthSource: "ldap",
-		Restricted: true, // new accounts start with their grants only (IMP-101 phase 3)
-		CreatedAt:  now,
-	}
-	created, _, err := s.addUser(u, false)
-	return created, err
 }
 
 // AuthResult is what Authenticate returns on success: the user, plus whether
@@ -707,33 +689,16 @@ type AuthResult struct {
 // (IMP-250): a local account's pays a decoy round, a directory's a decoy
 // comparison.
 //   - local account → bcrypt password, then the shared second-factor stage;
-//   - ldap account   → password verified against LDAP, second factor from the local record;
-//   - unknown + LDAP → LDAP bind, then auto-provision a guest account.
+//   - any other name → password verified against LDAP, then the account of
+//     the entry it found (findLDAPAccount), a new guest when it has none,
+//     with the second factor from the local record.
 func (s *Store) Authenticate(username, password, totpCode string, ldap LDAPAuthenticator) (AuthResult, error) {
 	if username == "" || password == "" {
 		return AuthResult{}, errors.New("missing credentials")
 	}
 	var u *User
-	existing, found := s.UserByUsername(username)
-	switch {
-	case found && existing.AuthSource == "ldap":
-		if ldap == nil {
-			return AuthResult{}, noAccount(password)
-		}
-		// The directory first, as for a name it does not know: a disabled
-		// account is said only after the right password. A local account's
-		// bcrypt too, so the time is a local login's (IMP-250).
-		err := ldap.Authenticate(username, password)
-		_ = noAccount(password)
-		if err != nil {
-			return AuthResult{}, ErrInvalidCredentials
-		}
-		if !existing.Enabled() {
-			return AuthResult{}, ErrAccountDisabled
-		}
-		u = existing
-
-	case found:
+	var entry []string // the directory's, for its accounts
+	if existing, ok := s.UserByUsername(username); ok && existing.AuthSource != "ldap" {
 		local, err := s.verifyPassword(username, password)
 		if ldap != nil {
 			// The round a directory's name costs (IMP-250).
@@ -743,34 +708,30 @@ func (s *Store) Authenticate(username, password, totpCode string, ldap LDAPAuthe
 			return AuthResult{}, err
 		}
 		u = local
-
-	default:
+	} else {
 		if ldap == nil {
 			return AuthResult{}, noAccount(password)
 		}
-		err := ldap.Authenticate(username, password)
-		_ = noAccount(password) // a local login's bcrypt (IMP-250)
+		// The directory first, for an account as for a name nobody has: a
+		// disabled account is said only after the right password. A local
+		// account's bcrypt too, so the time is a local login's (IMP-250).
+		var err error
+		entry, err = ldap.Authenticate(username, password)
+		_ = noAccount(password)
 		if err != nil {
 			return AuthResult{}, ErrInvalidCredentials
 		}
-		added, err := s.AddLDAPUser(username)
-		if err != nil {
-			// Race: a concurrent login provisioned it. Re-fetch — but only
-			// accept an LDAP-backed record. If a local account with this
-			// username landed in the meantime, a successful LDAP bind says
-			// nothing about it and must not open its session.
-			e, ok := s.UserByUsername(username)
-			if !ok || e.AuthSource != "ldap" {
-				return AuthResult{}, ErrInvalidCredentials
-			}
-			added = e
+		if u, err = s.ldapAccount(username, entry); err != nil {
+			return AuthResult{}, err
 		}
-		u = added
 	}
 
 	used, err := s.secondFactor(u, totpCode)
 	if err != nil {
 		return AuthResult{}, err
+	}
+	if u.AuthSource == "ldap" {
+		s.recordEntry(u, username, entry)
 	}
 	if used {
 		if fresh, ok := s.UserByID(u.ID); ok {
@@ -864,6 +825,10 @@ func (s *Store) addUser(u User, reclaim bool) (*User, *User, error) {
 	}
 	held := -1
 	for i, existing := range s.file.Users {
+		if u.LDAPEntry != "" && existing.LDAPEntry == u.LDAPEntry {
+			unlock()
+			return nil, nil, errors.New("the directory's entry already has an account")
+		}
 		if existing.Username != u.Username {
 			continue
 		}

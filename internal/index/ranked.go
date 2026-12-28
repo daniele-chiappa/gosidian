@@ -92,6 +92,13 @@ type SearchOptions struct {
 	// TextOnly ranks by weighted bm25 alone, without the title and
 	// structural factors: the baseline of the retrieval benchmark (bench/).
 	TextOnly bool
+	// View is what the reader sees: the backlinks that raise a note, and
+	// that Why counts, are those it reads. It takes no note out of the
+	// result, which Projects and Exclude do.
+	View *View
+
+	// text is the text View reads, set by rankedHits; nil for all of it.
+	text *readerText
 }
 
 // SearchWith runs a scoped, ranked FTS search: the query and each variant
@@ -126,8 +133,12 @@ func (i *Index) rankedHits(q string, opts SearchOptions) ([]rankedHit, error) {
 	if len(queries) == 0 {
 		return nil, nil
 	}
+	var err error
+	if opts.text, err = i.readerText(opts.View); err != nil {
+		return nil, err
+	}
 	if len(queries) == 1 {
-		parts := i.queryParts(queries[0])
+		parts := i.queryParts(queries[0], opts.text)
 		hits, err := i.rankedMatch(parts, " AND ", queries[0], opts, limit)
 		if err == nil && len(hits) < limit {
 			hits, err = i.withPartial(queries[0], parts, opts, limit, hits)
@@ -140,7 +151,7 @@ func (i *Index) rankedHits(q string, opts SearchOptions) ([]rankedHit, error) {
 	lists := make([][]rankedHit, 0, len(queries))
 	parts := make([][]queryPart, 0, len(queries))
 	for _, query := range queries {
-		ps := i.queryParts(query)
+		ps := i.queryParts(query, opts.text)
 		hits, err := i.rankedMatch(ps, " AND ", query, opts, depth)
 		if err != nil {
 			return nil, err
@@ -229,40 +240,15 @@ func (i *Index) rankedMatch(parts []queryPart, op, q string, opts SearchOptions,
 		return nil, nil
 	}
 	scope, args := scopeClause(opts.Projects, opts.Exclude)
-	pool := poolSize(limit)
-	// Prepared once per scope shape: the text changes only with the number
-	// of projects in or out, never with the query.
-	rows, err := prepDB{i.stmts}.Query(`
-        SELECT n.id, n.path, n.title, n.mtime, n.importance, `+bm25Expr+`
-        FROM notes_fts
-        JOIN notes n ON n.id = notes_fts.rowid
-        WHERE notes_fts MATCH ?`+scope+`
-        ORDER BY `+bm25Expr+`
-        LIMIT ?
-    `, append(append([]any{match}, args...), pool)...)
+	cands, err := i.textCandidates(match, parts, scope, args, poolSize(limit), opts.text)
 	if err != nil {
 		return nil, err
 	}
-	var cands []*candidate
-	// Scanned into once per search: declared in the loop, each row's would
-	// escape to the heap.
-	var bm25 float64
-	for rows.Next() {
-		c := &candidate{}
-		if err := rows.Scan(&c.hit.id, &c.hit.Path, &c.hit.Title, &c.mtime, &c.importance, &bm25); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		c.score = -bm25 // bm25() is negative, lower = better
+	for _, c := range cands {
 		c.hit.match, c.hit.parts, c.hit.query = match, parts, q
-		cands = append(cands, c)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	if !opts.TextOnly {
-		if err := i.applyStructure(cands, q); err != nil {
+		if err := i.applyStructure(cands, q, opts.View); err != nil {
 			return nil, err
 		}
 	}
@@ -284,6 +270,41 @@ func (i *Index) rankedMatch(parts []queryPart, op, q string, opts SearchOptions,
 		out = append(out, c.hit)
 	}
 	return out, nil
+}
+
+// textCandidates are the notes match (the parts, joined) finds in the scope,
+// at most pool, the best by bm25: FTS5's own, or the reader's of text.
+func (i *Index) textCandidates(match string, parts []queryPart, scope string, args []any, pool int, text *readerText) ([]*candidate, error) {
+	if text != nil {
+		return text.candidates(match, parts, scope, args, pool)
+	}
+	// Prepared once per scope shape: the text changes only with the number
+	// of projects in or out, never with the query.
+	rows, err := prepDB{i.stmts}.Query(`
+        SELECT n.id, n.path, n.title, n.mtime, n.importance, `+bm25Expr+`
+        FROM notes_fts
+        JOIN notes n ON n.id = notes_fts.rowid
+        WHERE notes_fts MATCH ?`+scope+`
+        ORDER BY `+bm25Expr+`
+        LIMIT ?
+    `, append(append([]any{match}, args...), pool)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var cands []*candidate
+	// Scanned into once per search: declared in the loop, each row's would
+	// escape to the heap.
+	var bm25 float64
+	for rows.Next() {
+		c := &candidate{}
+		if err := rows.Scan(&c.hit.id, &c.hit.Path, &c.hit.Title, &c.mtime, &c.importance, &bm25); err != nil {
+			return nil, err
+		}
+		c.score = -bm25 // bm25() is negative, lower = better
+		cands = append(cands, c)
+	}
+	return cands, rows.Err()
 }
 
 // withSnippets cuts the hits' snippets from their bodies and returns the
@@ -342,11 +363,11 @@ func relativeScore(score, best float64) float64 {
 // applyStructure multiplies every candidate's text relevance by the title,
 // backlink, importance, recency, pinned and archived factors and records them
 // in Why.
-func (i *Index) applyStructure(cands []*candidate, q string) error {
+func (i *Index) applyStructure(cands []*candidate, q string, v *View) error {
 	if len(cands) == 0 {
 		return nil
 	}
-	backlinks, tags, err := i.structureOf(cands)
+	backlinks, tags, err := i.structureOf(cands, v)
 	if err != nil {
 		return err
 	}
@@ -397,11 +418,12 @@ func (i *Index) applyStructure(cands []*candidate, q string) error {
 }
 
 // structureOf loads, for the candidate set, the inbound-link counts (distinct
-// source notes, self-links excluded) and the pinned / status:archived tags.
+// source notes, self-links excluded; those v reads, by the links as v sees
+// them) and the pinned / status:archived tags.
 //
 // The candidates go as JSON lists, so that the two statements have one text
 // whatever their number, prepared once (stmts.go).
-func (i *Index) structureOf(cands []*candidate) (map[string]int, map[int64]map[string]bool, error) {
+func (i *Index) structureOf(cands []*candidate, v *View) (map[string]int, map[int64]map[string]bool, error) {
 	paths := make([]string, len(cands))
 	ids := make([]int64, len(cands))
 	for k, c := range cands {
@@ -416,30 +438,12 @@ func (i *Index) structureOf(cands []*candidate) (map[string]int, map[int64]map[s
 		return nil, nil, err
 	}
 	db := prepDB{i.stmts}
-	backlinks := map[string]int{}
-	rows, err := db.Query(`
-        SELECT l.target_path, COUNT(DISTINCT l.src_id)
-        FROM links l JOIN notes s ON s.id = l.src_id
-        WHERE l.target_path IN (SELECT value FROM json_each(?)) AND s.path <> l.target_path
-        GROUP BY l.target_path`, string(pathList))
+	backlinks, err := i.backlinkCounts(paths, string(pathList), v)
 	if err != nil {
 		return nil, nil, err
 	}
-	for rows.Next() {
-		var p string
-		var n int
-		if err := rows.Scan(&p, &n); err != nil {
-			rows.Close()
-			return nil, nil, err
-		}
-		backlinks[p] = n
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
-	}
 	tags := map[int64]map[string]bool{}
-	rows, err = db.Query(`
+	rows, err := db.Query(`
         SELECT note_id, tag FROM tags
         WHERE note_id IN (SELECT value FROM json_each(?)) AND tag IN ('pinned', 'status:archived')`, string(idList))
 	if err != nil {

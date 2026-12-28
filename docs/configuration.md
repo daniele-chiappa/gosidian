@@ -86,6 +86,7 @@ among them; only `GOSIDIAN_LDAP_BIND_PASSWORD` and
 | `GOSIDIAN_PIPELINES_STEP_TIMEOUT` | `pipelines.step_timeout` | `15m` (the longest a step may run) |
 | `GOSIDIAN_PIPELINES_RETENTION` | `pipelines.retention` | `720h` (runs kept in `<state-dir>/jobs.db` after they end; `0` keeps them) |
 | `GOSIDIAN_PIPELINES_MAX_WAIT` | `pipelines.max_wait` | `168h` (the longest a `wait.call` may wait) |
+| `GOSIDIAN_PIPELINES_MAX_RETRY_AFTER` | `pipelines.max_retry_after` | `1h` (the longest a step waits to try again because the service it called, over `http.request` or a language model's, asked for it with `Retry-After`; one that asks for more gets this) |
 | `GOSIDIAN_PIPELINES_MAX_LLM_TOKENS` | `pipelines.max_llm_tokens` | `0` (no cap on the LLM tokens of one run) |
 | `GOSIDIAN_PIPELINES_MAX_INPUT_BYTES` | `pipelines.max_input_bytes` | `262144` (the bytes of a run's input) |
 | `GOSIDIAN_PIPELINES_MAX_OUTPUT_BYTES` | `pipelines.max_output_bytes` | `1048576` (the bytes of a step's output, and of the text files one result of a plugin gives back in place of attachments; raise it for steps that keep many results, and a plugin's own cap with it, such as the database plugin's `limits.max_result`) |
@@ -99,7 +100,7 @@ among them; only `GOSIDIAN_LDAP_BIND_PASSWORD` and
 | `GOSIDIAN_PIPELINES_MAX_PLUGIN_FILES_BYTES` | `pipelines.max_plugin_files_bytes` | `104857600` (100 MiB: the bytes of the files one result gives back) |
 | `GOSIDIAN_PIPELINES_MAX_PLUGIN_GRAPH_BYTES` | `pipelines.max_plugin_graph_bytes` | `8388608` (8 MiB: the bytes of a plugin's graph) |
 | `GOSIDIAN_PIPELINES_STARLARK_STEPS` | `pipelines.starlark_steps` | `10000000` (the steps of a `starlark` script) |
-| `GOSIDIAN_PIPELINES_HTTP_ALLOWLIST` | `pipelines.http_allowlist` | empty (comma-separated URL prefixes `http.request` and the callbacks may call; empty: none) |
+| `GOSIDIAN_PIPELINES_HTTP_ALLOWLIST` | `pipelines.http_allowlist` | empty (comma-separated URL prefixes `http.request` and the callbacks may call, the scheme, host and port matched whole; empty: none) |
 | `GOSIDIAN_PIPELINES_PUBLIC_URL` | `pipelines.public_url` | the `[oauth]` issuer (the server's address in `{{ run.resume_url }}`; empty: a path) |
 | `GOSIDIAN_PIPELINES_FILES_URL` | `pipelines.files_url` | the public URL (the server's address as the [plugins](plugins.md#files-by-reference) reach it, for the files they fetch by reference: `http://gosidian:8080` on a compose network; a plugin's own `files_url` wins) |
 | `GOSIDIAN_PIPELINES_MCP_URL` | `pipelines.mcp_url` | `files_url` (else the public URL) with `/mcp`: gosidian's MCP endpoint as the plugins reach it, for the nodes that ask for it with a token of the call ([plugins](plugins.md#gosidians-mcp-for-a-call)); a plugin's own `mcp_url` wins |
@@ -127,7 +128,7 @@ among them; only `GOSIDIAN_LDAP_BIND_PASSWORD` and
 | `GOSIDIAN_WEB_LAYOUT_MAX_ENTRIES` | `web.layout_max_entries` | `10000` (its entries) |
 | `GOSIDIAN_WEB_LAYOUT_MAX_FONT_BYTES` | `web.layout_max_font_bytes` | `33554432` (32 MiB: a font added to the catalog of the page-layout editor) |
 | `GOSIDIAN_WEB_PLUGIN_TIMEOUT` | `web.plugin_timeout` | `2m` (the longest the web UI waits for a plugin, a graph or the cut view, within the plugin's own `timeout`) |
-| `GOSIDIAN_SECRETS_KEY` | — | empty (32 bytes in base64, `openssl rand -base64 32`: the key of `<state-dir>/secrets.json`, the secrets the pipelines use; without it `gosidian secret` refuses and the nodes that need a secret fail) |
+| `GOSIDIAN_SECRETS_KEY` | — | empty (32 bytes in base64, `openssl rand -base64 32`: the key of `<state-dir>/secrets.json`, the secrets the pipelines use, each [of its projects](pipelines.md#secrets); without it `gosidian secret` refuses and the nodes that need a secret fail) |
 | `GOSIDIAN_TRASH_ENABLED` | `trash.enabled` | `false` |
 | `GOSIDIAN_TRASH_RETENTION` | `trash.retention` | `720h`; `0` keeps entries until purged |
 | `GOSIDIAN_LOGIN_SESSION_TTL` | `webauth.session_ttl` | `24h` (how long a web session lasts since it was last renewed; at least `2m`) |
@@ -297,7 +298,7 @@ middle of the writes, and on a vault full of images that took a core at
 **No delta search on compressed formats.** At start gosidian also writes a
 managed block into the repository's `info/attributes` with `-delta` on the
 attachment formats that are already compressed: png, jpg, jpeg, gif, webp,
-pdf, zip, docx and xlsx, in any case. A delta between two images saves next
+pdf, zip, docx, xlsx and pptx, in any case. A delta between two images saves next
 to nothing, and looking for one made every pack cost seconds of CPU: on a
 copy of a 1.1 GB repository, 95% PNG, a repack went from 21.5 to 6.4 s of
 CPU, the full one from 60.8 to 21.0 s, the pack 0.1% larger. The notes,
@@ -463,10 +464,13 @@ gosidian user setup   --vault <path> --username <s> [--totp] [--replace]
 gosidian user add     --vault <path> --username <s> [--role member|guest]
 gosidian user disable --vault <path> (--username <s> | --all)
 gosidian user list    --vault <path>
-gosidian healthcheck  [--addr <host:port>]
-gosidian import-vault --vault <path> [flags]
+gosidian user ldap-reset --vault <path> (--username <s> | --all)   # untie LDAP accounts from their directory entry
+gosidian healthcheck  [--url <url>] [--timeout <duration>]
+gosidian import-vault --from <path> --to <path> [--overwrite]   # 1 when something was not copied
 gosidian secret set <name>               # the value on standard input
-gosidian secret list | delete <name>
+gosidian secret assign <name> <project>...   # the notes of these projects may use it; or --all-projects
+gosidian secret unassign <name> [<project>...]
+gosidian secret list | delete <name>     # who uses each, never a value
 gosidian pipeline token create --pipeline <path.md> --name <service>
 gosidian pipeline token list [--pipeline <path.md>] | revoke <id>
 gosidian plugin list | show <name>       # the plugins and the manifest one serves
@@ -477,7 +481,24 @@ gosidian plugin unbind <project> <folder> # a source of a plugin as a folder of 
 gosidian version                         # print the build version (also --version)
 ```
 
-Run `gosidian token -h` etc. for per-subcommand options.
+Run `gosidian token -h` etc. for per-subcommand options, and `gosidian
+--help` for the server's.
+
+A command line with something gosidian does not know, a misspelt command, an
+argument too many or an unknown option, is refused before anything is done:
+the exit code is 2, and standard error names the argument and, when one is
+close, the command meant (`unknown command "tokne" (did you mean
+"token"?)`). The server takes options alone, and a command goes before its
+options. In a script, quote a value that has spaces and give a switch its
+value as `--switch=value`.
+
+`import-vault` ends with exit code 1 when it left out something of the
+source: a file or a folder it could not read or write, or a symbolic link,
+which it does not follow. It copies the rest, names on standard error what
+it left out, and counts it in its last line. The hidden files and folders
+at the top of the source (`.obsidian`, `.git`) stay out by design, and so
+do the files the destination already has, without `--overwrite`: neither
+is a failure.
 
 ## State directory
 

@@ -215,7 +215,7 @@ func fullOnly(t *testing.T, idx *Index, q string, opts SearchOptions) []SearchHi
 	queries := distinctQueries(q, opts.Variants)
 	var hits []rankedHit
 	if len(queries) == 1 {
-		full, err := idx.rankedMatch(idx.queryParts(q), " AND ", q, opts, opts.Limit)
+		full, err := idx.rankedMatch(idx.queryParts(q, nil), " AND ", q, opts, opts.Limit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -224,7 +224,7 @@ func fullOnly(t *testing.T, idx *Index, q string, opts SearchOptions) []SearchHi
 		depth := min(max(opts.Limit*3, minFusedDepth), maxPool)
 		var lists [][]rankedHit
 		for _, query := range queries {
-			full, err := idx.rankedMatch(idx.queryParts(query), " AND ", query, opts, depth)
+			full, err := idx.rankedMatch(idx.queryParts(query, nil), " AND ", query, opts, depth)
 			if err != nil {
 				t.Fatal(err)
 			}

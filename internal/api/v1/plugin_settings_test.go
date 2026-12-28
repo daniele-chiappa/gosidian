@@ -1,13 +1,16 @@
 package v1
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -188,5 +191,48 @@ func TestPluginSettings(t *testing.T) {
 		if w.Code != http.StatusForbidden {
 			t.Errorf("a member, %s: %d %s", m, w.Code, w.Body.String())
 		}
+	}
+}
+
+// A plugin that does not answer about its settings ends the wait at [web]
+// plugin_timeout, as its graphs do.
+func TestPluginSettings_MutePlugin(t *testing.T) {
+	f := graphFixture(t)
+	zepp, _ := settingsPlugin(t, "zepp", true)
+	h := zepp.Config.Handler
+	mute := make(chan struct{})
+	t.Cleanup(func() { close(mute) }) // before the server closes, which waits for its calls
+	zepp.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "settings_test") {
+			<-mute
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		h.ServeHTTP(w, r)
+	})
+	reg, err := plugins.New([]plugins.Config{{Name: "zepp", URL: zepp.URL + "/mcp"}}, t.TempDir(), nil, "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	reg.Check(ctx)
+	st, _ := reg.State("zepp")
+	if _, err := reg.Accept(ctx, "zepp", st.SHA, "test"); err != nil {
+		t.Fatal(err)
+	}
+	f.router.deps.Plugins = reg
+	f.router.web.PluginTimeout = 200 * time.Millisecond
+	done := make(chan *recorder, 1)
+	go func() {
+		done <- f.doAuthRecorder(http.MethodPost, "/api/v1/plugins/zepp/settings/test", "", nil)
+	}()
+	select {
+	case w := <-done:
+		if w.code != http.StatusBadGateway {
+			t.Errorf("%d %s", w.code, w.body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waiting for the plugin")
 	}
 }

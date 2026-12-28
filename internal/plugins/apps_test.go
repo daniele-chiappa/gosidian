@@ -76,6 +76,20 @@ func TestManifest_Apps(t *testing.T) {
 		t.Errorf("%d apps accepted", len(many))
 	}
 
+	// An app that converts documents opens no notes (IMP-254).
+	conv := app(map[string]any{"name": "browser", "bridge": ConvertBridge})
+	if _, err := ParseManifest(m(conv), "layout"); err == nil {
+		t.Error("convert/1 with a note type: accepted")
+	}
+	delete(conv, "note_type")
+	man, err = ParseManifest(m(app(nil), conv), "layout")
+	if err != nil {
+		t.Fatalf("an app of the bridge convert/1: %v", err)
+	}
+	if a, _ := man.App("browser"); a.Bridge != ConvertBridge || a.NoteType != "" {
+		t.Errorf("convert/1 app = %+v", a)
+	}
+
 	// An app that edits a fenced block of its notes (IMP-260).
 	blk, err := ParseManifest(m(app(map[string]any{"bridge": BlockBridge, "block": "gesto", "note_type": "gesto"})), "layout")
 	if err != nil {

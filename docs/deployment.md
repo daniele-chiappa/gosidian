@@ -220,6 +220,35 @@ Recommended cadence: nightly tarball of `./vault` and of the state dir
 14-day retention. If git sync is enabled, the remote already holds a
 second copy of the notes themselves.
 
+## Stopping
+
+At the first `SIGTERM` or `Ctrl-C` the server ends the open requests (at
+most 5 seconds), puts down the steps of the pipelines that are running, which
+the next start takes back, and then makes the last git commit and its push,
+which may take as long as `git.push_timeout`. A second signal ends the
+process at once, with exit code 1 and a line in the log that says what it
+did not wait for: nothing is lost that was written to the vault, and the
+next commit takes along what that one left. `docker stop` sends one
+`SIGTERM`, and a `SIGKILL` 10 seconds later: with a slow remote, give it
+more with `stop_grace_period` in the compose file.
+
+## A folder the server cannot read
+
+A folder or a note of the vault whose permissions do not let the server's
+user (uid 65532 in the image) read it, often after a copy made as another
+user, does not stop the start. The server skips it and says so in its log:
+
+```
+scan: acme/private cannot be read, skipped (open /vault/acme/private: permission denied): the index keeps the 12 note(s) it had there, as they were; give it to the server's user and restart
+```
+
+Its notes stay in the search and in the lists as they were last indexed, but
+opening one gives an error, and nothing that changes in there is seen. Git
+sync leaves the folder's files as they were last committed. Give the folder
+to the server's user (`chown -R 65532:65532`), or its group, and restart:
+the scan reads it again. A vault whose own folder cannot be read is still an
+error at the start.
+
 ## Health probe
 
 ```bash

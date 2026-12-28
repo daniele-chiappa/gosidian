@@ -332,6 +332,19 @@ func TestFleetTeam_ProblemsOnTheNotesLines(t *testing.T) {
 	}
 }
 
+// The path of a team is checked the same way to read it and to change it.
+func TestFleetTeam_BadPaths(t *testing.T) {
+	f := newNotesFixture(t)
+	f.seedNote(t, "p/a.md", "x")
+	for path, want := range map[string]int{"": 400, "p/a.txt": 400, "p": 400, ".git/a.md": 400, "p/none.md": 404} {
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			if rec := f.doAuthRecorder(method, "/api/v1/fleet/teams/"+path, `{"ops":[]}`, nil); rec.code != want {
+				t.Errorf("%s %q: %d %s, want %d", method, path, rec.code, rec.body, want)
+			}
+		}
+	}
+}
+
 func TestFleetTeam_WhoMayReadIt(t *testing.T) {
 	f := seedOffice(t)
 	for path, code := range map[string]int{
@@ -380,6 +393,18 @@ func (e fakeOfficeEngine) SubAgentProblems(fleet.Team, fleet.Role, pipeline.Read
 }
 func (e fakeOfficeEngine) Now() time.Time { return time.Date(2026, 11, 18, 16, 0, 0, 0, time.UTC) }
 
+// A task whose status is no single word is open, as it is read, whatever the
+// index lists.
+func TestFleetTeam_AStatusWrittenAsAList(t *testing.T) {
+	f := seedOffice(t)
+	f.createNote(t, "Alpha/tasks/f.md", officeTaskNote("Una lista", "doc", "["+fleet.Completed+"]"))
+	w := f.doAuthRecorder(http.MethodGet, "/api/v1/fleet/teams/Alpha/squadra.md", "", nil)
+	out, _ := readOffice(t, w.body)
+	if doc := out.Roles["doc"]; doc == nil || len(doc.Tasks) != 1 || doc.Tasks[0].Path != "Alpha/tasks/f.md" {
+		t.Errorf("doc's tasks: %+v", doc)
+	}
+}
+
 // With the pipelines on, a task that waits holds its role, and each role
 // sums today's spend of its tasks, closed ones too.
 func TestFleetTeam_WaitsAndSpendFromTheEngine(t *testing.T) {
@@ -399,7 +424,7 @@ func TestFleetTeam_WaitsAndSpendFromTheEngine(t *testing.T) {
 			"":                 {CostUSD: 9, Tokens: 9, Steps: 9},
 		},
 	}
-	f.router.officeState(&out, team, eng, f.router.deps.Vault.Load)
+	f.router.officeState(&out, team, eng, f.router.deps.Vault.Load, f.router.projectTasks("Alpha"))
 	if out.SpentToday == nil || *out.SpentToday != eng.team {
 		t.Errorf("the team's spend: %+v", out.SpentToday)
 	}

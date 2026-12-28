@@ -24,7 +24,7 @@ func TestIndex_HTMLNote(t *testing.T) {
 		t.Errorf("html outlinks = %+v, want →proj/parser.md", outs)
 	}
 	// Backlink: the markdown note sees the html note linking to it.
-	bl, _ := idx.Backlinks("proj/parser.md")
+	bl, _ := idx.Backlinks("proj/parser.md", nil)
 	if len(bl) != 1 || bl[0].Path != "proj/dash.html" {
 		t.Errorf("backlinks = %+v, want [proj/dash.html]", bl)
 	}

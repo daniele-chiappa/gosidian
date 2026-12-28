@@ -7,6 +7,121 @@ one, newest first, and do what each one says. MCP clients keep the tool list
 they read when they connected, so reconnect them after an upgrade to see new
 tools and arguments. The full notes of every release are in `CHANGELOG.md`.
 
+## 2.199.0 — A document becomes a note, and PowerPoint attachments
+
+- Nothing to do for the update itself: no index is made again, and going
+  back to 2.198.1 works on the same files. A `.pptx` attached in the
+  meantime stays in the vault, but 2.198.1 does not take it as an
+  attachment.
+- **New note → Document** shows only with a plugin that converts. That is
+  docling-rs from its 0.2.0, with `CONVERT_PUBLIC_URL` set: update
+  gosidian first, because an older one refuses that plugin's manifest once
+  the address is set. To go back, unset `CONVERT_PUBLIC_URL` first.
+
+## 2.198.1 — New indexes, and the presets on the plugins of 26 December
+
+- `jobs.db` and `in.db` get an index each at the first start, by
+  themselves. Going back to 2.198.0 works on the same files.
+- In a vault with more than 500 pipeline notes, those after the first 500
+  by path start again by their triggers: they did not, with nothing to say
+  so. Turn off the ones that should stay still before the update.
+- With the presets, run `gosidian plugin accept --pending` after the
+  update. pi and exec refuse a repository whose address holds a password
+  or a token: move it to SSH, with a deploy key.
+
+## 2.198.0 — The secrets of a project, whole command lines, the directory's entries
+
+- **A note uses only the secrets of its project.** The secrets saved until
+  now are of no project: right after the update, the pipelines with a
+  `secret_header` fail at that node, and the bots with `keys` or `signed`
+  leave their plugin. The server names them in its log at the start
+  (`secrets: 2 belong to no project…`); give each to the projects whose
+  notes use it, and it counts at once for the pipelines, within five
+  minutes for the bots:
+
+      gosidian secret list
+      gosidian secret assign <name> <project>...
+      gosidian secret assign <name> --all-projects
+
+  What the server's configuration names (`api_key_secret`,
+  `token_secret`) needs nothing. A secret of yours called `chat.…` is no
+  longer usable in a note: save it again under another name.
+- gosidian refuses a command line it does not understand, with exit code
+  2: a misspelt command, which started a server, an argument too many, a
+  command after an option. Check the scripts and the `command:` of a
+  compose file that pass something to gosidian; a start without arguments
+  or with the documented options is as before. `token create`, `user add`
+  and `user setup` exit 2 where they exited 1.
+- `import-vault` exits 1 when it did not copy everything, symbolic links
+  included; its last line has other words. `user status` without accounts
+  prints `disabled` followed by why: a script looks at its first word.
+- A second `Ctrl-C` or `SIGTERM` during the stop ends the server at once,
+  with exit code 1. A supervisor that sends the signal twice cuts the last
+  git push.
+- With LDAP sign-in, each account is tied at its next sign-in to the
+  directory's entry it stands for. Before the upgrade, disable the
+  accounts of people who left: until it is tied, an account goes to
+  whoever has its name in the directory. Someone with two accounts for one
+  entry (the name and the e-mail address, with a filter that takes both)
+  keeps the one they sign in with first. Let the service account read
+  `entryUUID` (`objectGUID` in Active Directory). After a directory is
+  made again with new identifiers, run `gosidian user ldap-reset --all`.
+- A step that was running when the server went down three times now fails,
+  where it was run again at every start; stopping or updating the server
+  never counts. The end of a run cut short by a stop is finished at the
+  next start: a receiver of `callback_url` may get the same summary twice,
+  with the same `run`. The runs that ended before the update call nothing
+  again.
+- A service's `Retry-After` is honoured up to an hour: raise `[pipelines]
+  max_retry_after` (`GOSIDIAN_PIPELINES_MAX_RETRY_AFTER`) where a
+  provider's quota comes back later.
+- A task in `input-required`, `review` or `backlog` keeps its state when
+  the lease of its agent ends; it no longer goes back to `submitted` or
+  fails. An automation that counted on that return answers the task, or
+  puts it back to `submitted`, by itself.
+- A new lint rule, `task-cycle` (warning), reports open tasks whose
+  `depends_on` go round; `lint_disable: [task-cycle]` on the first of them
+  silences it.
+- At the first scan the files of the IN folders that cannot be read get
+  status `error` with their reason, and the batches they held close:
+  **their pipelines start then**, also for files that had been waiting for
+  a long time. A pipeline with `batch: true` gets `left_out` and
+  `left_out_count` in its trigger; `in.list` with `batch` leaves out the
+  files that cannot be read, unless `status` asks for them.
+- `jobs.db` and `in.db` get new columns at the first start, by
+  themselves. Going back to 2.197.0 works on the same files. That version
+  lets every note use any secret again, and forgets the assignments when
+  it writes a secret (`secret set`, `secret delete`, a bot's new run
+  token): assign them again after the next update. It forgets the ties of
+  the LDAP accounts at the first change of the accounts, does not finish
+  the ends of runs or the batches left halfway, and keeps status `error`
+  on a file of IN also once it reads: put it back as new from the IN
+  window.
+
+## 2.197.0 — Allowlists of whole hosts, stricter commands, the directory's names
+
+- `[pipelines] http_allowlist` (`GOSIDIAN_PIPELINES_HTTP_ALLOWLIST`)
+  matches the scheme, the host and the port whole. An entry with a host
+  left incomplete on purpose, as `https://api.example`, no longer matches
+  `https://api.example.com`: write each host whole, or the
+  `http.request` steps and the callbacks that counted on it are refused.
+- `token create`, `user add` and `user setup` refuse an argument they do
+  not know instead of leaving the rest unread. In a script, quote a value
+  with spaces and give a switch its value as `--self-improve=true`.
+  Look at the tokens and accounts such a script made (`gosidian token
+  list`): one may reach further than it was meant to.
+- With LDAP sign-in, a name written in another case is the same account
+  from now on, but an account made before stays and still signs in. Look
+  in Admin → Users for two names that differ by case or spaces alone,
+  above all where one is disabled, and disable the one left over.
+- A bot's `conversations.keep` over 36500 days is refused: leave it out to
+  keep them always.
+- The presets' plugins have new manifests: `gosidian plugin accept
+  --pending` after the update.
+- The first start reads the whole audit log once, for the authors of the
+  notes, and adds two indexes to `jobs.db`; the next ones read only the
+  lines added since.
+
 ## 2.191.0 — A note moved keeps its folder
 
 - `memory_move_note` puts the note in the folder it had, where it put it

@@ -196,7 +196,7 @@ func (e *Engine) chat(ctx context.Context, env *Env, with map[string]any, msgs [
 		}
 	} else if p.APIKeySecret != "" {
 		if e.secrets == nil {
-			return nil, errors.New("secrets are not configured on this server (GOSIDIAN_SECRETS_KEY)")
+			return nil, errNoSecrets
 		}
 		key, err := e.secrets.Get(p.APIKeySecret)
 		if err != nil {
@@ -223,7 +223,7 @@ func (e *Engine) chat(ctx context.Context, env *Env, with map[string]any, msgs [
 			return nil, err
 		}
 		if err := json.Unmarshal(data, &cr); err != nil {
-			return nil, retryable(resp, fmt.Errorf("provider %q answered %d, not JSON", p.Name, resp.StatusCode))
+			return nil, e.retryable(resp, fmt.Errorf("provider %q answered %d, not JSON", p.Name, resp.StatusCode))
 		}
 	}
 	if resp.StatusCode >= 400 || cr.Error != nil {
@@ -231,7 +231,7 @@ func (e *Engine) chat(ctx context.Context, env *Env, with map[string]any, msgs [
 		if cr.Error != nil {
 			msg += ": " + cr.Error.Message
 		}
-		return nil, retryable(resp, fmt.Errorf("provider %q answered %s", p.Name, msg))
+		return nil, e.retryable(resp, fmt.Errorf("provider %q answered %s", p.Name, msg))
 	}
 	if len(cr.Choices) == 0 {
 		return nil, fmt.Errorf("provider %q answered no choice", p.Name)

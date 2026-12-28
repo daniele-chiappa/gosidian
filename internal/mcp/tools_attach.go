@@ -380,7 +380,7 @@ func (s *Server) handleAttachmentInfo(ctx context.Context, req mcp.CallToolReque
 	basename := filepath.Base(rel)
 	var referencedBy []string
 	hits, err := s.index.SearchWith(basename, index.SearchOptions{Limit: 100,
-		Projects: tok.ProjectList(), Exclude: s.hiddenProjects()})
+		Projects: tok.ProjectList(), Exclude: s.hiddenProjects(), View: s.readerView(tok)})
 	if err == nil {
 		for _, h := range hits {
 			if !tok.AllowsPath(h.Path) {

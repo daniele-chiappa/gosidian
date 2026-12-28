@@ -59,26 +59,39 @@ func (r *Router) handleLayouts(w http.ResponseWriter, req *http.Request) {
 		WriteError(w, http.StatusBadRequest, CodeValidationFormat, "invalid path")
 		return
 	}
-	switch {
-	case action == "/export" && req.Method == http.MethodPost:
-		r.exportLayout(w, req, clean)
-	case action == "/pieces" && req.Method == http.MethodGet:
-		r.layoutPieces(w, req, clean)
-	case action == "/pieces" && req.Method == http.MethodPost:
-		r.addPiece(w, req, clean)
-	case action == "/pieces/number" && req.Method == http.MethodPost:
-		r.numberPieces(w, req, clean)
-	case action == "/pieces/edit" && req.Method == http.MethodPost:
-		r.editPiece(w, req, clean)
-	case action == "/pieces/reorder" && req.Method == http.MethodPost:
-		r.reorderPieces(w, req, clean)
-	case action == "" && req.Method == http.MethodGet:
+	var write func(http.ResponseWriter, *http.Request, *RequestUser, string)
+	switch req.Method + " " + action {
+	case "GET ":
 		r.openLayout(w, req, clean)
-	case action == "" && req.Method == http.MethodPut:
-		r.saveLayout(w, req, clean)
+		return
+	case "GET /pieces":
+		r.layoutPieces(w, req, clean)
+		return
+	case "PUT ":
+		write = r.saveLayout
+	case "POST /export":
+		write = r.exportLayout
+	case "POST /pieces":
+		write = r.addPiece
+	case "POST /pieces/number":
+		write = r.numberPieces
+	case "POST /pieces/edit":
+		write = r.editPiece
+	case "POST /pieces/reorder":
+		write = r.reorderPieces
 	default:
 		WriteError(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed")
+		return
 	}
+	user := UserFromContext(req.Context())
+	if user == nil {
+		WriteError(w, http.StatusUnauthorized, CodeAuthTokenInvalid, "no user in context")
+		return
+	}
+	if denyGuestWrite(w, user) || r.denyWriteProject(w, user.principal(), projectOf(clean)) {
+		return
+	}
+	write(w, req, user, clean)
 }
 
 func (r *Router) layoutLimits() layout.Limits {
@@ -187,15 +200,7 @@ func (r *Router) readLayoutLink(p authz.Principal, link string, max int64) ([]by
 
 // saveLayout answers PUT: the package the editor saved, taken apart. Every
 // file is checked before anything is written (layout.Take, layout.Store).
-func (r *Router) saveLayout(w http.ResponseWriter, req *http.Request, rel string) {
-	user := UserFromContext(req.Context())
-	if user == nil {
-		WriteError(w, http.StatusUnauthorized, CodeAuthTokenInvalid, "no user in context")
-		return
-	}
-	if denyGuestWrite(w, user) || r.denyWriteProject(w, user.principal(), projectOf(rel)) {
-		return
-	}
+func (r *Router) saveLayout(w http.ResponseWriter, req *http.Request, user *RequestUser, rel string) {
 	lim := r.layoutLimits()
 	raw, ok := readLimited(w, req, lim.MaxBytes)
 	if !ok {
@@ -255,15 +260,7 @@ func writeLayoutProblem(w http.ResponseWriter, p *layout.Problem) {
 // kept, as an attachment the note names in layout_pdfs. With &version=<tag>
 // it is that version's, by its label, beside the others; without, the
 // draft's, which takes the place of the one before (IMP-229).
-func (r *Router) exportLayout(w http.ResponseWriter, req *http.Request, rel string) {
-	user := UserFromContext(req.Context())
-	if user == nil {
-		WriteError(w, http.StatusUnauthorized, CodeAuthTokenInvalid, "no user in context")
-		return
-	}
-	if denyGuestWrite(w, user) || r.denyWriteProject(w, user.principal(), projectOf(rel)) {
-		return
-	}
+func (r *Router) exportLayout(w http.ResponseWriter, req *http.Request, user *RequestUser, rel string) {
 	name := req.URL.Query().Get("name")
 	if name == "" || strings.ToLower(path.Ext(name)) != ".pdf" {
 		WriteError(w, http.StatusBadRequest, CodeValidationFormat, "name: the exported file's name, a .pdf")
@@ -375,25 +372,24 @@ func (r *Router) pieceImagePath(p authz.Principal, rel, src string) string {
 		f, _ := r.deps.Vault.ResolveAttachment(name, projectOf(rel), func(project string) bool { return p.CanAccessProject(project, r.accessConfig()) })
 		return f
 	})
-	clean, err := r.deps.Vault.Rel(found)
-	if err != nil || found == "" || !r.canSee(p, clean) || !strings.Contains("/"+clean, "/attachments/") || !r.deps.Vault.Exists(clean) {
-		return ""
-	}
+	clean, _ := r.readableAttachment(p, found)
 	return clean
+}
+
+// readableAttachment is the attachment rel names; false when there is none
+// or p may not read it.
+func (r *Router) readableAttachment(p authz.Principal, rel string) (string, bool) {
+	clean, err := r.deps.Vault.Rel(rel)
+	if err != nil || !r.canSee(p, clean) || !strings.Contains("/"+clean, "/attachments/") || !r.deps.Vault.Exists(clean) {
+		return "", false
+	}
+	return clean, true
 }
 
 // numberPieces answers POST …/pieces/number: a comment before the blocks
 // that have none, every one, or with {"n": 3} those of that piece, each a
 // piece of its own. The answer is the pieces as they are now.
-func (r *Router) numberPieces(w http.ResponseWriter, req *http.Request, rel string) {
-	user := UserFromContext(req.Context())
-	if user == nil {
-		WriteError(w, http.StatusUnauthorized, CodeAuthTokenInvalid, "no user in context")
-		return
-	}
-	if denyGuestWrite(w, user) || r.denyWriteProject(w, user.principal(), projectOf(rel)) {
-		return
-	}
+func (r *Router) numberPieces(w http.ResponseWriter, req *http.Request, user *RequestUser, rel string) {
 	var in struct {
 		N *int `json:"n"`
 	}
@@ -422,28 +418,39 @@ func (r *Router) numberPieces(w http.ResponseWriter, req *http.Request, rel stri
 	if in.N != nil {
 		which = *in.N
 	}
-	content := layout.Number(note.Content, which)
+	r.writePieces(w, req, user, note, layout.Number(note.Content, which))
+}
+
+// writePieces writes the note with its pieces changed, unless they are as
+// they were, and answers with them.
+func (r *Router) writePieces(w http.ResponseWriter, req *http.Request, user *RequestUser, note *vault.Note, content []byte) {
 	if bytes.Equal(content, note.Content) {
 		w.Header().Set("ETag", quoteETag(note.ETag()))
-		WriteJSON(w, http.StatusOK, r.piecesBody(req, rel, note.ETag(), content))
+		WriteJSON(w, http.StatusOK, r.piecesBody(req, note.Path, note.ETag(), content))
 		return
 	}
-	r.writeLayoutNote(w, req, user, rel, content, func(etag string) any { return r.piecesBody(req, rel, etag, content) })
+	r.writeLayoutNote(w, req, user, note.Path, content, func(etag string) any { return r.piecesBody(req, note.Path, etag, content) })
+}
+
+// pieceError answers a change of the pieces the note does not take.
+func pieceError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, layout.ErrPieceChanged):
+		WriteError(w, http.StatusConflict, CodeConflict, err.Error())
+	case errors.Is(err, layout.ErrOrder):
+		WriteError(w, http.StatusBadRequest, CodeValidationFormat, err.Error())
+	case errors.Is(err, layout.ErrEmptyPiece):
+		WriteError(w, http.StatusUnprocessableEntity, CodeValidationFormat, err.Error())
+	default:
+		WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
+	}
 }
 
 // addPiece answers POST …/pieces: a text or an image added from the design
 // comes into the note as a piece of its own, after the piece {"after": 3},
 // before every piece with -1, or at its end. The answer is the pieces as they
 // are now and the new one, in "added".
-func (r *Router) addPiece(w http.ResponseWriter, req *http.Request, rel string) {
-	user := UserFromContext(req.Context())
-	if user == nil {
-		WriteError(w, http.StatusUnauthorized, CodeAuthTokenInvalid, "no user in context")
-		return
-	}
-	if denyGuestWrite(w, user) || r.denyWriteProject(w, user.principal(), projectOf(rel)) {
-		return
-	}
+func (r *Router) addPiece(w http.ResponseWriter, req *http.Request, user *RequestUser, rel string) {
 	raw, ok := readLimited(w, req, r.layoutLimits().MaxDocument)
 	if !ok {
 		return
@@ -460,8 +467,8 @@ func (r *Router) addPiece(w http.ResponseWriter, req *http.Request, rel string) 
 	}
 	text := in.Text
 	if in.Image != "" {
-		clean, err := r.deps.Vault.Rel(in.Image)
-		if err != nil || !r.canSee(principalFromContext(req), clean) || !strings.Contains("/"+clean, "/attachments/") || !r.deps.Vault.Exists(clean) {
+		clean, ok := r.readableAttachment(principalFromContext(req), in.Image)
+		if !ok {
 			WriteError(w, http.StatusBadRequest, CodeValidationFormat, "image: no attachment the reader may read")
 			return
 		}
@@ -488,15 +495,7 @@ func (r *Router) addPiece(w http.ResponseWriter, req *http.Request, rel string) 
 // reorderPieces answers POST …/pieces/reorder with {"order": [{n, hash}, …]}:
 // the numbered pieces of the note in that order, each read with that hash
 // (IMP-231). A piece changed since is a 409, as for edit.
-func (r *Router) reorderPieces(w http.ResponseWriter, req *http.Request, rel string) {
-	user := UserFromContext(req.Context())
-	if user == nil {
-		WriteError(w, http.StatusUnauthorized, CodeAuthTokenInvalid, "no user in context")
-		return
-	}
-	if denyGuestWrite(w, user) || r.denyWriteProject(w, user.principal(), projectOf(rel)) {
-		return
-	}
+func (r *Router) reorderPieces(w http.ResponseWriter, req *http.Request, user *RequestUser, rel string) {
 	raw, ok := readLimited(w, req, 1<<20)
 	if !ok {
 		return
@@ -515,37 +514,18 @@ func (r *Router) reorderPieces(w http.ResponseWriter, req *http.Request, rel str
 		return
 	}
 	content, err := layout.Reorder(note.Content, in.Order)
-	switch {
-	case errors.Is(err, layout.ErrPieceChanged):
-		WriteError(w, http.StatusConflict, CodeConflict, err.Error())
-		return
-	case errors.Is(err, layout.ErrOrder):
-		WriteError(w, http.StatusBadRequest, CodeValidationFormat, err.Error())
-		return
-	case err != nil:
-		WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
+	if err != nil {
+		pieceError(w, err)
 		return
 	}
-	if bytes.Equal(content, note.Content) {
-		WriteJSON(w, http.StatusOK, r.piecesBody(req, rel, note.ETag(), content))
-		return
-	}
-	r.writeLayoutNote(w, req, user, rel, content, func(etag string) any { return r.piecesBody(req, rel, etag, content) })
+	r.writePieces(w, req, user, note, content)
 }
 
 // editPiece answers POST …/pieces/edit: a new text for a piece, {n, hash,
 // text}, from the design (IMP-228). The hash is the piece's as it was read:
 // a change elsewhere in the note does not stop this, one to the same piece
 // is a 409. The answer is the pieces as they are now.
-func (r *Router) editPiece(w http.ResponseWriter, req *http.Request, rel string) {
-	user := UserFromContext(req.Context())
-	if user == nil {
-		WriteError(w, http.StatusUnauthorized, CodeAuthTokenInvalid, "no user in context")
-		return
-	}
-	if denyGuestWrite(w, user) || r.denyWriteProject(w, user.principal(), projectOf(rel)) {
-		return
-	}
+func (r *Router) editPiece(w http.ResponseWriter, req *http.Request, user *RequestUser, rel string) {
 	raw, ok := readLimited(w, req, r.layoutLimits().MaxDocument)
 	if !ok {
 		return
@@ -566,22 +546,11 @@ func (r *Router) editPiece(w http.ResponseWriter, req *http.Request, rel string)
 		return
 	}
 	content, err := layout.Replace(note.Content, in.N, in.Hash, in.Text)
-	switch {
-	case errors.Is(err, layout.ErrPieceChanged):
-		WriteError(w, http.StatusConflict, CodeConflict, err.Error())
-		return
-	case errors.Is(err, layout.ErrEmptyPiece):
-		WriteError(w, http.StatusUnprocessableEntity, CodeValidationFormat, err.Error())
-		return
-	case err != nil:
-		WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
+	if err != nil {
+		pieceError(w, err)
 		return
 	}
-	if bytes.Equal(content, note.Content) {
-		WriteJSON(w, http.StatusOK, r.piecesBody(req, rel, note.ETag(), content))
-		return
-	}
-	r.writeLayoutNote(w, req, user, rel, content, func(etag string) any { return r.piecesBody(req, rel, etag, content) })
+	r.writePieces(w, req, user, note, content)
 }
 
 // designKeys are the frontmatter's fields of a note's design.

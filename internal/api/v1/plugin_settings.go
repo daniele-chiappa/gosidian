@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -159,23 +160,19 @@ func (r *Router) readPluginSettings(req *http.Request, plugin string, spec *plug
 	return view, nil
 }
 
-// errPluginRefused is the plugin's own error, which the owner reads.
-type errPluginRefused struct{ msg string }
-
-func (e errPluginRefused) Error() string { return e.msg }
-
 // callPluginSettings calls an internal tool of the plugin and reads its
 // result into out (nil: none wanted).
 func (r *Router) callPluginSettings(req *http.Request, plugin, tool string, args map[string]any, out any) error {
-	user := UserFromContext(req.Context())
-	meta := map[string]any{plugins.MetaCaller: "web:" + user.Username}
-	res, err := r.deps.Plugins.CallTool(req.Context(), plugin, tool, args, meta)
+	meta := map[string]any{plugins.MetaCaller: callerOf(req)}
+	ctx, cancel := context.WithTimeout(req.Context(), r.web.PluginTimeout)
+	defer cancel()
+	res, err := r.deps.Plugins.CallTool(ctx, plugin, tool, args, meta)
 	if err != nil {
 		return err
 	}
 	text := toolText(res)
 	if res.IsError {
-		return errPluginRefused{msg: text}
+		return &plugins.RefusedError{Msg: text}
 	}
 	if out == nil {
 		return nil
@@ -194,7 +191,7 @@ func (r *Router) callPluginSettings(req *http.Request, plugin, tool string, args
 func toolText(res *mcp.CallToolResult) string {
 	var parts []string
 	for _, c := range res.Content {
-		if t, ok := c.(mcp.TextContent); ok {
+		if t, ok := c.(mcp.TextContent); ok && t.Text != "" {
 			parts = append(parts, t.Text)
 		}
 	}
@@ -204,9 +201,9 @@ func toolText(res *mcp.CallToolResult) string {
 // writePluginError says a plugin's refusal as the plugin's words, any
 // other failure as the plugin's being unreachable.
 func writePluginError(w http.ResponseWriter, err error) {
-	var refused errPluginRefused
+	var refused *plugins.RefusedError
 	if errors.As(err, &refused) {
-		WriteError(w, http.StatusUnprocessableEntity, CodeValidationFormat, refused.msg)
+		WriteError(w, http.StatusUnprocessableEntity, CodeValidationFormat, refused.Msg)
 		return
 	}
 	WriteError(w, http.StatusBadGateway, CodeServerUnavailable, err.Error())

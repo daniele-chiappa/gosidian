@@ -531,7 +531,8 @@ gosidian reads a graph with the tool `gosidian_graph`, the graph's name in
 
 A plugin may offer **apps**: a page gosidian opens in a window of its own
 for the notes of a type, such as the page-layout editor (the plugin
-`layout`). The manifest lists them, at most 8:
+`layout`), or frames to convert a document into a note ([below](#the-bridge-convert1)).
+The manifest lists them, at most 8:
 
 ```json
 "apps": [
@@ -553,17 +554,19 @@ for the notes of a type, such as the page-layout editor (the plugin
   same way, and `plugin show` lists them.
 - `note_type` is the type of the notes it opens: one app a type in a
   manifest. An app of the bridge `layout/2` also lays out the notes no app
-  claims, from **Lay out this note**.
+  claims, from **Lay out this note**. An app of `convert/1` opens no
+  notes, and has none.
 - `bridge` is the contract of the messages between the page and the
   window (`postMessage`), a name and a version: `layout/2` (a page
   layout, [page layouts](vault/layouts.md)), `office/1` (a team's map,
   [below](#the-bridge-office1)), `tools/1` (an app that reads its
-  plugin's tools, [below](#the-bridge-tools1)) or `block/1` (one that also
-  saves a fenced block of the note, [below](#the-bridge-block1)). The window takes a
-  message only from its frame and from the origin of the address it
-  opened, and writes
-  only to the note it opened, with the rights of whoever is logged in:
-  the page holds no credentials.
+  plugin's tools, [below](#the-bridge-tools1)), `block/1` (one that also
+  saves a fenced block of the note, [below](#the-bridge-block1)) or
+  `convert/1` (one that makes markdown of a document,
+  [below](#the-bridge-convert1)). The window takes a message only from its
+  frame and from the origin of the address it opened, and writes only to
+  the note it opened, with the rights of whoever is logged in: the page
+  holds no credentials.
 - The window frames every app the same way: `sandbox="allow-scripts
   allow-same-origin allow-downloads allow-popups"`, `allow="fullscreen;
   clipboard-read; clipboard-write"`. A plugin does not choose them.
@@ -701,7 +704,7 @@ and writes when `save` is true, for whoever may write the project
 
 | `op` | |
 |---|---|
-| `set` | `role`, `field`, `value`: a field of the role ([a team](agents.md#a-team)); without `role` a field of the team (`coordinator`, `split`, `max_agents`, `max_rounds`, `reopen_on`, `alert`, `approvers`, `guide`, `budget.day_usd`, `budget.task_usd`). `null`, `""` and an empty list (but `tools`'s and `agents`', which say none) take the field away |
+| `set` | `role`, `field`, `value`: a field of the role ([a team](agents.md#a-team)); without `role` a field of the team (`coordinator`, `split`, `max_agents`, `max_rounds`, `reopen_on`, `alert`, `approvers`, `guide`, `budget.day_usd`, `budget.task_usd`). `null`, `""` and an empty list (but `tools`', `skills`' and `agents`', which say none) take the field away |
 | `add_role` | `role`, and `profile` and `run` when given: the profile's executor and agent, or the first role's executor and the agent note `agents/<role>.md`, which the save writes when it is missing |
 | `rename_role` | `role`, `to`: the delegations and the coordinator follow |
 | `remove_role` | `role`: it leaves the delegations; not the coordinator |
@@ -854,6 +857,56 @@ in the note and in the notes that embed it.
   app's window on that note. A `call` is answered `result` with `ok:
   false, error: "read-only"`, a `save` `saved` the same way: the frame
   reads no tool and writes nothing.
+
+#### The bridge convert/1
+
+An app of the bridge `convert/1` turns a document into markdown **in the
+reader's browser**, before anything is uploaded (IMP-254): the plugin
+`docling-rs` serves one, docling.rs compiled to WebAssembly. With such an
+app accepted, **New note** has one more kind, **Document**: the reader
+chooses a PDF with text, a Word, Excel or PowerPoint document, sees the
+text the note will have, and creates it or not.
+
+```json
+"apps": [
+  {"name": "browser", "title": "docling-rs", "url": "https://docling-rs.example.com/browser/",
+   "bridge": "convert/1", "engine": "docling.rs-wasm 2.89.1"}
+]
+```
+
+- It has no `note_type`: it is handed files, not notes. gosidian uses the
+  first accepted one.
+- The page is framed out of sight, with the `sandbox` and `allow` of every
+  app, and only while a document is being converted: whatever it loads, it
+  loads after a document was chosen. gosidian's own pages and their CSP
+  carry nothing of the converter but its origin in `frame-src`.
+- The document goes from gosidian's window to the page's, inside the
+  browser. **The page must not send it anywhere**: gosidian cannot enforce
+  that, as it cannot for any app; docling-rs's page has a policy
+  (`connect-src 'self'`) that lets it reach only its own address, where
+  nothing takes a document.
+- To stop a conversion the window drops the frame, and tells the reader
+  after 20 seconds of a page that does not answer. The limits on size and
+  time are the page's, set by whoever installs the plugin.
+
+Every message is an object with `bridge: "convert/1"` and a `type`. The
+page says `ready`; the window answers with one `convert`: `id` and `file`
+(a `File`). From the page, with the same `id`:
+
+| `type` | |
+|---|---|
+| `progress` | `stage`: `loading` (the converter) or `converting` |
+| `converted` | `markdown`, where a picture is `![caption](fig-N.png)`; `title`; `pages` (0 for a kind without) and `tables`, counted; `thin_pages`, the numbers of a PDF's pages without text; `missing_pictures`, how many could not be kept; `pictures`, each `name` (`fig-N` and `png`, `jpg`, `gif` or `webp`), `mime` and `data` (an `ArrayBuffer`); `engine`, its name and version |
+| `failed` | `code`: `no_text` (a scan), `too_large` or `timeout` (with the `limit`, bytes or seconds), `unsupported`, `locked` (a password) or `unreadable`, with `detail` |
+
+On **Create** the window uploads the document, unless the reader unticks
+it, and its pictures, as attachments of the project, and writes the note:
+the document's markdown with the pictures linked, and in its frontmatter
+`title`, `source` (a link to the document) and `converter` (the engine).
+A document is held to the size of an attachment (`[uploads]
+max_attachment_bytes`). An attachment that arrives starts the pipelines
+`on: ingest` of the project, here too: one that converts each PDF or DOCX
+makes its own note of the same document, as the form says.
 
 ### What gosidian does not do for a plugin
 

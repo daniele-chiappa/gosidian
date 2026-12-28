@@ -133,6 +133,9 @@ function merge(more: DiscussionMessage[]) {
     messages.value = [...messages.value, ...add].sort((a, b) => a.id.localeCompare(b.id))
 }
 
+// Where to read on from: the last message the server gave a read, not one's
+// own, which another written just before it may still be missing.
+let cursor: string | undefined
 let gen = 0
 async function load() {
   if (!props.notePath) return
@@ -143,24 +146,27 @@ async function load() {
     if (mine !== gen) return
     page.value = p
     messages.value = p.messages ?? []
+    cursor = p.next
     keepHtml(p.html)
   } catch (e) {
     if (mine === gen) error.value = errorText(e, t, t('discussion.load_failed'))
   }
 }
 
-// The messages after the last one shown: what a new note of the day, or a
+// The messages after the last one read: what a new note of the day, or a
 // message added to it, brought.
 async function readOn() {
-  const p = page.value
-  if (!props.notePath || !p) return
-  const last = messages.value.at(-1)?.id
+  if (!props.notePath || !page.value) return
+  const mine = gen
   try {
-    const next = await fetchDiscussion(props.notePath, last, 200)
+    const next = await fetchDiscussion(props.notePath, cursor, 200)
+    // Read from the start meanwhile, or another discussion's.
+    if (mine !== gen) return
+    cursor = next.next
     keepHtml(next.html)
     merge(next.messages ?? [])
   } catch (e) {
-    error.value = errorText(e, t, t('discussion.load_failed'))
+    if (mine === gen) error.value = errorText(e, t, t('discussion.load_failed'))
   }
 }
 

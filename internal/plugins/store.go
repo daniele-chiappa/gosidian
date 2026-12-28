@@ -84,6 +84,13 @@ func (s *store) all() (map[string]Accepted, error) {
 	}
 	s.mod, s.size = fi.ModTime(), fi.Size()
 	f, err := readAccepted(s.path)
+	var unread *fs.PathError
+	if errors.As(err, &unread) {
+		// The file, not what it says: out of descriptors, say. Read again at
+		// the next call, the file being the same.
+		s.cur, s.bound, s.exposed, s.err = nil, nil, nil, nil
+		return nil, err
+	}
 	s.cur, s.bound, s.exposed, s.err = f.Plugins, f.Bindings, f.Exposed, err
 	if s.cur == nil {
 		s.cur = map[string]Accepted{}

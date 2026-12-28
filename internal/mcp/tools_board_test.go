@@ -255,6 +255,43 @@ func TestBoardTools_AnEndedLeaseGivesTheCardBack(t *testing.T) {
 	}
 }
 
+// A card in review keeps its column and its place when its agent's lease
+// ends: the person approves it, or sends it back to work, where an agent
+// takes it by its path.
+func TestBoardTools_AnEndedLeaseLeavesTheReviewToItsPerson(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	seedBoard(t, s, "")
+	a := newCard(t, s, "Prima", map[string]any{"column": "Pronto"})
+	b := newCard(t, s, "Seconda", map[string]any{"column": "Pronto"})
+	for _, c := range []fleet.Task{a, b} {
+		taskCall(t, s.handleTaskClaim, map[string]any{"path": c.Path})
+		taskCall(t, s.handleTaskUpdate, map[string]any{"path": c.Path, "status": "review"})
+		pastLease(t, s, c.Path, 3)
+	}
+	before, _, _ := s.fleetRead(b.Path)
+	other := newCard(t, s, "Terza", map[string]any{"column": "Pronto"})
+	if got := taskCall(t, s.handleTaskClaim, map[string]any{"board": "[[p/board]]"}); got.Task.Path != other.Path {
+		t.Fatalf("the next card: %+v", got.Task)
+	}
+	after, _, _ := s.fleetRead(b.Path)
+	if after.Status != fleet.Review || after.Column != "Verifica" || after.Rank != before.Rank || after.ColumnSince != before.ColumnSince ||
+		after.ClaimedBy != "" || !after.LeaseUntil.IsZero() || after.Attempts != 3 {
+		t.Fatalf("in review: %+v, before %+v", after, before)
+	}
+	if _, err := s.MoveCard(context.Background(), "alice", a.Path, fleet.CardMove{Column: "Fatto"}); err != nil {
+		t.Fatal(err)
+	}
+	if done, _, _ := s.fleetRead(a.Path); done.Status != fleet.Completed || done.Finished == "" {
+		t.Fatalf("approved: %+v", done)
+	}
+	if _, err := s.MoveCard(context.Background(), "alice", b.Path, fleet.CardMove{Column: "Sviluppo"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := taskCall(t, s.handleTaskClaim, map[string]any{"path": b.Path}); got.Task.ClaimedBy == "" || got.Task.Column != "Sviluppo" || got.Task.Attempts != 4 {
+		t.Fatalf("sent back to work: %+v", got.Task)
+	}
+}
+
 // A token that writes but does not read takes, moves and closes a card
 // without the board's text, which only a token that reads receives.
 func TestBoardTools_AWriteTokenGetsNoBoardText(t *testing.T) {

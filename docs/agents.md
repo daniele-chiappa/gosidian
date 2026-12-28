@@ -124,7 +124,7 @@ roles:
 
 | Field | |
 |---|---|
-| `agent`, `run`, `model`, `effort`, `max_turns`, `max_seconds`, `max_tokens`, `access`, `review`, `guide`, `skills`, `agents`, `tools` | as a role's; a role's own field wins, a list too (`tools: []` in the role, none) |
+| `agent`, `run`, `model`, `effort`, `max_turns`, `max_seconds`, `max_tokens`, `access`, `review`, `guide`, `skills`, `agents`, `tools` | as a role's; a role's own field wins, a list too (`tools: []`, `skills: []` or `agents: []` in the role, none) |
 
 The team reads with the profile's fields as if the role wrote them, and
 its checks hold for what the role ends up with: a profile with `access:
@@ -277,6 +277,11 @@ The server keeps `claimed_by` (who holds it: `run-<id>`, or an outside
 agent's token), `lease_until` (an outside agent's), `attempts`, `rounds`,
 `cost_usd` and `tokens`. People change `status` by hand: `canceled` to
 stop a task, `submitted` to start it again.
+
+Tasks whose `depends_on` go round in a circle never start. The tools and a
+coordinator's plan refuse one; for the notes written by hand the lint rule
+`task-cycle` reports each circle of open tasks once, on its first task by
+path, and names them all (the first 20).
 
 When a task closes, its `## Report` section holds the agent's report, the
 status, the holder, the attempt and the cost: the tasks that depend on it
@@ -459,8 +464,8 @@ takes its role's `ready` and `children_done`:
    to, with a key of its own and `depends_on` other keys or tasks), or
    `wait` when the sub-tasks at work are enough (one failed and the others
    cover it), or `done` with a summary, or `ask` with a question. `task.plan` checks the
-   whole plan (the roles, one level, `[agents] max_tasks`, the keys) and
-   only then writes the tasks, as the server: the agent writes none. It
+   whole plan (the roles, one level, `[agents] max_tasks`, the keys, no task
+   that would wait for itself or for the objective) and only then writes the tasks, as the server: the agent writes none. It
    also keeps the plan in order by itself, and its output says what it
    did:
    - a task with `replaces` (the path of a sub-task that failed or was
@@ -594,9 +599,24 @@ tasks over MCP with its token:
 - `memory_task_claim`: takes a ready task, with a lease of `[agents]
   lease` (15 minutes);
 - `memory_task_heartbeat`: renews the lease; a lease that ends gives the
-  task back, as a failed attempt;
+  task back, as a failed attempt, unless it waits for a person (below);
 - `memory_task_update`, `memory_task_complete`: as the nodes;
 - `memory_task_create`: gives a task to a role.
+
+**A task that waits for a person** (`input-required`, `review`, or a card in
+`backlog`) keeps its state when the lease of the agent that held it ends:
+`claimed_by` and `lease_until` go, a dated section says so, and no attempt
+fails, whatever their number. The work done up to there is not done again.
+The person then:
+
+- closes it (`completed`, `failed`, `canceled`): the tasks that depend on
+  it go on as usual;
+- answers in the note and puts it back to `submitted`: the team's pipeline,
+  or the first agent that claims it, takes it as a new attempt;
+- or puts it back to `working`: the agent that asked goes on if it still
+  holds the task. When nobody does, `memory_tasks` says so in `waits`, and
+  an agent takes it with `memory_task_claim` by its path. No pipeline
+  does: that is `submitted`.
 
 The task tools are in the `core` profile of the tokens. They also work
 on the cards of a [board](board.md): there an agent takes the board's

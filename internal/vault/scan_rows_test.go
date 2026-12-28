@@ -51,11 +51,14 @@ func TestVault_ScanStoresWhatUpsertsDo(t *testing.T) {
 	scanned, scannedDB := openIndexAt(t, "scan.db")
 	byNote, byNoteDB := openIndexAt(t, "notes.db")
 	ts := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
-	authors := []index.AuthorEvent{
+	authors := index.AuthorTable{}
+	for _, e := range []index.AuthorEvent{
 		{TS: ts, Action: index.AuthorCreate, Path: "p/plan.md", By: "alice"},
 		{TS: ts.Add(time.Hour), Action: index.AuthorUpdate, Path: "p/plan.md", By: "bob"},
 		{TS: ts, Action: index.AuthorCreate, Path: "p/fields.md", By: "erin"},
 		{TS: ts, Action: index.AuthorCreate, Path: "q/new.md", By: "carol"},
+	} {
+		authors.Apply(e)
 	}
 	for _, idx := range []*index.Index{scanned, byNote} {
 		if err := idx.RebuildAuthors(authors); err != nil {
@@ -226,7 +229,7 @@ func firstDiff(got, want string) string {
 // An empty vault scans to nothing.
 func TestVault_ScanEmpty(t *testing.T) {
 	st, err := newTestVault(t).Scan(openIndex(t))
-	if err != nil || st != (ScanStats{}) {
+	if err != nil || !reflect.DeepEqual(st, ScanStats{}) {
 		t.Fatalf("scan of an empty vault = %+v, %v", st, err)
 	}
 }

@@ -2,10 +2,12 @@ package projectops
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/gosidian/gosidian/internal/index"
@@ -173,7 +175,12 @@ func TestRename_TellsTheHook(t *testing.T) {
 	f.note(t, "alpha/a.md")
 	f.note(t, "beta/b.md")
 	var heard []string
-	SetRenameHook(func(from, to string) { heard = append(heard, from+">"+to) })
+	SetRenameHook(func(from, to string, since time.Time) {
+		heard = append(heard, fmt.Sprintf("%s>%s since %d", from, to, since.UnixNano()))
+	})
+	if err := f.ps.Set("alpha", projects.Flags{Since: 1234}); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { SetRenameHook(nil) })
 	if _, err := Rename(f.v, f.idx, f.ps, f.tokens, "alpha", "beta"); err == nil {
 		t.Fatal("a rename over another project")
@@ -181,7 +188,7 @@ func TestRename_TellsTheHook(t *testing.T) {
 	if _, err := Rename(f.v, f.idx, f.ps, f.tokens, "alpha", "gamma"); err != nil {
 		t.Fatal(err)
 	}
-	if len(heard) != 1 || heard[0] != "alpha>gamma" {
+	if len(heard) != 1 || heard[0] != "alpha>gamma since 1234" {
 		t.Errorf("heard %v", heard)
 	}
 }

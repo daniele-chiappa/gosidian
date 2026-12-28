@@ -106,6 +106,26 @@ describe('INWindow (IMP-172)', () => {
     expect(w.findAll('[data-in-crumb]').map((c) => c.text())).toEqual(['IN', 'fatture'])
   })
 
+  it('says why a file or a folder cannot be read, and offers no download of it', async () => {
+    vi.mocked(listIN).mockReset().mockResolvedValue(listing({
+      files: [
+        file('p/IN/a.pdf'),
+        file('p/IN/b.pdf', { status: 'error', error: 'permission denied' }),
+        file('p/IN/c.pdf', { status: 'error', error: 'stale NFS file handle' }),
+        file('p/IN/shut', { status: 'error', error: 'folder: input/output error', size: -1 }),
+      ],
+    }))
+    const w = await mountWindow()
+    const why = (p: string) => w.find(`[data-in-unread="p/IN/${p}"]`)
+    await vi.waitFor(() => expect(why('b.pdf').text()).toContain('cannot read it: permission denied.'))
+    const row = (p: string) => w.find(`[data-in-file="p/IN/${p}"]`)
+    expect(why('c.pdf').text()).toContain('cannot read it: stale NFS file handle.')
+    expect(why('shut').text()).toContain('cannot open this folder: the disk gave a read error.')
+    expect(why('a.pdf').exists()).toBe(false)
+    expect(row('b.pdf').find('a[download]').exists()).toBe(false)
+    expect(row('a.pdf').find('a[download]').exists()).toBe(true)
+  })
+
   it("leaves the next page of a folder out of the folder opened meanwhile", async () => {
     vi.mocked(listIN).mockReset().mockResolvedValueOnce(listing({ next: 'cursor2' }))
     const w = await mountWindow()

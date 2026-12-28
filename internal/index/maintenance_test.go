@@ -70,7 +70,7 @@ func BenchmarkMaintenanceCounts(b *testing.B) {
 	if err := idx.UpsertMany(docs); err != nil {
 		b.Fatal(err)
 	}
-	exts := []string{".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".pdf", ".csv", ".json", ".ics", ".txt", ".zip", ".docx", ".xlsx"}
+	exts := []string{".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".pdf", ".csv", ".json", ".ics", ".txt", ".zip", ".docx", ".xlsx", ".pptx"}
 	for _, project := range []string{"p0", "all"} {
 		b.Run(project, func(b *testing.B) {
 			for b.Loop() {
@@ -148,7 +148,7 @@ func TestGraphData_ProjectNameIsLiteral(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	nodes, _, err := idx.GraphData("p_", false)
+	nodes, _, err := idx.GraphData("p_", false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

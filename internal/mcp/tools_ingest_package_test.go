@@ -89,7 +89,7 @@ func TestIngestPackage_FolderFromBridge(t *testing.T) {
 		!strings.Contains(c, "[[proj/docs/guide/setup/install#ports|Install]]") || !strings.Contains(c, "[Gone](setup/gone.md)") {
 		t.Errorf("INDEX:\n%s", c)
 	}
-	if bl, _ := s.index.Backlinks("proj/docs/guide/setup/install.md"); len(bl) != 1 || bl[0].Path != "proj/docs/guide/INDEX.md" {
+	if bl, _ := s.index.Backlinks("proj/docs/guide/setup/install.md", nil); len(bl) != 1 || bl[0].Path != "proj/docs/guide/INDEX.md" {
 		t.Errorf("the links resolve in the index: %+v", bl)
 	}
 	if _, err := os.Stat(staged); !os.IsNotExist(err) {

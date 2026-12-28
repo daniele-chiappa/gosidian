@@ -58,6 +58,12 @@ func newPipelineFixture(t *testing.T) *pipelineFixture {
 // and public address set).
 func newPipelineFixtureWith(t *testing.T, cfg pipeline.Config) *pipelineFixture {
 	t.Helper()
+	return newPipelineFixtureSecrets(t, cfg, nil)
+}
+
+// newPipelineFixtureSecrets is newPipelineFixtureWith with the secrets sec.
+func newPipelineFixtureSecrets(t *testing.T, cfg pipeline.Config, sec pipeline.Secrets) *pipelineFixture {
+	t.Helper()
 	f := newAdminFixture(t)
 	if err := f.projects.Set("Alpha", projects.Flags{UsePipelines: true}); err != nil {
 		t.Fatal(err)
@@ -82,7 +88,7 @@ func newPipelineFixtureWith(t *testing.T, cfg pipeline.Config) *pipelineFixture 
 	}
 	runner := jobs.NewRunner(store, jobs.Options{Workers: 2, Poll: 10 * time.Millisecond, Lease: time.Minute})
 	cfg.Location, cfg.PublicURL = time.UTC, "https://vault.example"
-	e := pipeline.New(s.PipelineHost(), runner, cfg, nil, nil)
+	e := pipeline.New(s.PipelineHost(), runner, cfg, sec, nil)
 	s.SetPipelines(e)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
@@ -455,8 +461,16 @@ func TestPipelinesREST_StartAndWait(t *testing.T) {
 	if w := f.doAuthRecorder(http.MethodPost, "/api/v1/notes", mustJSON(t, map[string]string{"path": "Alpha/pipelines/parent.md", "content": parent}), nil); w.code != http.StatusCreated {
 		t.Fatalf("seed: %d %s", w.code, w.body)
 	}
-	if w := f.doAuthRecorder(http.MethodPost, "/api/v1/pipelines/Alpha/pipelines/parent.md/runs", `{"wait":1}`, nil); w.code != http.StatusAccepted || runOf(t, w.body).Status != jobs.Waiting {
-		t.Errorf("a run that waits for its child: %d %s", w.code, w.body)
+	// On a busy machine it may not wait yet after a second.
+	for secs := 1; ; secs *= 2 {
+		w := f.doAuthRecorder(http.MethodPost, "/api/v1/pipelines/Alpha/pipelines/parent.md/runs", fmt.Sprintf(`{"wait":%d}`, secs), nil)
+		if w.code == http.StatusAccepted && runOf(t, w.body).Status == jobs.Running && secs < 8 {
+			continue
+		}
+		if w.code != http.StatusAccepted || runOf(t, w.body).Status != jobs.Waiting {
+			t.Errorf("a run that waits for its child: %d %s", w.code, w.body)
+		}
+		break
 	}
 }
 
@@ -575,8 +589,9 @@ func (s chatSecrets) Get(n string) (string, error) {
 	}
 	return "", errors.New("no such secret")
 }
-func (s chatSecrets) Set(n, v string) error { s[n] = v; return nil }
-func (s chatSecrets) Delete(n string) error { delete(s, n); return nil }
+func (s chatSecrets) GetFor(_, n string, _ time.Time) (string, error) { return s.Get(n) }
+func (s chatSecrets) Set(n, v string) error                           { s[n] = v; return nil }
+func (s chatSecrets) Delete(n string) error                           { delete(s, n); return nil }
 
 // TestChatREST: the status of a bot's note, its configuration on demand,
 // and a token for a user who reads its project.

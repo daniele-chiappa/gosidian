@@ -58,7 +58,25 @@ func ValidID(id string) bool { return idRe.MatchString(id) }
 func NewID(t time.Time) string {
 	var b [2]byte
 	_, _ = rand.Read(b[:])
-	return t.Format("20060102-150405.000") + "-" + hex.EncodeToString(b[:])
+	return t.Format(idTime) + "-" + hex.EncodeToString(b[:])
+}
+
+// idTime is how the time of an id is written.
+const idTime = "20060102-150405.000"
+
+// IDAfter is id when it comes after last, the id of the message before it
+// in the note, else one a millisecond after last: the messages are read by
+// their ids, and the one of a writer that waited for another, or of the
+// hour the clock repeats, would stand behind a reader's cursor.
+func IDAfter(id, last string) string {
+	if id > last || !ValidID(last) {
+		return id
+	}
+	t, err := time.Parse(idTime, last[:len(idTime)])
+	if err != nil {
+		return id
+	}
+	return t.Add(time.Millisecond).Format(idTime) + id[len(idTime):]
 }
 
 // Mentions are the names text mentions (@name) that the roster knows, in

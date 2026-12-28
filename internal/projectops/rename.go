@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/gosidian/gosidian/internal/index"
@@ -35,17 +36,23 @@ var projectMu sync.Mutex
 
 // renamed, when set, is told of each project renamed, once its folder
 // moved (SetRenameHook).
-var renamed func(from, to string)
+var renamed func(from, to string, since time.Time)
 
 // SetRenameHook sets who is told of each project renamed, after its folder
-// moved: the state of the IN folders (IMP-172), kept by project. Call it
-// at start, before any rename.
-func SetRenameHook(f func(from, to string)) { renamed = f }
+// moved: the state of the IN folders (IMP-172), kept by project. since is
+// when from had taken its name (Flags.Since), the zero time when not
+// recorded. Call it at start, before any rename.
+func SetRenameHook(f func(from, to string, since time.Time)) { renamed = f }
 
-func tellRenamed(from, to string) {
-	if renamed != nil {
-		renamed(from, to)
+func tellRenamed(from, to string, sinceNS int64) {
+	if renamed == nil {
+		return
 	}
+	var since time.Time
+	if sinceNS != 0 {
+		since = time.Unix(0, sinceNS)
+	}
+	renamed(from, to, since)
 }
 
 // deleted, when set, is told of each project deleted, once its folder
@@ -136,11 +143,11 @@ func RenameRewriting(v *vault.Vault, idx *index.Index, ps *projects.Store, token
 		}
 		// The folder moved but the index or a note did not fully follow:
 		// the rename stands, so the token scopes follow it too.
-		tellRenamed(from, to)
+		tellRenamed(from, to, since)
 		n, _ := renameScopes(tokens, from, to)
 		return n, rewritten, fmt.Errorf("%w: index: %v", ErrIncomplete, err)
 	}
-	tellRenamed(from, to)
+	tellRenamed(from, to, since)
 	n, err := renameScopes(tokens, from, to)
 	if err != nil {
 		return n, rewritten, fmt.Errorf("%w: MCP token scopes: %v", ErrIncomplete, err)

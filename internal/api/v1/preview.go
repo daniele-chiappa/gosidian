@@ -182,6 +182,13 @@ func (pr previewResolver) resolveFrom(from, target string) string {
 	if p := r.deps.Index.ResolveVisible(from, target, r.pathsFor(pr.p)); p != "" {
 		return p
 	}
+	// What follows compares the title to the target as written, which the
+	// index did too but where a "#" (or a space at an end) cuts it there:
+	// a note titled "Photo #1", embedded or named in a field. Any other
+	// target has no answer left, and a dangling link pays no search.
+	if !strings.Contains(target, "#") && strings.TrimSpace(target) == target {
+		return ""
+	}
 	// A note inside a folder named target, by its title (the paths were
 	// tried above).
 	if rows, err := r.deps.Index.NotesByPrefix(target); err == nil {
@@ -191,10 +198,14 @@ func (pr previewResolver) resolveFrom(from, target string) string {
 			}
 		}
 	}
-	// Fall back to a title scan via search — bounded result set. Resolve only to
-	// notes the principal may see, so a guest's preview of a public note renders
-	// private targets as dangling, not as live links.
-	if rows, err := r.deps.Index.Search(target, 5); err == nil {
+	// Fall back to a title scan via search — bounded result set, of the notes
+	// the principal may see: the others would take its places, and a private
+	// target renders as dangling, not as a live link.
+	scope, err := r.searchScope(pr.p, "")
+	if err != nil {
+		return ""
+	}
+	if rows, err := r.deps.Index.SearchWith(target, index.SearchOptions{Limit: 5, Projects: scope, View: r.readerView(pr.p)}); err == nil {
 		for _, h := range rows {
 			if h.Title == target && r.canSee(pr.p, h.Path) {
 				return h.Path
@@ -274,15 +285,16 @@ func (r *Router) viewLoad(p authz.Principal) func(path string) ([]byte, bool) {
 func (r *Router) viewQuery(p authz.Principal) views.QueryFunc {
 	var scope []string
 	var visible func(string) bool
+	var view *index.View
 	return func(o index.QueryOptions) ([]index.QueryHit, int, error) {
 		if visible == nil {
 			s, err := r.searchScope(p, "")
 			if err != nil {
 				return nil, 0, err
 			}
-			scope, visible = s, r.visibleFn(p)
+			scope, visible, view = s, r.visibleFn(p), r.readerView(p)
 		}
-		o.Projects = scope
+		o.Projects, o.View = scope, view
 		hits, total, err := r.deps.Index.Query(o)
 		if err != nil {
 			return nil, 0, err

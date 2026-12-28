@@ -105,6 +105,9 @@ type Linter struct {
 	// pipelineTypes are the node types pipeline-invalid accepts; nil means
 	// the base ones (WithPipelineTypes).
 	pipelineTypes pipeline.Types
+	// checkSecret says why a note of the project would not get a secret it
+	// names; nil: not known (WithSecrets).
+	checkSecret func(project, name string) error
 	// hasCalendarLink says a note has a calendar link (IMP-240), whose
 	// events need an id; nil for none (WithCalendarLinks).
 	hasCalendarLink func(path string) bool
@@ -156,6 +159,14 @@ func (l *Linter) WithKnownNotes(known func(path string) bool) *Linter {
 
 // knows says whether whoever asks may learn that the note at path is there.
 func (l *Linter) knows(path string) bool { return l.known == nil || l.known(path) }
+
+// view is the vault as whoever asks may learn of it, nil for all of it.
+func (l *Linter) view() *index.View {
+	if l.known == nil {
+		return nil
+	}
+	return &index.View{Reads: l.known, Knows: l.known}
+}
 
 // resolve is the note that target, in a link of the note at from, reaches
 // for whoever asks, "" for none.

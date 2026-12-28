@@ -7,6 +7,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/gosidian/gosidian/internal/auth"
+	"github.com/gosidian/gosidian/internal/index"
 	"github.com/gosidian/gosidian/internal/projects"
 )
 
@@ -96,6 +97,21 @@ func (s *Server) knownNotes(tok *auth.Token) func(path string) bool {
 			open[project] = known
 		}
 		return known
+	}
+}
+
+// readerView is the vault as tok sees it, for the answers that follow links
+// (BUG-183): nil for a token of the whole vault with no project hidden from
+// MCP. For one call.
+func (s *Server) readerView(tok *auth.Token) *index.View {
+	known := s.knownNotes(tok)
+	if known == nil {
+		return nil
+	}
+	hidden := s.hiddenPaths()
+	return &index.View{
+		Reads: func(p string) bool { return tok.AllowsPath(p) && !hidden(p) },
+		Knows: known,
 	}
 }
 

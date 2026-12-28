@@ -210,8 +210,8 @@ func (r *Router) storedChunks(ctx context.Context, project, caller, notePath, so
 	if r.deps.Plugins == nil {
 		return nil, errors.New("the plugins are off on this server")
 	}
-	if !slices.Contains(r.deps.Plugins.ExposedIn(plugin), project) {
-		return nil, fmt.Errorf("plugin %s is not exposed in project %s (gosidian plugin expose %s %s)", plugin, project, plugin, project)
+	if !r.pluginExposed(plugin, project) {
+		return nil, errors.New(notExposed(plugin, project))
 	}
 	if !r.readTools()[plugin]["list"] {
 		return nil, fmt.Errorf("plugin %s has no list tool a reader may call", plugin)
@@ -229,7 +229,7 @@ func (r *Router) storedChunks(ctx context.Context, project, caller, notePath, so
 			args["cursor"] = cursor
 		}
 		res, err := r.deps.Plugins.CallTool(ctx, plugin, "list", args,
-			map[string]any{plugins.MetaProject: project, plugins.MetaCaller: caller, plugins.MetaAccess: plugins.AccessRead})
+			readerMeta(project, caller))
 		if err != nil {
 			return nil, err
 		}
@@ -325,13 +325,13 @@ func (r *Router) handleCutCollections(w http.ResponseWriter, req *http.Request) 
 		tools := r.readTools()
 		caller := callerOf(req)
 		for _, name := range r.deps.Plugins.Names() {
-			if !tools[name]["list"] || !tools[name]["collections"] || !slices.Contains(r.deps.Plugins.ExposedIn(name), project) {
+			if !tools[name]["list"] || !tools[name]["collections"] || !r.pluginExposed(name, project) {
 				continue
 			}
 			r.auditPluginRead(req.Context(), caller, project, name+"/collections")
 			ctx, cancel := context.WithTimeout(req.Context(), r.web.PluginTimeout)
 			res, err := r.deps.Plugins.CallTool(ctx, name, "collections", map[string]any{},
-				map[string]any{plugins.MetaProject: project, plugins.MetaCaller: caller, plugins.MetaAccess: plugins.AccessRead})
+				readerMeta(project, caller))
 			cancel()
 			if err != nil || res.IsError {
 				problems = append(problems, name+": unreachable")
@@ -353,6 +353,22 @@ func (r *Router) handleCutCollections(w http.ResponseWriter, req *http.Request) 
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"project": project, "collections": out, "problems": problems})
+}
+
+// pluginExposed says whether plugin is exposed in project.
+func (r *Router) pluginExposed(plugin, project string) bool {
+	return slices.Contains(r.deps.Plugins.ExposedIn(plugin), project)
+}
+
+// notExposed tells a reader what exposes plugin in project.
+func notExposed(plugin, project string) string {
+	return fmt.Sprintf("plugin %[1]s is not exposed in project %[2]s (gosidian plugin expose %[1]s %[2]s)", plugin, project)
+}
+
+// readerMeta is what a plugin is told of a call the web UI makes for a
+// reader of project.
+func readerMeta(project, caller string) map[string]any {
+	return map[string]any{plugins.MetaProject: project, plugins.MetaCaller: caller, plugins.MetaAccess: plugins.AccessRead}
 }
 
 // callerOf names who asks a plugin from the web UI.

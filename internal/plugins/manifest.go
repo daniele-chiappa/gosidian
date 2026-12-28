@@ -81,6 +81,11 @@ const ContractAgentRun = "agent-run/1"
 // names the block.
 const BlockBridge = "block/1"
 
+// ConvertBridge is the contract of an app that turns a document into
+// markdown in the browser, before anything is uploaded (IMP-254): it opens
+// no note, so its app names no note_type.
+const ConvertBridge = "convert/1"
+
 // ContractCommandRun is the contract of the command nodes (IMP-194): a
 // script or a command on a target, with files and a repository at a ref;
 // its exit code, the end of its output and its files back
@@ -137,7 +142,8 @@ type AppSpec struct {
 	// browser that reaches gosidian another way (the LAN and a tunnel, say):
 	// the window opens the one on the host gosidian was opened at, else URL.
 	AltURLs []string `json:"alt_urls,omitempty"`
-	// NoteType is the type of the notes it opens; one app a type.
+	// NoteType is the type of the notes it opens; one app a type. None with
+	// the bridge convert/1, and only with it.
 	NoteType string `json:"note_type"`
 	// Bridge is the contract of its messages, such as layout/2.
 	Bridge string `json:"bridge"`
@@ -373,9 +379,11 @@ func (m *Manifest) checkApps() error {
 			return fmt.Errorf("app %q twice", a.Name)
 		case strings.TrimSpace(a.Title) == "":
 			return fmt.Errorf("app %q has no title", a.Name)
-		case !noteTypeName.MatchString(a.NoteType):
+		case a.Bridge == ConvertBridge && a.NoteType != "":
+			return fmt.Errorf("app %q: an app of the bridge %s opens no notes, so it has no note_type", a.Name, ConvertBridge)
+		case a.Bridge != ConvertBridge && !noteTypeName.MatchString(a.NoteType):
 			return fmt.Errorf("app %q: note_type %q is the type of the notes it opens, lower-case letters, digits, _ and -", a.Name, a.NoteType)
-		case types[a.NoteType]:
+		case a.NoteType != "" && types[a.NoteType]:
 			return fmt.Errorf("app %q: another app opens the notes type: %s", a.Name, a.NoteType)
 		case !contractName.MatchString(a.Bridge):
 			return fmt.Errorf("app %q: bridge %q is a name and a version, such as layout/1", a.Name, a.Bridge)

@@ -145,7 +145,7 @@ func (r *Router) handlePipelineRuns(w http.ResponseWriter, req *http.Request) {
 	switch req.Method {
 	case http.MethodGet:
 		limit, _ := strconv.Atoi(req.URL.Query().Get("limit"))
-		runs, err := r.deps.Pipelines.Runner().Store().Runs(jobs.RunFilter{Kind: pipeline.Kind, Ref: path, Limit: limit})
+		runs, err := r.deps.Pipelines.Runner().Store().Runs(jobs.RunFilter{Kind: pipeline.Kind, Ref: path, Brief: true, Limit: limit})
 		if err != nil {
 			WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
 			return
@@ -409,7 +409,7 @@ func (r *Router) handleRuns(w http.ResponseWriter, req *http.Request) {
 	// Only the pipelines' runs: the runner runs the automations' actions too
 	// (IMP-166), which the Runs page cannot draw.
 	runs, err := r.deps.Pipelines.Runner().Store().Runs(jobs.RunFilter{
-		Kind: pipeline.Kind, Ref: strings.TrimSpace(q.Get("pipeline")), Projects: scope, Status: jobs.Status(strings.TrimSpace(q.Get("status"))), Limit: limit,
+		Kind: pipeline.Kind, Ref: strings.TrimSpace(q.Get("pipeline")), Projects: scope, Status: jobs.Status(strings.TrimSpace(q.Get("status"))), Brief: true, Limit: limit,
 	})
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())

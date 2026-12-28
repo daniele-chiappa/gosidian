@@ -125,6 +125,34 @@ func TestEditTeamFields(t *testing.T) {
 	}
 }
 
+// A role says it has none of a list its profile gives (docs/agents.md: the
+// role's own field wins, a list too); null takes its own field away, and
+// the profile's is back.
+func TestEditSaysNoneOverTheProfile(t *testing.T) {
+	const src = "roles:\n  dati:\n    profile: analyst\n"
+	profile := func(string) (string, error) {
+		return "run: pi.run\nskills: [skills/sql]\nagents: [agents/lettore]\ntools: [vec-pg]\n", nil
+	}
+	for _, field := range []string{"skills", "agents", "tools"} {
+		none := Op{Op: OpSet, Role: "dati", Field: field, Value: raw([]string{})}
+		out, _, err := Edit(src, "fitness/s.md", []Op{none}, EditEnv{Profiles: profile})
+		if err != nil || out != src+"    "+field+": []\n" {
+			t.Fatalf("%s: %v\n%s", field, err, out)
+		}
+		team, problems := ParseWith(out, "fitness/s.md", profile)
+		if len(problems) > 0 {
+			t.Fatalf("%s: %v", field, problems)
+		}
+		r := team.Roles[0]
+		if left := map[string][]string{"skills": r.Skills, "agents": r.Agents, "tools": r.Tools}; len(left[field]) != 0 {
+			t.Fatalf("%s: %v", field, left[field])
+		}
+		if out, _, err = Edit(out, "fitness/s.md", []Op{{Op: OpSet, Role: "dati", Field: field, Value: raw(nil)}}, EditEnv{Profiles: profile}); err != nil || out != src {
+			t.Fatalf("%s taken away: %v\n%s", field, err, out)
+		}
+	}
+}
+
 // A role added: its profile's executor and agent, or the team's first
 // role's executor and an agent note of its name, written with the block
 // when missing.

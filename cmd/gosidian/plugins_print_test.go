@@ -55,6 +55,27 @@ func TestPrintManifest_BlockApp(t *testing.T) {
 	}
 }
 
+// plugin show says an app of convert/1 gets documents and opens no notes
+// (IMP-254).
+func TestPrintManifest_ConvertApp(t *testing.T) {
+	m, err := plugins.ParseManifest([]byte(`{"name":"conv","version":"0.1.0","gosidian":1,
+		"apps":[{"name":"browser","title":"Conv","url":"https://conv.example.com/browser/","bridge":"convert/1"}],
+		"permissions":{"files":false,"network":[]}}`), "conv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, w, _ := os.Pipe()
+	stdout := os.Stdout
+	os.Stdout = w
+	printManifest(m)
+	os.Stdout = stdout
+	w.Close()
+	out, _ := io.ReadAll(r)
+	if !strings.Contains(string(out), "conv/browser, documents converted in the browser, bridge convert/1") || strings.Contains(string(out), "notes type: ,") {
+		t.Errorf("plugin show of a convert/1 app:\n%s", out)
+	}
+}
+
 // plugin show names a manifest's settings (IMP-257): the fields the owner
 // edits in the Settings, the secrets among them, and the tools behind.
 func TestPrintManifest_Settings(t *testing.T) {

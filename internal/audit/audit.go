@@ -3,7 +3,7 @@
 //
 // Format: one JSON object per line, fields:
 //   - ts:        RFC3339 timestamp
-//   - source:    "http", "mcp", "automation" or "pipeline"
+//   - source:    "http", "mcp", "automation", "pipeline" or "cli"
 //   - token:     token id (8 hex), empty for HTTP requests without auth
 //   - actor:     e.g. http remote IP or token name (best-effort)
 //   - user_id:   the web account's id, for a web request
@@ -21,8 +21,11 @@ package audit
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,6 +45,8 @@ const (
 	// SourcePipeline is a write of a pipeline run (IMP-167, ADR-035), made
 	// by the server as the pipeline: Actor is pipeline:<note path>.
 	SourcePipeline Source = "pipeline"
+	// SourceCLI is a command of the owner, on the server's machine.
+	SourceCLI Source = "cli"
 )
 
 type Action string
@@ -82,7 +87,13 @@ const (
 	ActionPluginCall Action = "plugin_call"
 	// ActionPluginSettings: the owner saved a plugin's own settings
 	// (IMP-257). Path is the plugin, To the fields saved, never a value.
-	ActionPluginSettings   Action = "plugin_settings"
+	ActionPluginSettings Action = "plugin_settings"
+	// ActionSecretAssign, ActionSecretUnassign: a secret given to a project
+	// or taken from it, with the command line. Path is the project, "*" for
+	// all of them, so that who reads the entries of one learns nothing of
+	// the others'; To the secret's name, never its value.
+	ActionSecretAssign     Action = "secret_assign"
+	ActionSecretUnassign   Action = "secret_unassign"
 	ActionDeleteAttachment Action = "delete_attachment"
 	// The catalog of fonts of the page-layout editor (IMP-226). Path is the
 	// font's id, To its family and style.
@@ -198,6 +209,7 @@ var Actions = []Action{
 	ActionCreateProject, ActionDeleteProject, ActionRenameProject,
 	ActionUploadAttachment, ActionIngestPackage,
 	ActionPipelineRun, ActionPipelineResume, ActionPipelineCancel, ActionPluginCall, ActionPluginSettings,
+	ActionSecretAssign, ActionSecretUnassign,
 	ActionDeleteAttachment,
 	ActionNoteTag,
 	ActionNoteValid,
@@ -256,26 +268,62 @@ func (l *Log) OnWrite(fn func(Entry)) {
 // Each reads the whole log, oldest first, and calls fn with every entry it
 // can parse; a malformed line is skipped. A missing log is empty.
 func (l *Log) Each(fn func(Entry)) error {
+	_, _, err := l.EachAfter(Mark{}, fn)
+	return err
+}
+
+// Mark stands for the first Size bytes of a log, whole lines: Sum is their
+// SHA-256, in hex. The zero Mark is the log's beginning.
+type Mark struct {
+	Size int64  `json:"size"`
+	Sum  string `json:"sum"`
+}
+
+// EachAfter is Each from where m ends. ok is false, and fn not called, when
+// the log does not begin with the bytes m stands for: rotated, cut, edited
+// or restored since. next is where this read ended, for the next one: the
+// zero Mark after an error, or when the last line has no newline, as the
+// next entry written would continue it.
+func (l *Log) EachAfter(m Mark, fn func(Entry)) (next Mark, ok bool, err error) {
 	if l == nil {
-		return nil
+		return Mark{}, m.Size == 0, nil
 	}
 	f, err := os.Open(l.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return Mark{}, m.Size == 0, nil
 	}
 	if err != nil {
-		return err
+		return Mark{}, m.Size == 0, err
 	}
 	defer f.Close()
+	h := sha256.New()
+	if m.Size > 0 {
+		if _, err := io.CopyN(h, f, m.Size); err != nil || hex.EncodeToString(h.Sum(nil)) != m.Sum {
+			return Mark{}, false, nil
+		}
+	}
+	size, whole := m.Size, true
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		n, line, err := bufio.ScanLines(data, atEOF)
+		if n > 0 {
+			h.Write(data[:n])
+			size += int64(n)
+			whole = data[n-1] == '\n'
+		}
+		return n, line, err
+	})
 	for sc.Scan() {
 		var e Entry
 		if json.Unmarshal(sc.Bytes(), &e) == nil {
 			fn(e)
 		}
 	}
-	return sc.Err()
+	if err := sc.Err(); err != nil || !whole || size == 0 {
+		return Mark{}, true, err
+	}
+	return Mark{Size: size, Sum: hex.EncodeToString(h.Sum(nil))}, true, nil
 }
 
 // Open prepares the audit log file. The directory is created if missing. A
@@ -359,7 +407,7 @@ type TailOpts struct {
 	UserID     string    // exact match on entry.UserID (webauth user id).
 	Action     Action    // exact match on entry.Action.
 	PathPrefix string    // entry.Path must start with this string (vault-relative); "<p>/" also matches the bare project row "<p>".
-	Source     Source    // exact match on entry.Source ("http", "mcp", "automation", "pipeline").
+	Source     Source    // exact match on entry.Source ("http", "mcp", "automation", "pipeline", "cli").
 	Limit      int       // max entries to return: 50 when <=0, at most 500.
 }
 

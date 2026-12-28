@@ -420,6 +420,9 @@ type PipelinesConfig struct {
 	MaxLLMTokens int `toml:"max_llm_tokens"`
 	// MaxWait is the longest a wait.call may wait; default 7 days.
 	MaxWait time.Duration `toml:"max_wait"`
+	// MaxRetryAfter is the longest a step waits because the service it
+	// called asked for it (Retry-After); default an hour.
+	MaxRetryAfter time.Duration `toml:"max_retry_after"`
 	// MaxRunDepth is how many runs may start each other in a chain
 	// through pipeline.run; default 4.
 	MaxRunDepth int `toml:"max_run_depth"`
@@ -1332,6 +1335,9 @@ func (c *Config) applyDefaults() {
 	if c.Pipelines.MaxWait <= 0 {
 		c.Pipelines.MaxWait = 7 * 24 * time.Hour
 	}
+	if c.Pipelines.MaxRetryAfter <= 0 {
+		c.Pipelines.MaxRetryAfter = time.Hour
+	}
 	for _, n := range []struct {
 		dst *int
 		def int
@@ -1634,6 +1640,7 @@ func (c *Config) applyPipelinesEnv() error {
 		{"GOSIDIAN_PIPELINES_RETENTION", &c.Pipelines.Retention},
 		{"GOSIDIAN_PIPELINES_STEP_TIMEOUT", &c.Pipelines.StepTimeout},
 		{"GOSIDIAN_PIPELINES_MAX_WAIT", &c.Pipelines.MaxWait},
+		{"GOSIDIAN_PIPELINES_MAX_RETRY_AFTER", &c.Pipelines.MaxRetryAfter},
 		{"GOSIDIAN_PIPELINES_MAX_SYNC_WAIT", &c.Pipelines.MaxSyncWait},
 	} {
 		if v := envValue(d.env); v != "" {

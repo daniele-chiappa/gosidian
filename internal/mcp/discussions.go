@@ -141,21 +141,14 @@ func (s *Server) discussionMessages(folder, since string, limit int) ([]discussi
 	if err != nil {
 		return nil, false, err
 	}
-	var out []discussion.Message
 	if since == "" {
-		// The last limit: the newest days first, until there are enough.
-		for i := len(days) - 1; i >= 0 && len(out) <= limit; i-- {
-			note, err := s.vault.Load(folder + "/" + days[i])
-			if err != nil {
-				continue
-			}
-			out = append(discussion.ParseDay(note.Content), out...)
-		}
+		out := s.lastDays(folder, days, limit)
 		if len(out) > limit {
 			return out[len(out)-limit:], true, nil
 		}
 		return out, false, nil
 	}
+	var out []discussion.Message
 	first := since[:4] + "-" + since[4:6] + "-" + since[6:8] + ".md"
 	for _, day := range days {
 		if day < first {
@@ -175,6 +168,20 @@ func (s *Server) discussionMessages(folder, since string, limit int) ([]discussi
 		}
 	}
 	return out, false, nil
+}
+
+// lastDays are the messages of the last of folder's days, whole, as many
+// days as hold more than n messages.
+func (s *Server) lastDays(folder string, days []string, n int) []discussion.Message {
+	var out []discussion.Message
+	for i := len(days) - 1; i >= 0 && len(out) <= n; i-- {
+		note, err := s.vault.Load(folder + "/" + days[i])
+		if err != nil {
+			continue
+		}
+		out = append(discussion.ParseDay(note.Content), out...)
+	}
+	return out
 }
 
 // discussionWriter is who writes for an author: a token (the limiter
@@ -290,7 +297,7 @@ func (s *Server) discussionCommand(ctx context.Context, w discussionWriter, d di
 		now := time.Now()
 		sys := discussion.Message{ID: discussion.NewID(now), At: now, Author: "gosidian", System: true, Level: discussion.LevelOwner, Re: m.ID,
 			Text: fmt.Sprintf("Task %s for %s, from %s: %s", fleet.Link(t.Path), cmd.Role, author.Name, cmd.Title)}
-		if err := s.appendDiscussion(ctx, serverWriter, d, sys); err != nil {
+		if err := s.appendDiscussion(ctx, serverWriter, d, &sys); err != nil {
 			slog.Warn("discussion: the message of a task", "discussion", d.spec.Path, "err", err)
 		}
 	case discussion.CmdDecide, discussion.CmdClose:
@@ -338,7 +345,7 @@ func (s *Server) writeDiscussionMessage(ctx context.Context, w discussionWriter,
 	now := time.Now()
 	m := discussion.Message{ID: discussion.NewID(now), At: now, Author: author.Name, Person: author.Person,
 		By: author.By, Level: author.Level, To: d.roster.Mentions(text), Re: re, Priority: priority, Text: text}
-	if err := s.appendDiscussion(ctx, w, d, m); err != nil {
+	if err := s.appendDiscussion(ctx, w, d, &m); err != nil {
 		return discussion.Message{}, err
 	}
 	if d.spec.Messages.Keep > 0 {
@@ -347,8 +354,9 @@ func (s *Server) writeDiscussionMessage(ctx context.Context, w discussionWriter,
 	return m, nil
 }
 
-// appendDiscussion writes m at the end of its day's note.
-func (s *Server) appendDiscussion(ctx context.Context, w discussionWriter, d discussionView, m discussion.Message) error {
+// appendDiscussion writes m at the end of its day's note, its id after
+// those of the messages there.
+func (s *Server) appendDiscussion(ctx context.Context, w discussionWriter, d discussionView, m *discussion.Message) error {
 	now := m.At
 	day := discussion.DayPath(d.spec.Messages.Folder, now)
 	_, werr := s.writeNote(ctx, w.tok, w.noteWrite(noteWrite{rel: day, mode: writeUpsert,
@@ -356,11 +364,14 @@ func (s *Server) appendDiscussion(ctx context.Context, w discussionWriter, d dis
 			body := discussion.NewDay(d.spec.Path, now)
 			if existing != nil {
 				body = existing.Content
+				if msgs := discussion.ParseDay(body); len(msgs) > 0 {
+					m.ID = discussion.IDAfter(m.ID, msgs[len(msgs)-1].ID)
+				}
 				if len(body) > 0 && body[len(body)-1] != '\n' {
 					body = append(body, '\n')
 				}
 			}
-			return append(body, discussion.Render(m)...), nil
+			return append(body, discussion.Render(*m)...), nil
 		}}))
 	if werr != nil {
 		return discussionErr(werr.status, "%s", werr.msg)
@@ -379,6 +390,10 @@ func (s *Server) pruneDiscussion(folder string, cutoff time.Time, actor string) 
 	for _, day := range days {
 		if day >= last {
 			return
+		}
+		// The folder may be a journal's, whose notes have the same names.
+		if note, err := s.vault.Load(folder + "/" + day); err != nil || !parser.HasType(parser.FrontmatterRawForPath(note.Path, note.Content), discussion.DayType) {
+			continue
 		}
 		if err := s.discardNote(folder+"/"+day, audit.SourceAutomation, "discussion:"+actor); err != nil {
 			slog.Warn("discussion: the old messages stay", "note", folder+"/"+day, "err", err)
@@ -421,7 +436,9 @@ func (s *Server) waitDiscussion(ctx context.Context, d discussionView, role, sin
 		if role == "" {
 			return len(p.Messages) > 0
 		}
-		return slices.ContainsFunc(p.Messages, func(m discussion.Message) bool { return slices.Contains(m.To, role) })
+		// With more after the page, a mention may be there: the caller reads
+		// on.
+		return p.More || slices.ContainsFunc(p.Messages, func(m discussion.Message) bool { return slices.Contains(m.To, role) })
 	}
 	if s.events == nil {
 		return s.discussionPage(d, since, limit)

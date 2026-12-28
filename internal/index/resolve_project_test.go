@@ -71,7 +71,7 @@ func TestResolve_OwnProjectFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("after the boot scan's ResolveAll")
-	backs, err := idx.Backlinks("b/squat.md")
+	backs, err := idx.Backlinks("b/squat.md", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

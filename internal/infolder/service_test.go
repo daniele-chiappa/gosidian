@@ -289,3 +289,87 @@ func TestStore_ListFoldersCounts(t *testing.T) {
 		t.Errorf("after the rename: %+v, %v", got, err)
 	}
 }
+
+// A file whose time is the Unix epoch (a reproducible archive's, a copy
+// that lost its time) is a file like the others: read once, its batch
+// closes, and it does not turn new at each scan.
+func TestScan_EpochTime(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "p/IN/a/x.pdf", "x")
+	epoch := time.Unix(0, 0)
+	if err := os.Chtimes(filepath.Join(f.v.Root, "p/IN/a/x.pdf"), epoch, epoch); err != nil {
+		t.Fatal(err)
+	}
+	f.scan(t)
+	f.now = f.now.Add(61 * time.Second)
+	f.scan(t)
+	if b, _ := f.sink.take(); len(b) != 1 {
+		t.Fatalf("batches closed = %+v, want one", b)
+	}
+	if err := f.s.SetStatus("p", []string{"p/IN/a/x.pdf"}, StatusDone, "r1"); err != nil {
+		t.Fatal(err)
+	}
+	f.scan(t)
+	if x, _ := f.s.Store().File("p", "p/IN/a/x.pdf"); x.Status != StatusDone {
+		t.Errorf("the file did not change, and is %s again", x.Status)
+	}
+}
+
+// Two folders whose names differ by case only are two folders: what is
+// asked, moved or removed of one leaves the other's files as they are.
+func TestStore_FoldersDifferByCase(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "p/IN/Mail/deep/a.txt", "a")
+	f.write(t, "p/IN/mail/deep/b.txt", "b")
+	f.scan(t)
+	page, err := f.s.Store().List("p", Query{Folder: "mail"})
+	if err != nil || !slices.Equal(paths(page.Files), []string{"p/IN/mail/deep/b.txt"}) {
+		t.Errorf("folder mail = %v, %v", paths(page.Files), err)
+	}
+	if sub, err := f.s.Store().Folders("p", "mail"); err != nil || len(sub) != 1 || sub[0].Path != "mail/deep" || sub[0].Files != 1 {
+		t.Errorf("folders of mail = %+v, %v", sub, err)
+	}
+	if err := f.s.SetStatus("p", []string{"p/IN/Mail/deep/a.txt", "p/IN/mail/deep/b.txt"}, StatusDone, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Move("p", "p/IN/mail", "p/IN/old"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := keys(f.files(t)), []string{"p/IN/Mail/deep/a.txt", "p/IN/old/deep/b.txt"}; !slices.Equal(got, want) {
+		t.Errorf("after the move: %v", got)
+	}
+	f.scan(t)
+	if a, _ := f.s.Store().File("p", "p/IN/Mail/deep/a.txt"); a.Status != StatusDone {
+		t.Errorf("the file of the other folder: %+v", a)
+	}
+	f.write(t, "p/IN/mail/c.txt", "c")
+	f.scan(t)
+	if err := f.s.Remove("p", "p/IN/mail", nil); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := f.s.Store().File("p", "p/IN/Mail/deep/a.txt"); err != nil || a.Status != StatusDone {
+		t.Errorf("after the other folder's removal: %+v, %v", a, err)
+	}
+}
+
+// A marker found while a file of its batch has no hash yet (a large one
+// being read, as a source's check closes the batches) still closes the
+// batch once the hash is there.
+func TestScan_MarkerWaitsForTheHash(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "p/IN/b/f.pdf", "f")
+	f.write(t, "p/IN/b/.done", "")
+	if _, err := f.s.reconcile("p"); err != nil {
+		t.Fatal(err)
+	}
+	if closed, err := f.s.closeBatches("p"); err != nil || closed {
+		t.Fatalf("closed without the hash: %v %v", closed, err)
+	}
+	f.scan(t)
+	if b, _ := f.sink.take(); len(b) != 1 {
+		t.Fatalf("batches closed = %+v, want one", b)
+	}
+	if _, err := os.Stat(filepath.Join(f.v.Root, "p/IN/b/.done")); !os.IsNotExist(err) {
+		t.Error("the marker stays")
+	}
+}

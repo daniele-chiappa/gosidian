@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -20,21 +22,58 @@ import (
 const maxResponseBytes = 4 << 20
 
 // allowed says whether the server may call u: http or https, and under
-// one of the prefixes of [pipelines] http_allowlist.
+// one of the prefixes of [pipelines] http_allowlist. The scheme, the host
+// and the port are the prefix's, whole; the path and the query begin with
+// its own, once the path's .. are resolved.
 func (e *Engine) allowed(u string) bool {
-	pu, err := url.Parse(u)
-	if err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" || pu.User != nil {
+	pu, ok := webURL(u)
+	if !ok {
 		return false
 	}
 	for _, p := range e.cfg.HTTPAllowlist {
-		if p != "" && strings.HasPrefix(u, p) {
+		pp, ok := webURL(p)
+		if ok && pp.Scheme == pu.Scheme && origin(pp) == origin(pu) &&
+			strings.HasPrefix(pu.RequestURI(), pp.RequestURI()) && strings.HasPrefix(resolved(pu), resolved(pp)) {
 			return true
 		}
 	}
 	return false
 }
 
-// guardedClient follows a redirect only to an allowed address.
+// webURL parses an http or https address without credentials.
+func webURL(s string) (*url.URL, bool) {
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+		return nil, false
+	}
+	return u, true
+}
+
+// origin is the host and the port of u, the scheme's own when it says none.
+func origin(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	return net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+}
+
+// resolved is the path of u as a server may read it: decoded, a backslash
+// as a slash, the . and .. taken out.
+func resolved(u *url.URL) string {
+	p := path.Clean("/" + strings.ReplaceAll(u.Path, "\\", "/"))
+	if strings.HasSuffix(u.Path, "/") && p != "/" {
+		p += "/"
+	}
+	return p
+}
+
+// secretHeader is the context key of the header httpRequest put a secret in.
+type secretHeader struct{}
+
+// guardedClient follows a redirect only to an allowed address, and hands a
+// secret to the host the request names or one under it, as net/http does
+// with Authorization: it does not know of the other headers.
 func guardedClient(e *Engine) *http.Client {
 	return &http.Client{
 		Timeout: 5 * time.Minute,
@@ -45,21 +84,30 @@ func guardedClient(e *Engine) *http.Client {
 			if !e.allowed(req.URL.String()) {
 				return fmt.Errorf("a redirect to %s, outside the allowlist", req.URL.Redacted())
 			}
+			if name, ok := req.Context().Value(secretHeader{}).(string); ok {
+				from, to := strings.ToLower(via[0].URL.Hostname()), strings.ToLower(req.URL.Hostname())
+				if to != from && !strings.HasSuffix(to, "."+from) {
+					req.Header.Del(name)
+				}
+			}
 			return nil
 		},
 	}
 }
 
-// retryable turns an answer that says "later" into a RetryAfter.
-func retryable(resp *http.Response, err error) error {
+// retryable turns an answer that says "later" into a RetryAfter, of at most
+// [pipelines] max_retry_after: what every node that calls a service itself
+// waits by, http.request and the llm ones.
+func (e *Engine) retryable(resp *http.Response, err error) error {
 	if resp == nil || (resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable) {
 		return err
 	}
-	after := 30 * time.Second
-	if s, perr := strconv.Atoi(resp.Header.Get("Retry-After")); perr == nil && s > 0 {
-		after = time.Duration(s) * time.Second
+	after, most := 30*time.Second, e.cfg.MaxRetryAfter
+	// A number too large for an int comes back as the largest one.
+	if s, _ := strconv.Atoi(resp.Header.Get("Retry-After")); s > 0 {
+		after = time.Duration(min(s, int(most/time.Second)+1)) * time.Second
 	}
-	return RetryAfter{After: after, Err: err}
+	return RetryAfter{After: min(after, most), Err: err}
 }
 
 func httpRequest(ctx context.Context, env *Env, with map[string]any) (any, error) {
@@ -100,18 +148,19 @@ func httpRequest(ctx context.Context, env *Env, with map[string]any) (any, error
 	if s := str(with, "secret_header"); s != "" {
 		// A header whose value is a secret: "Authorization=api_key" sends
 		// the secret api_key, never written in the note.
-		name, secret, ok := strings.Cut(s, "=")
+		name, secret, ok := cutSecretHeader(s)
 		if !ok {
 			return nil, errors.New("with.secret_header is Header=secret_name")
 		}
 		if env.Engine.secrets == nil {
-			return nil, errors.New("secrets are not configured on this server (GOSIDIAN_SECRETS_KEY)")
+			return nil, errNoSecrets
 		}
-		v, err := env.Engine.secrets.Get(strings.TrimSpace(secret))
+		v, err := env.Engine.secrets.GetFor(env.Project, secret, env.Run.Created)
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set(strings.TrimSpace(name), v)
+		req.Header.Set(name, v)
+		req = req.WithContext(context.WithValue(ctx, secretHeader{}, name))
 	}
 	resp, err := env.Engine.client.Do(req)
 	if err != nil {
@@ -133,7 +182,7 @@ func httpRequest(ctx context.Context, env *Env, with map[string]any) (any, error
 		out["body"] = string(data)
 	}
 	if resp.StatusCode >= 400 && !truthy(with["accept_errors"]) {
-		return nil, retryable(resp, fmt.Errorf("%s %s answered %d", method, req.URL.Redacted(), resp.StatusCode))
+		return nil, env.Engine.retryable(resp, fmt.Errorf("%s %s answered %d", method, req.URL.Redacted(), resp.StatusCode))
 	}
 	return out, nil
 }

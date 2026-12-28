@@ -93,7 +93,9 @@
           "pipeline_resume": "Pipeline fortgesetzt",
           "pipeline_cancel": "Pipeline abgebrochen",
           "plugin_call": "Tool eines Plugins aufgerufen",
-          "plugin_settings": "Plugin-Einstellungen geändert"
+          "plugin_settings": "Plugin-Einstellungen geändert",
+          "secret_assign": "Geheimnis einem Projekt zugewiesen",
+          "secret_unassign": "Geheimnis einem Projekt entzogen"
         },
         "server": {
           "settings_update": "Servereinstellungen geändert",

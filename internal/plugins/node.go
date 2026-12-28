@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/gosidian/gosidian/internal/attach"
@@ -159,7 +160,11 @@ func (n node) Run(ctx context.Context, env *pipeline.Env, with map[string]any) (
 	defer sess.Close()
 	res, err := callToolMeta(ctx, sess, spec.Tool, args, meta)
 	if err != nil {
-		return nil, away(ctx, fmt.Errorf("plugin %s, %s: %w", c.Name, spec.Tool, err))
+		err = fmt.Errorf("plugin %s, %s: %w", c.Name, spec.Tool, err)
+		if answered(err) {
+			return nil, err
+		}
+		return nil, away(ctx, err)
 	}
 	if res.IsError {
 		err := fmt.Errorf("plugin %s, %s: %s", c.Name, spec.Tool, strings.TrimSpace(resultText(res)))
@@ -518,6 +523,17 @@ func away(ctx context.Context, err error) error {
 		return err
 	}
 	return pipeline.Hold{Err: err}
+}
+
+// rpcErrors are the errors of the protocol a plugin answers with, as the
+// client gives them.
+var rpcErrors = []error{mcp.ErrParseError, mcp.ErrInvalidRequest, mcp.ErrMethodNotFound, mcp.ErrInvalidParams, mcp.ErrInternalError}
+
+// answered says whether a call that failed reached its plugin, which
+// answered with an error of the protocol or with more than gosidian reads:
+// the step's failure, whose work held would start again for ever.
+func answered(err error) bool {
+	return errors.Is(err, transport.ErrMessageTooLarge) || slices.ContainsFunc(rpcErrors, func(e error) bool { return errors.Is(err, e) })
 }
 
 // waitOf reads the "wait" of a tool error's structured content: the

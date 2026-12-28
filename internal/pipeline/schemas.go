@@ -372,7 +372,8 @@ const taskSchema = `{"type": "object", "properties": {
 const inFilesOutput = `"files": {"type": "array", "items": {"type": "object", "properties": {
 	"path": {"type": "string"}, "name": {"type": "string"}, "stem": {"type": "string"}, "ext": {"type": "string"},
 	"dir": {"type": "string"}, "size": {"type": "integer"}, "sha256": {"type": "string"}, "status": {"type": "string"},
-	"modified": {"type": "string"}, "batch": {"type": "string"}, "source": {"type": "string"}}}}`
+	"modified": {"type": "string"}, "batch": {"type": "string"}, "source": {"type": "string"},
+	"error": {"type": "string", "description": "Why the server cannot read it; absent when it can"}}}}`
 
 // BaseSchemas lists the base node types with their schemas.
 func BaseSchemas() []NodeSchema {

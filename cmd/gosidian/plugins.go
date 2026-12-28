@@ -8,8 +8,10 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -88,23 +90,19 @@ func (t runTokens) MintRun(name, project string, write bool, ttl time.Duration, 
 func (t runTokens) Revoke(id string) error { return t.store.Revoke(id) }
 
 func runPluginCmd(args []string) {
-	if len(args) == 0 {
-		pluginUsage()
-		os.Exit(2)
-	}
-	action := args[0]
-	if action == "-h" || action == "--help" || action == "help" {
-		pluginUsage()
-		return
-	}
+	// How many arguments each action takes.
+	takes := map[string]int{"list": 0, "show": 1, "accept": 2, "forget": 1, "bind": 3, "unbind": 2, "expose": 2, "unexpose": 2}
+	action, rest := cliAction("plugin", args, pluginUsage, slices.Sorted(maps.Keys(takes))...)
 	fs := flag.NewFlagSet("plugin "+action, flag.ExitOnError)
-	vaultDir := fs.String("vault", "", "vault directory")
-	stateDirFlag := fs.String("state-dir", "", "state dir (default <vault>/.gosidian; env GOSIDIAN_STATE_DIR)")
+	vaultDir, stateDirFlag := stateFlags(fs)
 	as := fs.String("as", "", "bind: the folder of the IN folder (default: the source's name)")
 	write := fs.Bool("write", false, "bind: gosidian may move files inside the source")
 	every := fs.Duration("every", 0, "bind: the time between two checks of the source (default 1m, at least 20s)")
 	pending := fs.Bool("pending", false, "accept: every plugin up whose manifest is not the accepted one, each printed first")
-	pos := parseArgs(fs, args[1:])
+	pos := parseArgs(fs, rest, takes[action])
+	if action == "accept" && *pending && len(pos) > 0 {
+		usageError("%s: unexpected argument %q: --pending takes no name", fs.Name(), pos[0])
+	}
 	sdir := cliStateDir(*vaultDir, *stateDirFlag)
 	cfg, err := config.Load(filepath.Join(sdir, "config.toml"))
 	if err == nil {
@@ -140,7 +138,6 @@ func runPluginCmd(args []string) {
 	}
 	switch action {
 	case "list":
-		need(0, "list")
 		reg.Check(ctx)
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "NAME\tSTATUS\tVERSION\tSHA\tNODES\tURL")
@@ -190,7 +187,6 @@ func runPluginCmd(args []string) {
 		}
 	case "accept":
 		if *pending {
-			need(0, "accept --pending")
 			acceptPending(ctx, reg)
 			return
 		}
@@ -294,10 +290,6 @@ func runPluginCmd(args []string) {
 			log.Fatal(err)
 		}
 		fmt.Printf("The manifest of %s is no longer accepted: its nodes stop.\n", pos[0])
-	default:
-		fmt.Fprintf(os.Stderr, "unknown plugin action %q\n\n", action)
-		pluginUsage()
-		os.Exit(2)
 	}
 }
 
@@ -457,9 +449,14 @@ func printManifestBody(m *plugins.Manifest) {
 		}
 	}
 	if len(m.Apps) > 0 {
-		fmt.Println("\nApps (each framed in a window of gosidian for the notes of its type, from its address):")
+		fmt.Println("\nApps (each framed by gosidian from its address, in a window for the notes of its type):")
 		for _, a := range m.Apps {
-			fmt.Printf("  %s/%s, notes type: %s, bridge %s\n", m.Name, a.Name, a.NoteType, a.Bridge)
+			if a.Bridge == plugins.ConvertBridge {
+				// It opens no notes: it is handed the documents of new ones.
+				fmt.Printf("  %s/%s, documents converted in the browser, bridge %s\n", m.Name, a.Name, a.Bridge)
+			} else {
+				fmt.Printf("  %s/%s, notes type: %s, bridge %s\n", m.Name, a.Name, a.NoteType, a.Bridge)
+			}
 			if a.Block != "" {
 				// block/1 writes: the owner reads which block of the notes.
 				fmt.Printf("    saves the notes' ```%s block\n", a.Block)

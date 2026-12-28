@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -56,8 +57,8 @@ func (f *fixture) waitDone(t *testing.T, id string) Upload {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// finish records the upload done before it hands its batches to
-		// the sink: the upload is done when finish has returned.
+		// finish tells the audit after it records the upload done: the
+		// upload is done when finish has returned.
 		if u.State == UploadDone && !f.finishing(id) {
 			return u
 		}
@@ -583,5 +584,87 @@ func TestUploadCompletionResumes(t *testing.T) {
 	batches, _ := f.sink.take()
 	if len(batches) != 1 || batches[0].Files != 2 {
 		t.Fatalf("one batch of both: %+v", batches)
+	}
+}
+
+// The sizes a zip says are summed without going around: four files of
+// 4 EiB are over every cap.
+func TestUploadZipSizesOverflow(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, n := range []string{"a", "b", "c", "d"} {
+		w, err := zw.CreateRaw(&zip.FileHeader{Name: n, Method: zip.Store, CompressedSize64: 10, UncompressedSize64: 1 << 62})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write([]byte("0123456789"))
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(t)
+	f.s.SetUploadLimits(UploadLimits{ZipMaxBytes: 1 << 20})
+	if r := f.uploadZip(t, "", "huge.zip", buf.String()); r.Result != ResultError || !strings.Contains(r.Error, ErrTooLarge.Error()) {
+		t.Fatalf("over the bytes: %+v", r)
+	}
+}
+
+// The sizes of an upload's files are summed without going around.
+func TestUploadSizesOverflow(t *testing.T) {
+	f := newFixture(t)
+	f.s.SetUploadLimits(UploadLimits{MaxIN: 100, Channels: map[string]ChannelLimits{"web": {MaxUpload: 60}}})
+	_, err := f.s.OpenUpload(UploadRequest{Project: "p", OwnerID: "u1", Channel: "web",
+		Files: []UploadFile{{Path: "a", Size: math.MaxInt64}, {Path: "b", Size: math.MaxInt64}}})
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("two files of 8 EiB: %v", err)
+	}
+}
+
+// What an upload completes into a source's folder is refused: a zip whose
+// own folder has the source's name, a source bound after the upload opened.
+func TestUploadIntoSourceFolder(t *testing.T) {
+	f := newFixture(t)
+	u := f.open(t, "nc", "", UploadFile{Path: "late.txt", Size: 1})
+	f.put(t, u, 0, 0, "x")
+	m := newMemSource(t)
+	m.put("a.txt", "a")
+	f.bind(t, m, Binding{Project: "p", Folder: "nc", Plugin: "mem", Source: "docs"})
+	f.check(t)
+	if r := f.finish(t, u, "").Files[0].Result; r.Result != ResultError || !strings.Contains(r.Error, "mem/docs") {
+		t.Errorf("a file: %+v", r)
+	}
+	if r := f.uploadZip(t, "", "pack.zip", zipOf(t, map[string]string{"nc/b.txt": "B"})); r.Result != ResultError || !strings.Contains(r.Error, "mem/docs") {
+		t.Errorf("a zip: %+v", r)
+	}
+	if _, err := os.Stat(filepath.Join(f.v.Root, "p", "IN", "nc")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("files on the disk, where IN never looks: %v", err)
+	}
+	if got := keys(f.files(t)); !slices.Equal(got, []string{"p/IN/nc/a.txt"}) {
+		t.Errorf("rows %v", got)
+	}
+}
+
+type stateSink struct {
+	f      *fixture
+	id     string
+	states []string
+}
+
+func (s *stateSink) INBatch(Batch, []File) {
+	u, _ := s.f.s.Store().upload(s.id, false)
+	s.states = append(s.states, u.State)
+}
+
+// An upload is done only once its batches are told: a stop in between
+// completes it again at the next start, and no run is lost.
+func TestUploadDoneAfterItsBatches(t *testing.T) {
+	f := newFixture(t)
+	u := f.open(t, "", "", UploadFile{Path: "a.txt", Size: 1})
+	sink := &stateSink{f: f, id: u.ID}
+	f.s.SetSink(sink)
+	f.put(t, u, 0, 0, "a")
+	f.finish(t, u, "")
+	if !slices.Equal(sink.states, []string{UploadCompleting}) {
+		t.Errorf("the upload's state as its batches are told = %v", sink.states)
 	}
 }

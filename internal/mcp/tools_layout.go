@@ -773,6 +773,9 @@ func (s *Server) engineSaved(ctx context.Context, tok *auth.Token, ls *layoutSes
 		if part.EOF {
 			return raw, nil, nil
 		}
+		if len(b) == 0 {
+			return nil, nil, errors.New("the engine gives no more of the design, and does not say it ends")
+		}
 		if int64(len(raw)) > s.layoutLimits.MaxBytes {
 			return nil, mcp.NewToolResultErrorf("the design is more than %d bytes ([web] layout_max_bytes)", s.layoutLimits.MaxBytes), nil
 		}

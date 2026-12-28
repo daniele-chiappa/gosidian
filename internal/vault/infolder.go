@@ -135,8 +135,16 @@ func (v *Vault) INReadDir(rel string) ([]INEntry, error) {
 // INWalk calls fn, in lexical order, for every file under a folder of an IN
 // folder (rel itself when it is a file). Hidden files and folders, links and
 // what is not a regular file are left out; a file or a folder removed while
-// the walk runs is skipped.
+// the walk runs is skipped. One that cannot be listed (its permissions, the
+// disk) ends the walk with its error.
 func (v *Vault) INWalk(rel string, fn func(INEntry) error) error {
+	return v.INWalkPast(rel, fn, func(_ INEntry, err error) error { return err })
+}
+
+// INWalkPast is INWalk that asks failed about a folder it cannot list, or a
+// file it cannot describe (its size is -1): the walk goes on past it when
+// failed returns nil. The folder of the walk itself still ends it.
+func (v *Vault) INWalkPast(rel string, fn func(INEntry) error, failed func(INEntry, error) error) error {
 	r, abs, err := v.checkIN(rel)
 	if err != nil {
 		return err
@@ -144,9 +152,23 @@ func (v *Vault) INWalk(rel string, fn func(INEntry) error) error {
 	if _, err := v.statIN(r, abs); err != nil {
 		return err
 	}
+	past := func(path string, d fs.DirEntry, err error) error {
+		if err = skipVanished(abs, path, err); err == nil || path == abs {
+			return err
+		}
+		p, rerr := filepath.Rel(v.Root, path)
+		if rerr != nil {
+			return rerr
+		}
+		e := INEntry{Path: filepath.ToSlash(p), Dir: d.IsDir(), Size: -1}
+		if info, ierr := d.Info(); ierr == nil {
+			e.ModTime = info.ModTime()
+		}
+		return failed(e, err)
+	}
 	return filepath.WalkDir(abs, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return skipVanished(abs, path, err)
+			return past(path, d, err)
 		}
 		if path != abs && isHidden(d.Name()) {
 			if d.IsDir() {
@@ -159,7 +181,7 @@ func (v *Vault) INWalk(rel string, fn func(INEntry) error) error {
 		}
 		info, err := d.Info()
 		if err != nil {
-			return skipVanished(abs, path, err)
+			return past(path, d, err)
 		}
 		p, err := filepath.Rel(v.Root, path)
 		if err != nil {

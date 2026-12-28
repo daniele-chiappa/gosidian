@@ -365,7 +365,7 @@ func (s *Server) handleSearch(ctx context.Context, req mcp.CallToolRequest) (*mc
 	}
 	// One hit more than asked tells a full page from a cut one (IMP-122).
 	hidden := s.hiddenProjects()
-	opts := index.SearchOptions{Limit: limit + 1, Exclude: hidden, Variants: variants}
+	opts := index.SearchOptions{Limit: limit + 1, Exclude: hidden, Variants: variants, View: s.readerView(tok)}
 	if filter.active {
 		opts.Projects = append([]string{}, filter.allowed...) // non-nil: empty matches nothing
 	}
@@ -1241,9 +1241,10 @@ func (s *Server) handleRenameNote(ctx context.Context, req mcp.CallToolRequest) 
 
 // referrers splits the notes linking to rel between those tok may write,
 // whose links a rename of rel rewrites, and how many others there are: the
-// paths of those may be in projects tok does not see (BUG-150).
+// paths of those may be in projects tok does not see (BUG-150). The links are
+// those that reach rel for tok, as the rename reads them (BUG-183).
 func (s *Server) referrers(tok *auth.Token, rel string) (mine []string, others int) {
-	backs, err := s.index.Backlinks(rel)
+	backs, err := s.index.Backlinks(rel, &index.View{Knows: s.knownNotes(tok)})
 	if err != nil {
 		return nil, 0 // the rename looks them up again, and fails
 	}
@@ -1509,15 +1510,12 @@ func (s *Server) handleBacklinks(ctx context.Context, req mcp.CallToolRequest) (
 	if !tok.AllowsPath(path) {
 		return mcp.NewToolResultErrorf("path %q is outside the token's scope", path), nil
 	}
-	bl, err := s.index.Backlinks(path)
+	bl, err := s.index.Backlinks(path, s.readerView(tok))
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("backlinks failed", err), nil
 	}
-	out, hidden := make([]backlinkEntry, 0, len(bl)), s.hiddenPaths()
+	out := make([]backlinkEntry, 0, len(bl))
 	for _, b := range bl {
-		if !tok.AllowsPath(b.Path) || hidden(b.Path) {
-			continue // a project hidden from MCP lists nothing (IMP-248)
-		}
 		out = append(out, backlinkEntry{Path: b.Path, Title: b.Title, Fields: b.Fields})
 	}
 	return mcp.NewToolResultJSON(map[string]any{"backlinks": out})

@@ -268,6 +268,7 @@ func TestVerifyMIME(t *testing.T) {
 		{"valid PDF", pdfContent(), ".pdf", false},
 		{"valid PNG", pngContent(), ".png", false},
 		{"valid ZIP", zipContent, ".zip", false},
+		{"valid PPTX (zip detected)", zipContent, ".pptx", false},
 		{"valid SVG (text/xml detected)", []byte(`<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>`), ".svg", false},
 		{"valid CSV (text/plain detected)", []byte("col1,col2\nvalue,42\n"), ".csv", false},
 		{"valid TXT", []byte("plain text content for testing\n"), ".txt", false},
@@ -279,6 +280,7 @@ func TestVerifyMIME(t *testing.T) {
 		{"JS-as-PNG spoof", []byte("alert('xss')\nfunction f(){}"), ".png", true},
 		{"HTML-as-PDF spoof", []byte("<html><body>fake</body></html>"), ".pdf", true},
 		{"plain-text-as-ZIP spoof", []byte("not a zip at all"), ".zip", true},
+		{"plain-text-as-PPTX spoof", []byte("not a presentation at all"), ".pptx", true},
 		{"binary-as-CSV spoof", pngContent(), ".csv", true},
 
 		// Edge cases

@@ -375,6 +375,9 @@ func Check(s Spec, team fleet.Team) (Roster, []Problem) {
 	return r, problems
 }
 
+// maxKeepDays is a hundred years: longer is always.
+const maxKeepDays = 36525
+
 // parseKeep reads how long the notes of the days are kept: 90d, 12h, 0
 // (as a bot's conversations; the chat package is not imported, which
 // imports the pipelines).
@@ -388,7 +391,9 @@ func parseKeep(s string) (time.Duration, error) {
 		if err != nil || n <= 0 {
 			return 0, fmt.Errorf("%q: days (90d), or a duration (12h)", s)
 		}
-		return time.Duration(n) * 24 * time.Hour, nil
+		// More days than a duration holds would come out negative, and
+		// trash every note.
+		return time.Duration(min(n, maxKeepDays)) * 24 * time.Hour, nil
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil || d <= 0 {

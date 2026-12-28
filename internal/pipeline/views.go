@@ -20,8 +20,11 @@ type Info struct {
 	Problem string   `json:"problem,omitempty"`
 	// Notice is what keeps a pipeline from starting by itself, without
 	// stopping it by hand: a commit trigger with git sync off.
-	Notice  string    `json:"notice,omitempty"`
-	LastRun *RunBrief `json:"last_run,omitempty"`
+	Notice string `json:"notice,omitempty"`
+	// SecretProblem is why a node would not get a secret it names: the
+	// pipeline starts, and fails there (Spec.CheckSecrets).
+	SecretProblem string    `json:"secret_problem,omitempty"`
+	LastRun       *RunBrief `json:"last_run,omitempty"`
 	// Category is the category of its runs (IMP-196); CategoryRules says
 	// whether the server has rules for it.
 	Category      string `json:"category,omitempty"`
@@ -134,8 +137,8 @@ func StepViews(run jobs.Run, steps []jobs.Step, max int) []StepView {
 	return out
 }
 
-// Infos lists ps with their last run.
-func Infos(ps []Pipeline, store *jobs.Store) []Info {
+// Infos lists ps, each with its run in last, by path.
+func Infos(ps []Pipeline, last map[string]jobs.Run) []Info {
 	out := make([]Info, 0, len(ps))
 	for _, p := range ps {
 		info := Info{Path: p.Path, Title: p.Title, Project: p.Project}
@@ -148,8 +151,8 @@ func Infos(ps []Pipeline, store *jobs.Store) []Info {
 		if p.Err != nil {
 			info.Problem = p.Err.Error()
 		}
-		if runs, _ := store.Runs(jobs.RunFilter{Ref: p.Path, Limit: 1}); len(runs) == 1 {
-			info.LastRun = Brief(runs[0])
+		if run, ok := last[p.Path]; ok {
+			info.LastRun = Brief(run)
 		}
 		out = append(out, info)
 	}

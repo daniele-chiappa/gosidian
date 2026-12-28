@@ -104,11 +104,15 @@ func (s *Server) pluginToolOf(name string) (pluginTool, bool) {
 	return t, ok
 }
 
-// pluginToolVisible says whether tok may call t: the plugin is exposed in a
-// project the token reaches and MCP does not hide, and for a write tool
-// the token may write there. Without a token (open mode) an exposure is
-// enough.
-func (s *Server) pluginToolVisible(tok *auth.Token, t pluginTool) bool {
+// pluginAccess is what a plugin's tool shows by: its plugin, and whether
+// it reads or writes.
+type pluginAccess struct{ plugin, access string }
+
+// pluginToolVisible says whether tok may call the tools of t: the plugin is
+// exposed in a project the token reaches and MCP does not hide, and for a
+// write tool the token may write there. Without a token (open mode) an
+// exposure is enough.
+func (s *Server) pluginToolVisible(tok *auth.Token, t pluginAccess) bool {
 	if s.plugins == nil {
 		return false
 	}
@@ -116,16 +120,17 @@ func (s *Server) pluginToolVisible(tok *auth.Token, t pluginTool) bool {
 		if s.projectHidden(p) {
 			continue
 		}
-		if tok == nil || s.pluginToolAllowed(tok, t, p) {
+		if tok == nil || s.pluginToolAllowed(tok, t.access, p) {
 			return true
 		}
 	}
 	return false
 }
 
-// pluginToolAllowed says whether tok may call t for project.
-func (s *Server) pluginToolAllowed(tok *auth.Token, t pluginTool, project string) bool {
-	if t.access == plugins.AccessWrite {
+// pluginToolAllowed says whether tok may call a tool of that access for
+// project.
+func (s *Server) pluginToolAllowed(tok *auth.Token, access, project string) bool {
+	if access == plugins.AccessWrite {
 		return tok.AllowsWrite(project + "/")
 	}
 	return tok.HasScope(auth.ScopeRead) && tok.AllowsProject(project)
@@ -189,7 +194,7 @@ func (s *Server) handlePluginTool(name string) server.ToolHandlerFunc {
 		if !slices.Contains(s.plugins.ExposedIn(t.plugin), project) {
 			return mcp.NewToolResultErrorf("plugin %s is not exposed in project %q (its owner exposes it with gosidian plugin expose %s %s)", t.plugin, project, t.plugin, project), nil
 		}
-		if !s.pluginToolAllowed(tok, t, project) {
+		if !s.pluginToolAllowed(tok, t.access, project) {
 			return mcp.NewToolResultErrorf("%s needs %s access to project %q, which this token lacks", name, t.access, project), nil
 		}
 		if tok != nil && !tok.AllowsTool(t.plugin, name) {

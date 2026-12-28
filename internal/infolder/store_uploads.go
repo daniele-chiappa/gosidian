@@ -339,10 +339,10 @@ func (s *Store) recordPlaced(rows []placedRow, now time.Time) error {
 	defer tx.Rollback()
 	for _, r := range rows {
 		if r.Path != "" {
-			if _, err := tx.Exec(`INSERT INTO files (`+fileCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, '')
+			if _, err := tx.Exec(`INSERT INTO files (`+fileCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, '', '')
 				ON CONFLICT (project, path) DO UPDATE SET dir = excluded.dir, size = excluded.size, mtime = excluded.mtime,
 				sha256 = excluded.sha256, status = excluded.status, run = '', source = excluded.source, batch = excluded.batch,
-				updated = excluded.updated, etag = ''`,
+				updated = excluded.updated, etag = '', error = ''`,
 				r.Project, r.Path, r.Dir, r.Size, nanos(r.Modified), r.SHA256, StatusNew, SourceLocal, r.Batch, nanos(now), nanos(now)); err != nil {
 				return err
 			}
@@ -361,21 +361,19 @@ func (s *Store) recordPlaced(rows []placedRow, now time.Time) error {
 }
 
 // closeUploadBatch records the batch an upload's completion filled in a
-// group as closed now, with the files and bytes that joined it; false
-// when none did.
-func (s *Store) closeUploadBatch(id, project, group string, now time.Time) (Batch, bool, error) {
+// group as closed now, with the files and bytes that joined it, to tell the
+// sink of or not; nothing when no file did, or when it is recorded already.
+func (s *Store) closeUploadBatch(id, project, group string, now time.Time, tell bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	b := Batch{ID: id, Project: project, Dir: group, Opened: now, LastChange: now, Closed: now}
-	if err := s.db.QueryRow(`SELECT count(*), coalesce(sum(max(size, 0)), 0) FROM files WHERE batch = ?`, id).Scan(&b.Files, &b.Bytes); err != nil {
-		return Batch{}, false, err
+	var files int
+	var bytes int64
+	if err := s.db.QueryRow(`SELECT count(*), coalesce(sum(max(size, 0)), 0) FROM files WHERE batch = ?`, id).Scan(&files, &bytes); err != nil || files == 0 {
+		return err
 	}
-	if b.Files == 0 {
-		return Batch{}, false, nil
-	}
-	_, err := s.db.Exec(`INSERT INTO batches (`+batchCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
-		b.ID, project, group, nanos(now), nanos(now), nanos(now), b.Files, b.Bytes)
-	return b, err == nil, err
+	_, err := s.db.Exec(`INSERT INTO batches (`+batchCols+`, to_tell) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+		id, project, group, nanos(now), nanos(now), nanos(now), files, bytes, tell)
+	return err
 }
 
 // uploadProjectRenamed and uploadProjectRemoved follow a project's rename

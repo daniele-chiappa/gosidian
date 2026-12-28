@@ -857,6 +857,24 @@ func taskPlan(_ context.Context, env *Env, with map[string]any) (any, error) {
 		}
 		return false
 	}
+	// A task that waited for itself, or for the objective, which closes
+	// after it, would never start.
+	above := fleet.Above(byPath, c.task.Path)
+	for i, it := range plans {
+		if it.same != "" {
+			continue
+		}
+		for _, d := range depsOf[id(it)] {
+			if reaches(d, id(it), map[string]bool{}) {
+				return nil, fmt.Errorf("plan.tasks[%d]: depends_on: %q would wait for itself", i, it.key)
+			}
+			for o := range above {
+				if reaches(d, o, map[string]bool{}) {
+					return nil, fmt.Errorf("plan.tasks[%d]: depends_on: %q would wait for %s, the objective it is under, which closes after it", i, it.key, o)
+				}
+			}
+		}
+	}
 	type work struct {
 		id, repo string
 		paths    []string

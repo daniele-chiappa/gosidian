@@ -179,7 +179,8 @@ and close.
   mentions it;
 - `post`: writes `text` as the role `as`, with `reply_to` and `priority`;
   the server stamps the token beside the role, and says what it woke
-  (`wake`). A run's token speaks as its run's role, whatever `as` says;
+  (`wake`). The token of a team's run, a discussion's or a task's, speaks as
+  its run's role, whatever `as` says, and in its team's discussions only;
 - `status`: `open`, `paused` or `closed`, as the role `as`: the chair's.
 
 **As yourself.** A token an account owns (made in the web UI, or a
@@ -192,7 +193,8 @@ you. A run's token, and one no account owns (the CLI's), speak as roles
 only.
 
 A token writes in the discussion's folder and note as it writes any note of
-the project: `post` needs the write scope there.
+the project: `post` needs the write scope there, and `/decide` and
+`/close` on the discussion's note too.
 
 ## Agents woken by a mention
 
@@ -218,8 +220,9 @@ nodes:
 the role's agent note, guides, skills and sub-agents, as a task's run does, and gives
 it **what it has not seen**, telling it that it needs nothing else (no
 reading of the vault, `memory_discussion` only for a message it misses): the topic, who takes part and whom it may
-wake, the messages since its own last one (at most 40, the earlier ones
-with `memory_discussion read`), the message that woke it and the one that
+wake, the messages it has not seen, those since the one it last answered
+or since its own last one (at most 40, the earlier ones with
+`memory_discussion read`), the message that woke it and the one that
 answers, when it is older. Its answer becomes the role's message, in reply
 to the one that woke it, signed `run:<id>`; an answer `NO REPLY` writes
 nothing. The agent reads gosidian's MCP and writes nothing itself. A message

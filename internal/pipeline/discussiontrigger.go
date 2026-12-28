@@ -382,6 +382,10 @@ func discussionPrompt(dc DiscussionContext, team fleet.Team, role, msgID, extra 
 		b.WriteString("\nThe message it answers, from earlier:\n")
 		writeMessage(&b, *answered)
 	}
+	if waking != nil && !slices.ContainsFunc(unseen, func(m discussion.Message) bool { return m.ID == waking.ID }) {
+		b.WriteString("\nThe message that calls you, from earlier:\n")
+		writeMessage(&b, *waking)
+	}
 	b.WriteString("\nThe messages since your last one, oldest first")
 	if left > 0 {
 		fmt.Fprintf(&b, " (%d earlier ones are not shown: read them with memory_discussion, path %s, if you need them)", left, dc.Spec.Path)

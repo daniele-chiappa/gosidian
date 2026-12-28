@@ -79,7 +79,7 @@
     {
       "name": "tools/list, full (bytes)",
       "metric": "surface.tools_list_bytes_full",
-      "ref": 83795
+      "ref": 83929
     },
     {
       "name": "tools/list, core (bytes)",
@@ -89,7 +89,7 @@
     {
       "name": "Bootstrap of the project (bytes)",
       "metric": "surface.bootstrap_bytes",
-      "ref": 21894
+      "ref": 21901
     },
     {
       "name": "Start, cold (ms)",
@@ -242,7 +242,7 @@
     {
       "name": "Web UI, first load (bytes sent)",
       "metric": "spa.bytes",
-      "ref": 129260,
+      "ref": 130450,
       "target": 200000
     },
     {
@@ -284,7 +284,7 @@
     {
       "name": "Binary (bytes)",
       "metric": "sizes.binary",
-      "ref": 53039264,
+      "ref": 54128800,
       "pct": 2
     }
   ],
@@ -1117,6 +1117,48 @@
         "surface.tools_list_bytes_full",
         "surface.tools_list_bytes_core",
         "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-12-24",
+      "why": "BUG-183: memory_global_check's description says that the other projects it names are those the token reads, in fewer words: tools/list from 83,795 bytes to 83,783. The guard of the lab's image at f6b12531 on 2026-12-24, measured twice: the first, on a busy machine, was worse in the times everywhere, memory_get's too, whose code is the same; the second, three runs, had only this number and the large vault's memory at rest, better, not moved, past their limits",
+      "from": [
+        "base-2026-12-24-f6b12531.json"
+      ],
+      "metrics": [
+        "surface.tools_list_bytes_full"
+      ]
+    },
+    {
+      "set": "2026-12-25",
+      "why": "the first load from 129,260 bytes sent to 130,449: 1,166 of them are vue-i18n 11.4.22 (GHSA-786j-gfwp-vhm5), whose chunk grew from 12,857 bytes to 14,023, and 29 the classes that let the kinds of a new note wrap; the web UI's own code is 6 bytes less. The guard of the branch at 93b563a8 on 2026-12-25, both measures",
+      "from": [
+        "base-2026-12-25-93b563a8.json"
+      ],
+      "metrics": [
+        "spa.bytes"
+      ]
+    },
+    {
+      "set": "2026-12-25",
+      "why": "tools/list from 83,783 bytes to 83,929, a cost the user accepted on 2026-12-25: memory_audit_tail takes the source cli, memory_lint names the rule task-cycle, memory_task_claim says that a task waiting for a person keeps its state. The guard of the branch at ed12d44d on 2026-12-25, both measures",
+      "from": [
+        "base-2026-12-25-ed12d44d.json"
+      ],
+      "metrics": [
+        "surface.tools_list_bytes_full"
+      ]
+    },
+    {
+      "set": "2026-12-27",
+      "why": "v2.199.0, IMP-254: a document becomes a note in the browser, and .pptx attachments. The bootstrap from 21,894 bytes to 21,901 (+7): .pptx in the list of the attachments' extensions. The first load from 130,449 bytes sent to 130,450 (+1): the same code, the names and the order of the pieces loaded later. The binary from 53,039,264 bytes, set on 2026-11-23, to 54,128,800: 36,864 bytes are this release's, the form's piece and its texts in five languages; v2.198.1 was at 54,091,936, 8 KB under the limit. Costs the user accepted on 2026-12-27. The guard of main at f39344f0 on 2026-12-26, both measures",
+      "from": [
+        "base-2026-12-26-f39344f0.json"
+      ],
+      "metrics": [
+        "surface.bootstrap_bytes",
+        "spa.bytes",
+        "sizes.binary"
       ]
     }
   ]

@@ -1,6 +1,8 @@
 package insights
 
 import (
+	"bufio"
+	"net"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -113,5 +115,84 @@ func TestDigest_CompileNoteZone(t *testing.T) {
 	}
 	if note, err := v.Load(path); err != nil || !strings.Contains(string(note.Content), "\ncreated: 2026-06-09\n") {
 		t.Errorf("digest: %v", err)
+	}
+}
+
+// A mail server that takes the connection and says nothing ends the email
+// at its deadline: the digests go on.
+func TestDigest_EmailMuteServer(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	d, _, _ := newDigester(t, DigestConfig{NotifyEmail: "ann@example.com",
+		SMTP: SMTPConfig{Host: "127.0.0.1", Port: l.Addr().(*net.TCPAddr).Port, From: "gosidian@example.com"}})
+	d.emailTimeout = 200 * time.Millisecond
+	done := make(chan error, 1)
+	go func() { done <- d.email(1, "p/digest.md") }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("sent to a server that says nothing")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waiting for the server")
+	}
+}
+
+// The email as a server receives it.
+func TestDigest_Email(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	got := make(chan string, 1)
+	go func() {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		r := bufio.NewReader(conn)
+		var all strings.Builder
+		say := func(s string) { _, _ = conn.Write([]byte(s + "\r\n")) }
+		say("220 mail.example.com ESMTP")
+		data := false
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				got <- all.String()
+				return
+			}
+			all.WriteString(line)
+			switch line = strings.TrimSpace(line); {
+			case data && line == ".":
+				data = false
+				say("250 taken")
+			case data:
+			case line == "DATA":
+				data = true
+				say("354 go on")
+			case line == "QUIT":
+				say("221 bye")
+				got <- all.String()
+				return
+			default:
+				say("250 ok")
+			}
+		}
+	}()
+	d, _, _ := newDigester(t, DigestConfig{NotifyEmail: "ann@example.com",
+		SMTP: SMTPConfig{Host: "127.0.0.1", Port: l.Addr().(*net.TCPAddr).Port, From: "gosidian@example.com"}})
+	if err := d.email(3, "p/digest.md"); err != nil {
+		t.Fatal(err)
+	}
+	mail := <-got
+	for _, want := range []string{"MAIL FROM:<gosidian@example.com>", "RCPT TO:<ann@example.com>", "Subject: gosidian: 3 self-improvement", "p/digest.md"} {
+		if !strings.Contains(mail, want) {
+			t.Errorf("no %q in %q", want, mail)
+		}
 	}
 }

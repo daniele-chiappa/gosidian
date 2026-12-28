@@ -22,6 +22,15 @@ type fakeExec struct {
 	res   map[string][]string
 	mu    sync.Mutex
 	ended []Run
+	// crashed is what Crashed answers; nil: Failed with err.
+	crashed func(st Step, err error) Outcome
+}
+
+func (f *fakeExec) Crashed(_ Run, st Step, err error) Outcome {
+	if f.crashed != nil {
+		return f.crashed(st, err)
+	}
+	return Outcome{Status: Failed, Error: err.Error()}
 }
 
 func (f *fakeExec) Step(ctx context.Context, run Run, st Step, _ []Step) Outcome {
@@ -62,7 +71,7 @@ func (f *fakeExec) Next(_ Run, steps []Step) ([]StepChange, *RunChange) {
 	return out, nil
 }
 
-func (f *fakeExec) Ended(run Run, _ []Step) {
+func (f *fakeExec) Ended(run Run, _ []Step, _ *Ending) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ended = append(f.ended, run)
@@ -99,6 +108,17 @@ func newRunner(t *testing.T, path string, exec *fakeExec) (*Runner, context.Canc
 	go func() { r.Start(ctx); close(stopped) }()
 	t.Cleanup(func() { cancel(); <-stopped; st.Close() })
 	return r, cancel, stopped
+}
+
+// serving starts r and returns what stops it, its store with it.
+func serving(t *testing.T, r *Runner) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() { r.Start(ctx); close(stopped) }()
+	stop = sync.OnceFunc(func() { cancel(); <-stopped; r.store.Close() })
+	t.Cleanup(stop)
+	return stop
 }
 
 func chain(names ...string) []Step {
@@ -409,6 +429,7 @@ func TestStore_PruneKeepsTheRunsNotEnded(t *testing.T) {
 	defer st.Close()
 	old, _, _ := st.CreateRun(Run{Kind: "test", Ref: "p/x.md", Project: "p"}, chain("a"))
 	_ = st.apply(old.ID, nil, &RunChange{Status: Done, Finished: time.Now().Add(-48 * time.Hour)})
+	_ = st.allTold(old.ID)
 	live, _, _ := st.CreateRun(Run{Kind: "test", Ref: "p/x.md", Project: "p"}, chain("a"))
 	n, err := st.Prune(time.Now().Add(-24 * time.Hour))
 	if err != nil || n != 1 {

@@ -25,26 +25,20 @@ func (s *Server) ChatHost() chatbot.Host { return chatHost{s} }
 type chatHost struct{ s *Server }
 
 func (h chatHost) ChatNotes() ([]chatbot.Note, error) {
+	hits, err := h.s.index.QueryAll(index.QueryOptions{
+		Where: []index.FieldCond{{Field: "type", Op: index.OpEq, Values: []string{chatbot.NoteType}}},
+		Sort:  "path",
+	})
+	if err != nil {
+		return nil, err
+	}
 	var out []chatbot.Note
-	for offset := 0; ; offset += index.QueryMaxLimit {
-		hits, total, err := h.s.index.Query(index.QueryOptions{
-			Where:  []index.FieldCond{{Field: "type", Op: index.OpEq, Values: []string{chatbot.NoteType}}},
-			Sort:   "path",
-			Limit:  index.QueryMaxLimit,
-			Offset: offset,
-		})
-		if err != nil {
-			return nil, err
-		}
-		for _, hit := range hits {
-			if n, err := h.Note(hit.Path); err == nil {
-				out = append(out, n)
-			}
-		}
-		if len(hits) == 0 || offset+len(hits) >= total {
-			return out, nil
+	for _, hit := range hits {
+		if n, err := h.Note(hit.Path); err == nil {
+			out = append(out, n)
 		}
 	}
+	return out, nil
 }
 
 func (h chatHost) Note(rel string) (chatbot.Note, error) {

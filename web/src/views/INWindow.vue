@@ -20,6 +20,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useDebounced } from '@/composables/useDebounced'
+import { useExtraCatalog } from '@/composables/useExtraCatalog'
 import { ChevronRight, Cloud, Download, FileArchive, FileText, Folder, FolderUp, Inbox, Play, RefreshCw, RotateCcw, Search, Trash2, EyeOff, FolderInput, Upload } from 'lucide-vue-next'
 import {
   deleteIN,
@@ -57,6 +58,7 @@ const props = defineProps<{ project: string }>()
 const emit = defineEmits<{ title: [string] }>()
 
 const { t } = useI18n()
+const unreadWords = useExtraCatalog('in')
 const access = useAccessStore()
 const ui = useUIStore()
 const treeStore = useTreeStore()
@@ -438,6 +440,19 @@ const statusClass: Record<INStatus, string> = {
   ignored: 'bg-surface-hover text-text-muted',
 }
 
+// infolder.folderError, and the reasons said in the reader's language: any
+// other stays in the system's words.
+const FOLDER = 'folder: '
+const isFolder = (f: INFile) => !!f.error?.startsWith(FOLDER)
+const reasons: Record<string, string> = { 'permission denied': 'denied', 'input/output error': 'disk' }
+/** Why a file, or a folder, cannot be read. */
+function whyUnread(f: INFile): string {
+  const folder = isFolder(f)
+  const why = folder ? f.error!.slice(FOLDER.length) : f.error!
+  const known = reasons[why]
+  return t(folder ? 'in.unread.folder' : 'in.unread.file', { reason: known ? t(`in.unread.${known}`) : why })
+}
+
 async function loadPipelines() {
   if (!ui.pipelinesEnabled || !canWrite.value) return
   try {
@@ -787,50 +802,56 @@ onMounted(() => {
             ><Trash2 class="w-3.5 h-3.5" /></button>
           </td>
         </tr>
-        <tr
-          v-for="f in files"
-          :key="f.path"
-          class="border-b border-border/50 hover:bg-surface-hover"
-          :data-in-file="f.path"
-        >
-          <td class="py-1">
-            <input
-              v-if="canWrite"
-              type="checkbox"
-              :checked="selected.has(f.path)"
-              :aria-label="t('in.select', { name: f.name })"
-              data-in-select
-              @change="toggle(f.path)"
-            />
-          </td>
-          <td class="py-1">
-            <span class="inline-flex items-center gap-1.5">
-              <FileText class="w-3.5 h-3.5 text-text-muted" aria-hidden="true" />
-              <span class="font-mono">{{ filtering && f.dir !== dir ? f.path.slice(root.length + 1) : f.name }}</span>
-            </span>
-          </td>
-          <td class="py-1 text-right text-text-muted whitespace-nowrap">{{ formatSize(f.size) }}</td>
-          <td class="py-1 text-text-muted whitespace-nowrap">{{ formatDateTime(f.modified) }}</td>
-          <td class="py-1 whitespace-nowrap">
-            <span class="rounded px-1.5 py-0.5" :class="statusClass[f.status]" :data-in-status="f.status">{{ t(`in.status.${f.status}`) }}</span>
-            <button
-              v-if="f.run"
-              type="button"
-              class="ml-1 text-text-muted hover:underline font-mono"
-              :title="t('in.open_runs')"
-              @click="openRuns"
-            >{{ f.run.slice(0, 8) }}</button>
-          </td>
-          <td class="py-1 text-right">
-            <a
-              :href="vaultFileHref(f.path)"
-              class="inline-flex rounded p-0.5 text-text-muted hover:text-text"
-              :title="t('tree.menu.download')"
-              :aria-label="t('tree.menu.download')"
-              download
-            ><Download class="w-3.5 h-3.5" /></a>
-          </td>
-        </tr>
+        <template v-for="f in files" :key="f.path">
+          <tr
+            class="hover:bg-surface-hover"
+            :class="f.error ? '' : 'border-b border-border/50'"
+            :data-in-file="f.path"
+          >
+            <td class="py-1">
+              <input
+                v-if="canWrite"
+                type="checkbox"
+                :checked="selected.has(f.path)"
+                :aria-label="t('in.select', { name: f.name })"
+                data-in-select
+                @change="toggle(f.path)"
+              />
+            </td>
+            <td class="py-1">
+              <span class="inline-flex items-center gap-1.5">
+                <component :is="isFolder(f) ? Folder : FileText" class="w-3.5 h-3.5 text-text-muted" aria-hidden="true" />
+                <span class="font-mono">{{ filtering && f.dir !== dir ? f.path.slice(root.length + 1) : f.name }}</span>
+              </span>
+            </td>
+            <td class="py-1 text-right text-text-muted whitespace-nowrap">{{ formatSize(f.size) }}</td>
+            <td class="py-1 text-text-muted whitespace-nowrap">{{ formatDateTime(f.modified) }}</td>
+            <td class="py-1 whitespace-nowrap">
+              <span class="rounded px-1.5 py-0.5" :class="statusClass[f.status]" :data-in-status="f.status">{{ t(`in.status.${f.status}`) }}</span>
+              <button
+                v-if="f.run"
+                type="button"
+                class="ml-1 text-text-muted hover:underline font-mono"
+                :title="t('in.open_runs')"
+                @click="openRuns"
+              >{{ f.run.slice(0, 8) }}</button>
+            </td>
+            <td class="py-1 text-right">
+              <a
+                v-if="!f.error"
+                :href="vaultFileHref(f.path)"
+                class="inline-flex rounded p-0.5 text-text-muted hover:text-text"
+                :title="t('tree.menu.download')"
+                :aria-label="t('tree.menu.download')"
+                download
+              ><Download class="w-3.5 h-3.5" /></a>
+            </td>
+          </tr>
+          <tr v-if="f.error" class="border-b border-border/50">
+            <td />
+            <td colspan="5" class="py-1 text-danger" :data-in-unread="f.path">{{ unreadWords.ready.value ? whyUnread(f) : f.error }}</td>
+          </tr>
+        </template>
       </tbody>
     </table>
     <button

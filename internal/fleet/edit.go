@@ -112,8 +112,8 @@ var roleFieldKinds = map[string]int{
 }
 
 // saysNone are the lists of a role whose [] says something: tools, no
-// plugin's; agents, no sub-agent where its profile names some.
-var saysNone = map[string]bool{"tools": true, "agents": true}
+// plugin's; skills and agents, none where its profile names some.
+var saysNone = map[string]bool{"tools": true, "skills": true, "agents": true}
 
 var teamFieldKinds = map[string]int{
 	"coordinator": kindString, "split": kindString, "max_agents": kindInt, "max_rounds": kindInt,

@@ -104,6 +104,18 @@ func TestIN_API(t *testing.T) {
 	if got := names(get("?dir=a"), "files", "name"); len(got) != 1 || got[0] != "x.pdf" {
 		t.Errorf("files of a %v", got)
 	}
+	// A folder is named from the IN folder, from the project or in the vault.
+	for q, dir := range map[string]string{"": "", "?dir=/": "", "?dir=IN": "", "?dir=Alpha/IN": "", "?dir=a": "a", "?dir=/a/": "a", "?dir=IN/a": "a", "?dir=Alpha/IN/a": "a", "?dir=Beta/IN": "Beta/IN"} {
+		if got := get(q)["dir"]; got != dir {
+			t.Errorf("GET %s: dir %q, want %q", q, got, dir)
+		}
+	}
+	for in, dir := range map[string]string{"": "", "a/b": "a/b", "IN/a": "a", "Alpha/IN/a": "a"} {
+		w := f.doAuthRecorder(http.MethodPost, "/api/v1/in/Alpha/uploads", `{"dir":"`+in+`","files":[{"path":"n.txt","size":1}]}`, nil)
+		if w.code != http.StatusCreated || jsonField(t, w.body, "dir") != dir {
+			t.Errorf("upload into %q: %d %s, want %q", in, w.code, w.body, dir)
+		}
+	}
 	if got := names(get("?recursive=true&kinds=pdf"), "files", "name"); len(got) != 1 || got[0] != "x.pdf" {
 		t.Errorf("pdfs %v", got)
 	}

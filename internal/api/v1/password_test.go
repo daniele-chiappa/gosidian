@@ -1,9 +1,11 @@
 package v1
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,11 +18,11 @@ import (
 // stubLDAP accepts the passwords it holds, by username.
 type stubLDAP map[string]string
 
-func (l stubLDAP) Authenticate(username, password string) error {
+func (l stubLDAP) Authenticate(username, password string) ([]string, error) {
 	if p, ok := l[username]; ok && p == password {
-		return nil
+		return []string{"dn:uid=" + username}, nil
 	}
-	return errors.New("invalid credentials")
+	return nil, errors.New("invalid credentials")
 }
 
 func (stubLDAP) Decoy(string) {}
@@ -214,5 +216,63 @@ func TestConfirmPassword_LDAPAndTokens(t *testing.T) {
 	}
 	if rec := f.doAuthRecorder(http.MethodPost, "/api/v1/admin/tokens", `{"name":"a","scopes":["read"]}`, nil); rec.code != http.StatusBadRequest {
 		t.Errorf("admin token without password = %d", rec.code)
+	}
+}
+
+// stubDirectory is stubLDAP with the entries the names stand for.
+type stubDirectory map[string]struct{ password, entry string }
+
+func (d stubDirectory) Authenticate(username, password string) ([]string, error) {
+	if p, ok := d[username]; ok && p.password == password {
+		return []string{p.entry}, nil
+	}
+	return nil, errors.New("invalid credentials")
+}
+
+func (stubDirectory) Decoy(string) {}
+
+// A directory's name given again to another person signs in to nothing: the
+// answer is a wrong password's, and the audit says why. The person who had
+// it goes on under the new name, their password asked again included, and
+// the newcomer's password confirms nothing for them.
+func TestLogin_LDAPNameOfAnotherEntry(t *testing.T) {
+	f := newAdminFixture(t)
+	f.router.deps.Auth.LDAP = stubDirectory{"lena": {"lena-pass-1", "entryUUID:1"}}
+	login := func(name, password string) (*httptest.ResponseRecorder, string) {
+		rec := f.request(http.MethodPost, "/api/v1/login", `{"username":"`+name+`","password":"`+password+`"}`, nil)
+		var out struct {
+			Token string `json:"token"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec, out.Token
+	}
+	if rec, _ := login("lena", "lena-pass-1"); rec.Code != http.StatusOK {
+		t.Fatalf("first sign-in = %d %s", rec.Code, rec.Body.String())
+	}
+	f.router.deps.Auth.LDAP = stubDirectory{"lena": {"other-pass-1", "entryUUID:2"}, "elena": {"lena-pass-1", "entryUUID:1"}}
+	wrong, _ := login("lena", "wrong")
+	other, _ := login("lena", "other-pass-1")
+	if other.Code != http.StatusUnauthorized || other.Body.String() != wrong.Body.String() {
+		t.Errorf("another entry = %d %s, want a wrong password's answer %s", other.Code, other.Body.String(), wrong.Body.String())
+	}
+	var last audit.Entry
+	if err := f.router.deps.Audit.Each(func(e audit.Entry) {
+		if e.Action == audit.ActionSpaLoginFailed {
+			last = e
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if last.Path != webauth.ErrOtherEntry.Error() || strings.Contains(last.Path, "entryUUID") {
+		t.Errorf("the audit's reason = %q", last.Path)
+	}
+	rec, token := login("elena", "lena-pass-1")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"username":"lena"`) {
+		t.Fatalf("the renamed entry = %d %s", rec.Code, rec.Body.String())
+	}
+	for password, want := range map[string]int{"other-pass-1": http.StatusForbidden, "lena-pass-1": http.StatusCreated} {
+		if rec := f.request(http.MethodPost, "/api/v1/me/tokens", `{"name":"t","password":"`+password+`"}`, bearerHdr(token)); rec.Code != want {
+			t.Errorf("a token with %s = %d %s, want %d", password, rec.Code, rec.Body.String(), want)
+		}
 	}
 }

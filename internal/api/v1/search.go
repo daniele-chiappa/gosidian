@@ -45,7 +45,7 @@ func (r *Router) handleSearch(w http.ResponseWriter, req *http.Request) {
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
 		return
 	}
-	hits, err := r.deps.Index.SearchWith(q, index.SearchOptions{Limit: limit, Projects: scope})
+	hits, err := r.deps.Index.SearchWith(q, index.SearchOptions{Limit: limit, Projects: scope, View: r.readerView(p)})
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, CodeServerInternal, err.Error())
 		return

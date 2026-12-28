@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -325,5 +326,96 @@ func TestDiscussion_TokenSpeaksAsItsAccount(t *testing.T) {
 	res, _ := s.handleDiscussion(carol, call(map[string]any{"path": "p/caffe.md", "action": "wait", "for": "olga", "timeout_s": 1}))
 	if msg := expectError(t, res); !strings.Contains(msg, "nor your token's account") {
 		t.Errorf("a wait for another: %q", msg)
+	}
+}
+
+// The messages of a day are in the order of their ids, which is what a
+// reader's cursor follows, also when many write at once or the clock went
+// back: else one of them would never be read.
+func TestDiscussion_IdsFollowTheNote(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	ctx := context.Background()
+	rel := seedDiscussion(t, s, ctx)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 8 {
+				if _, _, err := s.DiscussionPost(ctx, "alice", false, rel, "ciao", "", ""); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	page := discussionCall(t, s, ctx, map[string]any{"path": rel, "limit": 200})
+	if len(page.Messages) != 32 || !slices.IsSortedFunc(page.Messages, func(a, b discussion.Message) int { return strings.Compare(a.ID, b.ID) }) {
+		t.Fatalf("%d messages, in the order %+v", len(page.Messages), page.Messages)
+	}
+	// The hour the clock repeats: the last message is an hour ahead.
+	d, err := s.loadDiscussion(rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	day := discussion.DayPath(d.spec.Messages.Folder, now)
+	ahead := discussion.Message{ID: now.Format("20060102") + "-235959.000-ffff", At: now, Author: "alice", Person: true, Text: "prima"}
+	note, err := s.vault.Load(day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := s.handleUpdate(ctx, call(map[string]any{"path": day, "content": string(note.Content) + string(discussion.Render(ahead))})); res.IsError {
+		t.Fatal(expectError(t, res))
+	}
+	m := discussionPost(t, s, ctx, rel, "dev", "dopo")
+	page = discussionCall(t, s, ctx, map[string]any{"path": rel, "since": ahead.ID})
+	if len(page.Messages) != 1 || page.Messages[0].ID != m.ID {
+		t.Fatalf("after %s: %+v, want %s", ahead.ID, page.Messages, m.ID)
+	}
+}
+
+// A mention past the first page ends a resident's wait: it reads on.
+func TestDiscussion_WaitReadsPastAPage(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	s.SetEvents(events.New(events.HubOptions{}))
+	ctx := context.Background()
+	rel := seedDiscussion(t, s, ctx)
+	d, err := s.loadDiscussion(rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := discussionPost(t, s, ctx, rel, "dev", "uno")
+	for _, text := range []string{"due", "tre", "@capo?"} {
+		discussionPost(t, s, ctx, rel, "dev", text)
+	}
+	start := time.Now()
+	page, err := s.waitDiscussion(ctx, d, "capo", first.ID, 1, 20*time.Second)
+	if err != nil || !page.More || time.Since(start) > 10*time.Second {
+		t.Errorf("%+v, %v after %s", page, err, time.Since(start))
+	}
+}
+
+// The days past keep go to the trash; a note of the folder with a day's
+// name that holds no messages, as a journal's, stays.
+func TestDiscussion_KeepLeavesOtherNotes(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	ctx := context.Background()
+	old := time.Now().AddDate(0, 0, -30)
+	for rel, body := range map[string]string{
+		"p/diario/rag.md":                   "---\ntype: discussion\n---\n\n```discussion\ntopic: x\nmessages: {folder: diario, keep: 2d}\n```\n",
+		"p/diario/2020-01-02.md":            "---\ntitle: Diario\n---\n\nUna giornata.\n",
+		discussion.DayPath("p/diario", old): string(discussion.NewDay("p/diario/rag.md", old)),
+	} {
+		if res, _ := s.handleCreate(ctx, call(map[string]any{"path": rel, "content": body})); res.IsError {
+			t.Fatal(expectError(t, res))
+		}
+	}
+	if _, _, err := s.DiscussionPost(ctx, "alice", false, "p/diario/rag.md", "ciao", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.vault.Load(discussion.DayPath("p/diario", old)); err == nil {
+		t.Error("the old day of the discussion stayed")
+	}
+	if _, err := s.vault.Load("p/diario/2020-01-02.md"); err != nil {
+		t.Errorf("the journal's note: %v", err)
 	}
 }

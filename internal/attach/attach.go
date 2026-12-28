@@ -105,6 +105,7 @@ var AllowedExt = map[string]ExtInfo{
 	".zip":  {MIME: "application/zip", IsImage: false},
 	".docx": {MIME: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", IsImage: false},
 	".xlsx": {MIME: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", IsImage: false},
+	".pptx": {MIME: "application/vnd.openxmlformats-officedocument.presentationml.presentation", IsImage: false},
 }
 
 // ExtSet returns the allowed extensions as a set — the shape the vault's
@@ -168,7 +169,7 @@ func Check(data []byte, ext string) error {
 //     gif, exotic png variants). SVG is text-based so text/* and
 //     image/svg+xml are both accepted.
 //   - PDF / ZIP: exact detected MIME match.
-//   - DOCX / XLSX: these are zip containers, so application/zip is accepted
+//   - DOCX / XLSX / PPTX: these are zip containers, so application/zip is accepted
 //     (also application/octet-stream as a tolerant fallback).
 //   - JSON: text/* prefix or application/json.
 //   - CSV / TXT: text/* prefix (DetectContentType conflates them).
@@ -220,8 +221,8 @@ func VerifyMIME(content []byte, declaredExt string) (string, error) {
 		if detected != "application/zip" {
 			return "", mimeMismatch(declaredExt, "application/zip", detected)
 		}
-	case ".docx", ".xlsx":
-		// Both are zip containers; DetectContentType returns application/zip.
+	case ".docx", ".xlsx", ".pptx":
+		// All are zip containers; DetectContentType returns application/zip.
 		// Some minimal/empty office files detect as octet-stream — accept that
 		// as a tolerant fallback rather than reject legitimate empty templates.
 		if detected != "application/zip" && detected != "application/octet-stream" {

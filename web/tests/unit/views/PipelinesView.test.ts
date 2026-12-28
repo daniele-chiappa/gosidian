@@ -30,14 +30,14 @@ vi.mock('@/components/domain/diagramView', async () => {
   }
 })
 vi.mock('@/api/notes', () => ({
-  getNote: async (path: string) => ({
+  getNote: vi.fn(async (path: string) => ({
     path,
     title: 'Copy',
     content: '# Copy\n\n```pipeline\nnodes:\n  - id: ask\n    use: wait.call\n```\n',
     etag: 'e1',
     size: 0,
     mod_time: '',
-  }),
+  })),
 }))
 // The window's job events, for a test to fire.
 const sse = vi.hoisted(() => ({ job: () => {} }))
@@ -59,6 +59,7 @@ vi.mock('plancia', async (orig) => ({
 }))
 
 import { getQueue, getRun, listPipelines, listPlugins, listRuns, resumeRun, startRun } from '@/api/pipelines'
+import { getNote } from '@/api/notes'
 import { askText } from '@/composables/useConfirm'
 import PipelinesView from '@/views/PipelinesView.vue'
 
@@ -130,6 +131,18 @@ describe('PipelinesView (IMP-166)', () => {
     const row = w.find('[data-pipelines]').find('li')
     expect(row.text()).toContain("the server's git sync is off")
     expect(row.text()).toContain('cut (note.sections)')
+    expect(row.text()).toContain('Start')
+  })
+
+  it('says which pipeline would fail for a secret, and keeps Start', async () => {
+    vi.mocked(listPipelines).mockResolvedValue([
+      { path: 'mine/pipelines/call.md', title: 'Call', project: 'mine', nodes: ['get (http.request)'], secret_problem: 'node get: the project "mine" has no secret "api-key"' },
+    ])
+    const w = mount(PipelinesView, { global: { plugins: [i18n()] } })
+    await flushPromises()
+    const row = w.find('[data-pipelines]').find('li')
+    expect(row.find('[data-secret-problem]').text()).toContain('has no secret "api-key"')
+    expect(row.text()).toContain('get (http.request)')
     expect(row.text()).toContain('Start')
   })
 
@@ -264,6 +277,31 @@ describe('PipelinesView (IMP-166)', () => {
     }
   })
 
+  it('keeps what a job event read when an older reload lands after it', async () => {
+    vi.useFakeTimers()
+    try {
+      const w = mount(PipelinesView, { global: { plugins: [i18n()] } })
+      await vi.advanceTimersByTimeAsync(0)
+      // The reload reads the run while it runs, and waits for the pipelines.
+      let releasePipelines: (p: PipelineInfo[]) => void = () => {}
+      vi.mocked(listPipelines).mockReturnValueOnce(new Promise((r) => (releasePipelines = r)))
+      vi.mocked(listRuns)
+        .mockResolvedValueOnce([run({ id: 'r1', status: 'running' })])
+        .mockResolvedValueOnce([run({ id: 'r1', status: 'done' })])
+      await w.findAll('button').find((b) => b.text().includes('Refresh'))!.trigger('click')
+      // It ends meanwhile: its last event, and no other comes after it.
+      sse.job()
+      await vi.advanceTimersByTimeAsync(400)
+      expect(w.find('[data-runs]').text()).toContain('done')
+      releasePipelines(pipelines)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(w.find('[data-runs]').text()).toContain('done')
+      expect(w.find('[data-runs]').text()).not.toContain('running')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('starts with the JSON input, and refuses an input that is not an object', async () => {
     vi.mocked(askText).mockResolvedValueOnce('[1]').mockResolvedValueOnce('{"name":"doc"}')
     vi.mocked(startRun).mockResolvedValue(run({ id: 'r3', status: 'queued' }))
@@ -277,6 +315,40 @@ describe('PipelinesView (IMP-166)', () => {
     await start()
     await flushPromises()
     expect(startRun).toHaveBeenCalledWith('mine/pipelines/copy.md', { name: 'doc' })
+  })
+
+  it("shows no steps of the run open before under a run just started", async () => {
+    const w = mount(PipelinesView, { global: { plugins: [i18n()] } })
+    await flushPromises()
+    await w.find('[data-runs]').find('button[aria-expanded]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-steps]').text()).toContain('wait.call')
+    vi.mocked(askText).mockResolvedValueOnce('{}')
+    vi.mocked(startRun).mockResolvedValue(run({ id: 'r3', status: 'queued' }))
+    vi.mocked(listRuns).mockResolvedValue([run({ id: 'r3', status: 'queued' }), run({ id: 'r1', status: 'waiting' })])
+    // The new run's steps are on their way.
+    vi.mocked(getRun).mockReturnValueOnce(new Promise(() => {}))
+    await w.find('[data-pipelines]').findAll('li')[0]!.find('button.bg-accent').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-steps]').text()).toContain('r3')
+    expect(w.find('[data-steps]').text()).not.toContain('wait.call')
+  })
+
+  it('shows the runs a reload read when the newer read of a job event fails', async () => {
+    vi.useFakeTimers()
+    try {
+      let releasePipelines: (p: PipelineInfo[]) => void = () => {}
+      vi.mocked(listPipelines).mockReturnValueOnce(new Promise((r) => (releasePipelines = r)))
+      vi.mocked(listRuns).mockResolvedValueOnce([run({ id: 'r1', status: 'running' })]).mockRejectedValueOnce(new Error('down'))
+      const w = mount(PipelinesView, { global: { plugins: [i18n()] } })
+      sse.job()
+      await vi.advanceTimersByTimeAsync(400)
+      releasePipelines(pipelines)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(w.find('[data-runs]').text()).toContain('running')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('resumes a waiting run with the JSON data', async () => {
@@ -314,6 +386,34 @@ describe('PipelinesView (IMP-166)', () => {
     })
   })
 
+  it('draws a run opened on its pipeline as the note has it now', async () => {
+    const block = (use: string) => ({ path: 'p.md', title: 'Copy', content: `\`\`\`pipeline\nnodes:\n  - id: ask\n    use: ${use}\n\`\`\`\n`, etag: 'e', size: 0, mod_time: '' })
+    const w = mount(PipelinesView, { global: { plugins: [i18n()] } })
+    await flushPromises()
+    const toggle = () => w.find('[data-runs]').find('button[aria-expanded]').trigger('click')
+    await toggle()
+    await vi.waitFor(() => expect(w.find('.stand-in').text()).toContain('use: wait.call'), { timeout: 10000 })
+    // The pipeline changes, and the run is opened again.
+    await toggle()
+    vi.mocked(getNote).mockResolvedValueOnce(block('wait.until'))
+    await toggle()
+    await vi.waitFor(() => expect(w.find('.stand-in').text()).toContain('use: wait.until'), { timeout: 2000 })
+  })
+
+  it("draws no run on another run's pipeline while its own is on its way", async () => {
+    const w = mount(PipelinesView, { global: { plugins: [i18n()] } })
+    await flushPromises()
+    const runs = w.find('[data-runs]').findAll(':scope > li')
+    await runs[0]!.find('button[aria-expanded]').trigger('click')
+    await vi.waitFor(() => expect(w.find('.stand-in').exists()).toBe(true), { timeout: 10000 })
+    vi.mocked(getRun).mockResolvedValueOnce({ run: run({ id: 'r2', pipeline: 'theirs/pipelines/copy.md', project: 'theirs' }), steps: [] })
+    vi.mocked(getNote).mockReturnValueOnce(new Promise(() => {}))
+    await runs[1]!.find('button[aria-expanded]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-steps]').text()).toContain('r2')
+    expect(w.find('.stand-in').exists()).toBe(false)
+  })
+
   it('shows the queue by resource and why a queued step waits (IMP-196)', async () => {
     vi.mocked(getQueue).mockResolvedValue({
       queued: 3, later: 1, running: 2, workers: 2, interactive_workers: 1, oldest_wait_seconds: 750,
@@ -345,6 +445,20 @@ describe('PipelinesView (IMP-166)', () => {
     await flushPromises()
     const reasons = w.findAll('[data-step-queue]').map((e) => e.text())
     expect(reasons).toEqual(['waits for a place in plugin ocr (1 of 1 taken)', 'queued, 3 steps before it'])
+  })
+
+  it.each([
+    [3599, '1 h'],
+    [7170, '2 h'],
+    [11_100, '3 h 5 min'],
+    [59.6, '1 min'],
+  ])('says a wait of %d seconds as %s', async (seconds, text) => {
+    vi.mocked(getQueue).mockResolvedValue({
+      queued: 1, later: 0, running: 1, workers: 2, interactive_workers: 1, oldest_wait_seconds: seconds, resources: [],
+    })
+    const w = mount(PipelinesView, { global: { plugins: [i18n()] } })
+    await flushPromises()
+    expect(w.get('[data-queue-total]').text()).toMatch(new RegExp(`longest wait ${text}$`))
   })
 
   it('hides the queue when nothing waits or runs', async () => {

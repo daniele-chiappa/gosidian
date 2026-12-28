@@ -75,6 +75,12 @@ func (v *Vault) Watch(ctx context.Context, idx *index.Index, onChange func(rel s
 			return
 		}
 		n, err := loadNote(v.Root, relSlash)
+		if errors.Is(err, fs.ErrPermission) {
+			// Closed to the server, not deleted: the index keeps it, as the
+			// scan does (Vault.Scan).
+			log.Printf("watcher: %s cannot be read, the index keeps what it had: %v", relSlash, err)
+			return
+		}
 		if err != nil {
 			// file likely deleted
 			_ = idx.Delete(relSlash)
@@ -227,18 +233,24 @@ func (v *Vault) Watch(ctx context.Context, idx *index.Index, onChange func(rel s
 // the vault skips: hidden ones, node_modules and the state dir, whose index
 // writes would otherwise wake the watcher at every change. It reads no
 // file's metadata: a vault of thousands of notes was lstat'ed note by note
-// at every start, to find its folders.
+// at every start, to find its folders. A folder below root that the server
+// may not read is left out, with a line in the log: it ended the watch of
+// the whole vault.
 func (v *Vault) addRecursive(w *fsnotify.Watcher, root string) error {
 	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+		if err == nil {
+			if !d.IsDir() {
+				return nil
+			}
+			if v.skipDir(v.Root, path) {
+				return fs.SkipDir
+			}
+			err = w.Add(path)
 		}
-		if !d.IsDir() {
-			return nil
-		}
-		if v.skipDir(v.Root, path) {
+		if path != root && errors.Is(err, fs.ErrPermission) {
+			log.Printf("watcher: %s is not watched: %v", path, err)
 			return fs.SkipDir
 		}
-		return w.Add(path)
+		return err
 	})
 }

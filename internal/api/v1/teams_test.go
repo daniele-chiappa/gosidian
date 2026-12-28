@@ -32,6 +32,15 @@ func TestAdminTeams_CRUDAndEffect(t *testing.T) {
 	if rec := f.doAuthRecorder(http.MethodPost, "/api/v1/admin/teams", `{"name":""}`, nil); rec.code != http.StatusBadRequest {
 		t.Errorf("empty name = %d want 400", rec.code)
 	}
+	ops := jsonField(t, f.doAuthRecorder(http.MethodPost, "/api/v1/admin/teams", `{"name":"ops"}`, nil).body, "id")
+	for body, want := range map[string]int{`{"name":"DEVS"}`: http.StatusConflict, `{"name":" "}`: http.StatusBadRequest, `{"name":"ops2"}`: http.StatusOK} {
+		if rec := f.doAuthRecorder(http.MethodPatch, "/api/v1/admin/teams/"+ops, body, nil); rec.code != want {
+			t.Errorf("rename %s = %d want %d (%s)", body, rec.code, want, rec.body)
+		}
+	}
+	if rec := f.doAuthRecorder(http.MethodDelete, "/api/v1/admin/teams/"+ops, "", nil); rec.code != http.StatusNoContent {
+		t.Errorf("delete = %d want 204", rec.code)
+	}
 
 	// Roster: owner refused, unknown 404, member added.
 	if rec := f.doAuthRecorder(http.MethodPut, "/api/v1/admin/teams/"+id+"/users", `{"user_id":"`+f.owner.ID+`"}`, nil); rec.code != http.StatusBadRequest {

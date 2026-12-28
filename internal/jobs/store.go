@@ -120,6 +120,9 @@ type Step struct {
 	// Holds are the times the step went back to the queue held (Outcome
 	// Held): it waited for something outside it, in the same attempt.
 	Holds int `json:"holds,omitempty"`
+	// Crashes are the times the server went down while the step ran, a
+	// clean stop aside.
+	Crashes int `json:"-"`
 }
 
 // ErrNotFound: no such run or step.
@@ -179,6 +182,10 @@ CREATE TABLE IF NOT EXISTS tokens (
 	created_by TEXT NOT NULL DEFAULT '',
 	last_used INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS process (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	stopped INTEGER NOT NULL
+);
 `
 
 // Store is the jobs database. Writes are serialized: SQLite has one
@@ -215,6 +222,12 @@ func Open(path string) (*Store, error) {
 		{"steps", "cost_usd", "REAL NOT NULL DEFAULT 0"},
 		{"steps", "tokens", "INTEGER NOT NULL DEFAULT 0"},
 		{"steps", "holds", "INTEGER NOT NULL DEFAULT 0"},
+		{"steps", "crashes", "INTEGER NOT NULL DEFAULT 0"},
+		// The end of a run is told to its executor (Ending) while untold is
+		// not 0. The runs that ended under a version without the columns
+		// count as told.
+		{"runs", "untold", "INTEGER NOT NULL DEFAULT 0"},
+		{"runs", "told", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := addColumn(db, c.table, c.col, c.def); err != nil {
 			db.Close()
@@ -223,7 +236,14 @@ func Open(path string) (*Store, error) {
 	}
 	// The runs of a team, for its spend (IMP-195, TeamSpend): made after
 	// the columns, which an older database gets only above.
-	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS runs_team ON runs(project, team, finished) WHERE team != ''`); err != nil {
+	// What the claim and the queue read of a run (runs_queue): in the table it
+	// comes after the run's input and spec, whose pages each step of the queue
+	// would read. And the runs of a category not ended (Unended).
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS runs_team ON runs(project, team, finished) WHERE team != '';
+		CREATE INDEX IF NOT EXISTS runs_queue ON runs(id, priority, project, created);
+		CREATE INDEX IF NOT EXISTS runs_category ON runs(category, status);
+		CREATE INDEX IF NOT EXISTS runs_listed ON runs(created, id, kind, project);
+		CREATE INDEX IF NOT EXISTS runs_untold ON runs(untold) WHERE untold > 0`); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("jobs: schema: %w", err)
 	}
@@ -343,6 +363,9 @@ func (s *Store) CreateRun(r Run, steps []Step) (Run, bool, error) {
 
 const runCols = `id, kind, ref, project, trigger, status, input, spec, idem_key, actor, callback_url, resume_key, error, created, started, finished, priority, category, task, team`
 
+// briefCols is runCols with no input and no spec (RunFilter.Brief).
+var briefCols = strings.Replace(runCols, "input, spec", "'', ''", 1)
+
 type scanner interface{ Scan(dest ...any) error }
 
 func scanRun(sc scanner) (Run, error) {
@@ -361,8 +384,30 @@ func scanRun(sc scanner) (Run, error) {
 	return r, nil
 }
 
+func scanRuns(rows *sql.Rows) ([]Run, error) {
+	defer rows.Close()
+	var out []Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// The keys are looked up by these conditions: the indexes on idem_key leave
+// the runs without a key out, and SQLite reads one only when the query leaves
+// them out in the same words. What follows a prefix is ASCII, so \x7f ends
+// its range.
+const (
+	idemExact = `ref = ? AND idem_key = ? AND idem_key != ''`
+	idemRange = `idem_key >= ? AND idem_key < ? AND idem_key != ''`
+)
+
 func (s *Store) runByIdem(ref, key string) (Run, error) {
-	return scanRun(s.db.QueryRow(`SELECT `+runCols+` FROM runs WHERE ref = ? AND idem_key = ?`, ref, key))
+	return scanRun(s.db.QueryRow(`SELECT `+runCols+` FROM runs WHERE `+idemExact, ref, key))
 }
 
 // RunByIdem is the run of ref started with key, ErrNotFound when none.
@@ -409,16 +454,38 @@ type RunFilter struct {
 	// IdemPrefix keeps the runs whose idempotency key starts with it: the
 	// runs another run started (pipeline.run, IMP-186).
 	IdemPrefix string
-	Limit      int // default 50, at most 500
+	// Brief leaves their Input and Spec out, which a list does not show:
+	// they are most of a run's row.
+	Brief bool
+	Limit int // default 50, at most 500
 }
 
 // CountRuns counts the runs whose idempotency key starts with idemPrefix:
-// the runs another run started (pipeline.run). The keys are ASCII, and a
-// range on them reads the index, where a LIKE would read every run.
+// the runs another run started (pipeline.run).
 func (s *Store) CountRuns(idemPrefix string) (int, error) {
 	var n int
-	err := s.db.QueryRow(`SELECT count(*) FROM runs WHERE idem_key >= ? AND idem_key < ?`, idemPrefix, idemPrefix+"\x7f").Scan(&n)
+	err := s.db.QueryRow(`SELECT count(*) FROM runs WHERE `+idemRange, idemPrefix, idemPrefix+"\x7f").Scan(&n)
 	return n, err
+}
+
+// index is the index a list starts from. SQLite would take the status's for
+// a prefix, of far more runs, and for the others runs_listed, which gives the
+// newest first and reads all the runs to find a pipeline's few.
+func (f RunFilter) index() string {
+	switch {
+	case f.IdemPrefix != "":
+		return "runs_idem_key"
+	case f.Ref != "":
+		return "runs_ref"
+	case f.Status == "" || f.Status == Done:
+		if len(f.Projects) != 1 {
+			return "runs_listed"
+		}
+		return "runs_project"
+	case len(f.Projects) == 1 && (f.Status == Failed || f.Status == Canceled):
+		return "runs_project"
+	}
+	return "runs_status"
 }
 
 // Runs lists runs.
@@ -447,11 +514,14 @@ func (s *Store) Runs(f RunFilter) ([]Run, error) {
 		args = append(args, f.Status)
 	}
 	if f.IdemPrefix != "" {
-		esc := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(f.IdemPrefix)
-		where = append(where, `idem_key LIKE ? ESCAPE '\'`)
-		args = append(args, esc+"%")
+		where = append(where, idemRange)
+		args = append(args, f.IdemPrefix, f.IdemPrefix+"\x7f")
 	}
-	q := `SELECT ` + runCols + ` FROM runs`
+	cols := runCols
+	if f.Brief {
+		cols = briefCols
+	}
+	q := `SELECT ` + cols + ` FROM runs INDEXED BY ` + f.index()
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -468,50 +538,32 @@ func (s *Store) Runs(f RunFilter) ([]Run, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []Run
-	for rows.Next() {
-		r, err := scanRun(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return scanRuns(rows)
 }
 
-const stepCols = `run_id, name, deps, status, attempt, output, error, started, finished, not_before, lease_until, wait_until, resources, queued_at, cost_usd, tokens, holds`
+const stepCols = `run_id, name, deps, status, attempt, output, error, started, finished, not_before, lease_until, wait_until, resources, queued_at, cost_usd, tokens, holds, crashes`
 
 func scanStep(sc scanner) (Step, error) {
 	var st Step
 	var deps, output, resources string
 	var started, finished, notBefore, lease, wait, queued int64
-	err := sc.Scan(&st.RunID, &st.Name, &deps, &st.Status, &st.Attempt, &output, &st.Error, &started, &finished, &notBefore, &lease, &wait, &resources, &queued, &st.CostUSD, &st.Tokens, &st.Holds)
+	err := sc.Scan(&st.RunID, &st.Name, &deps, &st.Status, &st.Attempt, &output, &st.Error, &started, &finished, &notBefore, &lease, &wait, &resources, &queued, &st.CostUSD, &st.Tokens, &st.Holds, &st.Crashes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Step{}, ErrNotFound
 	}
 	if err != nil {
 		return Step{}, err
 	}
-	if deps != "" {
-		st.Deps = strings.Split(deps, ",")
-	}
+	st.Deps = splitList(deps)
 	st.Output = raw(output)
 	st.Started, st.Finished = fromMS(started), fromMS(finished)
 	st.NotBefore, st.LeaseUntil, st.WaitUntil = fromMS(notBefore), fromMS(lease), fromMS(wait)
-	if resources != "" {
-		st.Resources = strings.Split(resources, ",")
-	}
+	st.Resources = splitList(resources)
 	st.QueuedAt = fromMS(queued)
 	return st, nil
 }
 
-// Steps returns the steps of a run, in their order.
-func (s *Store) Steps(runID string) ([]Step, error) {
-	rows, err := s.db.Query(`SELECT `+stepCols+` FROM steps WHERE run_id = ? ORDER BY pos`, runID)
-	if err != nil {
-		return nil, err
-	}
+func scanSteps(rows *sql.Rows) ([]Step, error) {
 	defer rows.Close()
 	var out []Step
 	for rows.Next() {
@@ -522,6 +574,35 @@ func (s *Store) Steps(runID string) ([]Step, error) {
 		out = append(out, st)
 	}
 	return out, rows.Err()
+}
+
+// LastRuns is the last run of each of refs that has one, by ref, without
+// its Input and Spec.
+func (s *Store) LastRuns(refs []string) (map[string]Run, error) {
+	list, err := json.Marshal(refs)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(`SELECT `+briefCols+` FROM runs WHERE id IN (SELECT (SELECT id FROM runs INDEXED BY runs_ref
+		WHERE ref = j.value ORDER BY created DESC, id DESC LIMIT 1) FROM json_each(?) j)`, string(list))
+	if err != nil {
+		return nil, err
+	}
+	runs, err := scanRuns(rows)
+	out := make(map[string]Run, len(runs))
+	for _, r := range runs {
+		out[r.Ref] = r
+	}
+	return out, err
+}
+
+// Steps returns the steps of a run, in their order.
+func (s *Store) Steps(runID string) ([]Step, error) {
+	rows, err := s.db.Query(`SELECT `+stepCols+` FROM steps WHERE run_id = ? ORDER BY pos`, runID)
+	if err != nil {
+		return nil, err
+	}
+	return scanSteps(rows)
 }
 
 // claim takes up to n queued steps whose time has come, those of the
@@ -576,8 +657,7 @@ func (s *Store) claim(now time.Time, n int, lease time.Duration, interactive boo
 // the oldest run. A step whose resource is full stays in the queue, and
 // the ones after it may go (IMP-196).
 func pickInOrder(tx *sql.Tx, now time.Time, n int, interactive bool, gate *Gate) (out []Step, err error) {
-	cols := "s." + strings.ReplaceAll(stepCols, ", ", ", s.")
-	q := `SELECT ` + cols + ` FROM steps s JOIN runs r ON r.id = s.run_id WHERE s.status = ? AND s.not_before <= ?`
+	q := `SELECT s.rowid, s.resources FROM steps s JOIN runs r INDEXED BY runs_queue ON r.id = s.run_id WHERE s.status = ? AND s.not_before <= ?`
 	if interactive {
 		q += ` AND r.priority >= ` + fmt.Sprint(PriorityInteractive)
 	}
@@ -589,31 +669,45 @@ func pickInOrder(tx *sql.Tx, now time.Time, n int, interactive bool, gate *Gate)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	var ids []int64
 	full := map[string]bool{}
 	for len(out) < n && rows.Next() {
-		st, err := scanStep(rows)
-		if err != nil {
+		var id int64
+		var res string
+		if err := rows.Scan(&id, &res); err != nil {
+			rows.Close()
 			return out, err
 		}
-		if skipFull(st.Resources, full) || !gate.TryTake(st.Resources) {
-			if r := gate.Full(st.Resources); r != "" {
+		resources := splitList(res)
+		if skipFull(resources, full) || !gate.TryTake(resources) {
+			if r := gate.Full(resources); r != "" {
 				full[r] = true
 			}
 			continue
 		}
-		out = append(out, st)
+		ids = append(ids, id)
+		out = append(out, Step{Resources: resources})
 	}
-	return out, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	return out, loadPicked(tx, ids, out)
 }
 
-// withExtra scans a row of stepCols and more columns after them.
-type withExtra struct {
-	rows *sql.Rows
-	more []any
+// loadPicked reads the steps a claim picked into out, which holds their
+// resources: the queue is long, and the claim reads whole only what it
+// takes.
+func loadPicked(tx *sql.Tx, ids []int64, out []Step) error {
+	for i, id := range ids {
+		st, err := scanStep(tx.QueryRow(`SELECT `+stepCols+` FROM steps WHERE rowid = ?`, id))
+		if err != nil {
+			return err
+		}
+		out[i] = st
+	}
+	return nil
 }
-
-func (w withExtra) Scan(dest ...any) error { return w.rows.Scan(append(dest, w.more...)...) }
 
 // pickFair takes up to n steps in turn among the projects (IMP-196): at
 // each priority, from the highest, the project with the fewest steps
@@ -623,13 +717,9 @@ func (w withExtra) Scan(dest ...any) error { return w.rows.Scan(append(dest, w.m
 // of resources, so that the thousands of steps a project queued, or those
 // waiting for a full plugin, hide no other's.
 func (s *Store) pickFair(tx *sql.Tx, now time.Time, n int, interactive bool, gate *Gate) (out []Step, err error) {
-	inner := make([]string, 0, 16)
-	for _, c := range strings.Split(stepCols, ", ") {
-		inner = append(inner, "s."+c+" AS "+c)
-	}
-	q := `SELECT ` + stepCols + `, proj, prio FROM (SELECT ` + strings.Join(inner, ", ") + `, s.pos AS pos, r.project AS proj, r.priority AS prio, r.created AS cr,
+	q := `SELECT id, resources, proj, prio FROM (SELECT s.rowid AS id, s.resources AS resources, s.run_id AS run_id, s.pos AS pos, r.project AS proj, r.priority AS prio, r.created AS cr,
 		ROW_NUMBER() OVER (PARTITION BY r.project, s.resources ORDER BY r.priority DESC, r.created, s.run_id, s.pos) AS rn
-		FROM steps s JOIN runs r ON r.id = s.run_id WHERE s.status = ? AND s.not_before <= ?`
+		FROM steps s JOIN runs r INDEXED BY runs_queue ON r.id = s.run_id WHERE s.status = ? AND s.not_before <= ?`
 	if interactive {
 		q += ` AND r.priority >= ` + fmt.Sprint(PriorityInteractive)
 	}
@@ -639,20 +729,21 @@ func (s *Store) pickFair(tx *sql.Tx, now time.Time, n int, interactive bool, gat
 		return nil, err
 	}
 	type cand struct {
-		st   Step
-		proj string
+		id        int64
+		resources []string
 	}
 	var levels []int
 	queues := map[int]map[string][]cand{}
 	order := map[int][]string{}
 	for rows.Next() {
-		var proj string
+		var c cand
+		var res, proj string
 		var prio int
-		st, err := scanStep(withExtra{rows, []any{&proj, &prio}})
-		if err != nil {
+		if err := rows.Scan(&c.id, &res, &proj, &prio); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		c.resources = splitList(res)
 		if queues[prio] == nil {
 			queues[prio] = map[string][]cand{}
 			levels = append(levels, prio)
@@ -660,7 +751,7 @@ func (s *Store) pickFair(tx *sql.Tx, now time.Time, n int, interactive bool, gat
 		if _, seen := queues[prio][proj]; !seen {
 			order[prio] = append(order[prio], proj)
 		}
-		queues[prio][proj] = append(queues[prio][proj], cand{st, proj})
+		queues[prio][proj] = append(queues[prio][proj], c)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -682,6 +773,7 @@ func (s *Store) pickFair(tx *sql.Tx, now time.Time, n int, interactive bool, gat
 		running[p] = c
 	}
 	rr.Close()
+	var ids []int64
 	picked := map[string]int{}
 	for _, lv := range levels {
 		qs := queues[lv]
@@ -702,8 +794,9 @@ func (s *Store) pickFair(tx *sql.Tx, now time.Time, n int, interactive bool, gat
 			for len(qs[best]) > 0 {
 				c := qs[best][0]
 				qs[best] = qs[best][1:]
-				if gate.TryTake(c.st.Resources) {
-					out = append(out, c.st)
+				if gate.TryTake(c.resources) {
+					ids = append(ids, c.id)
+					out = append(out, Step{Resources: c.resources})
 					picked[best]++
 					if s.served == nil {
 						s.served = map[string]uint64{}
@@ -715,7 +808,15 @@ func (s *Store) pickFair(tx *sql.Tx, now time.Time, n int, interactive bool, gat
 			}
 		}
 	}
-	return out, nil
+	return out, loadPicked(tx, ids, out)
+}
+
+// splitList reads a list as a column holds it, its elements between commas.
+func splitList(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, ",")
 }
 
 // skipFull says whether one of resources was found full in this claim.
@@ -767,11 +868,11 @@ func (s *Store) apply(runID string, changes []StepChange, rc *RunChange) error {
 	defer tx.Rollback()
 	for _, c := range changes {
 		// A step that finishes with an output keeps what it spent
-		// (IMP-195).
-		// A held step that spent before it was held adds it: the cost of
-		// the step is the sum of those and of its end.
-		heldSpend := c.Held && c.Status == Queued && len(c.Output) > 0
-		spent := len(c.Output) > 0 && (!c.Finished.IsZero() || heldSpend)
+		// (IMP-195). One that goes back to the queue after spending (held,
+		// or to try again) adds it: the cost of the step is the sum of
+		// its tries. The output of such a try is not the step's.
+		againSpend := c.Status == Queued && len(c.Output) > 0
+		spent := len(c.Output) > 0 && (!c.Finished.IsZero() || againSpend)
 		var cost float64
 		var tokens int64
 		if spent {
@@ -783,39 +884,116 @@ func (s *Store) apply(runID string, changes []StepChange, rc *RunChange) error {
 		}
 		_, err := tx.Exec(`UPDATE steps SET attempt = MAX(attempt - ?, 0), holds = holds + ?, status = ?, output = CASE WHEN ? = '' OR ? THEN output ELSE ? END, error = ?, not_before = ?, wait_until = ?, finished = ?, lease_until = 0,
 			resources = CASE WHEN ? THEN ? ELSE resources END, queued_at = CASE WHEN ? > 0 THEN ? ELSE queued_at END,
-			cost_usd = CASE WHEN ? THEN ? + CASE WHEN holds > 0 THEN cost_usd ELSE 0 END ELSE cost_usd END,
-			tokens = CASE WHEN ? THEN ? + CASE WHEN holds > 0 THEN tokens ELSE 0 END ELSE tokens END
+			cost_usd = cost_usd + ?, tokens = tokens + ?
 			WHERE run_id = ? AND name = ? AND status NOT IN (?, ?, ?, ?)`,
-			held, held, c.Status, string(c.Output), heldSpend, string(c.Output), c.Error, ms(c.NotBefore), ms(c.WaitUntil), ms(c.Finished),
+			held, held, c.Status, string(c.Output), againSpend, string(c.Output), c.Error, ms(c.NotBefore), ms(c.WaitUntil), ms(c.Finished),
 			c.Resources != nil, strings.Join(c.Resources, ","), ms(c.Queued), ms(c.Queued),
-			spent, cost, spent, tokens,
+			cost, tokens,
 			runID, c.Name, Done, Failed, Skipped, Canceled)
 		if err != nil {
 			return err
 		}
 	}
 	if rc != nil {
-		if _, err := tx.Exec(`UPDATE runs SET status = ?, error = ?, finished = ? WHERE id = ? AND status NOT IN (?, ?, ?)`,
-			rc.Status, rc.Error, ms(rc.Finished), runID, Done, Failed, Canceled); err != nil {
+		if _, err := tx.Exec(`UPDATE runs SET status = ?, error = ?, finished = ?, untold = ? WHERE id = ? AND status NOT IN (?, ?, ?)`,
+			rc.Status, rc.Error, ms(rc.Finished), rc.Status.Terminal(), runID, Done, Failed, Canceled); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
-// recoverRunning puts back in the queue the steps a previous process
-// left running (a crash or a restart while they ran). One process uses
-// the database at a time, so at its start none of them still runs.
-func (s *Store) recoverRunning(now time.Time) (int, error) {
+// crashLimit is how many times the server may go down while a step runs
+// before the try it was in counts as failed: a step that brings the server
+// down would do it at every start.
+const crashLimit = 3
+
+// takeOver makes the database this process's, and puts back in the queue
+// the steps the last one left running. One process uses the database at a
+// time, so at its start none of them still runs.
+//
+// How the last one ended is in the table process: it says stopped from the
+// moment it was asked to stop (stopping), so a step too long for the stop,
+// killed with the process, is one a clean stop cut short, and goes back in
+// the attempt it was in. One that never said so crashed, which counts for
+// the steps it ran: those at crashLimit stay running and come back in
+// crashed, for the caller to fail. A database without the row is new, or an
+// older version's, which said nothing: it counts for no step.
+func (s *Store) takeOver(now time.Time) (queued int, crashed []Step, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.db.Exec(`UPDATE steps SET status = ?, not_before = ?, queued_at = ?, lease_until = 0 WHERE status = ?`,
-		Queued, ms(now), ms(now), Running)
+	tx, err := s.db.Begin()
 	if err != nil {
-		return 0, err
+		return 0, nil, err
+	}
+	defer tx.Rollback()
+	var stopped bool
+	err = tx.QueryRow(`SELECT stopped FROM process`).Scan(&stopped)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, nil, err
+	}
+	crash := err == nil && !stopped
+	if _, err := tx.Exec(`INSERT INTO process (id, stopped) VALUES (1, 0) ON CONFLICT (id) DO UPDATE SET stopped = 0`); err != nil {
+		return 0, nil, err
+	}
+	if crash {
+		if _, err := tx.Exec(`UPDATE steps SET crashes = crashes + 1 WHERE status = ?`, Running); err != nil {
+			return 0, nil, err
+		}
+		// Telling the end of a run may be what the server goes down with, too.
+		if _, err := tx.Exec(`UPDATE runs SET untold = untold + 1 WHERE untold > 0`); err != nil {
+			return 0, nil, err
+		}
+	}
+	res, err := tx.Exec(`UPDATE steps SET status = ?, attempt = attempt - ?, not_before = ?, queued_at = ?, lease_until = 0
+		WHERE status = ? AND NOT (? AND crashes >= ?)`, Queued, stopped, ms(now), ms(now), Running, crash, crashLimit)
+	if err != nil {
+		return 0, nil, err
 	}
 	n, _ := res.RowsAffected()
-	return int(n), nil
+	if crashed, err = stepsRunning(tx); err != nil {
+		return 0, nil, err
+	}
+	return int(n), crashed, tx.Commit()
+}
+
+func stepsRunning(tx *sql.Tx) ([]Step, error) {
+	rows, err := tx.Query(`SELECT `+stepCols+` FROM steps WHERE status = ?`, Running)
+	if err != nil {
+		return nil, err
+	}
+	return scanSteps(rows)
+}
+
+// stopping says that this process was asked to stop: what it leaves
+// running from now on, takeOver counts as a clean stop.
+func (s *Store) stopping() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE process SET stopped = 1`)
+	return err
+}
+
+// unsettled are the runs not ended whose next steps may not be decided yet,
+// oldest first. One queued with a step in the queue is as its start left
+// it, and one of thousands in a batch.
+func (s *Store) unsettled() ([]string, error) {
+	rows, err := s.db.Query(`SELECT id FROM runs WHERE status IN (?, ?, ?)
+		AND NOT (status = ? AND EXISTS (SELECT 1 FROM steps WHERE run_id = runs.id AND status = ?)) ORDER BY created, id`,
+		Queued, Running, Waiting, Queued, Queued)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // requeueWaiting puts a waiting step back in the queue, in the attempt it
@@ -839,23 +1017,44 @@ func (s *Store) expiredWaits(now time.Time) ([]Step, error) {
 	if err != nil {
 		return nil, err
 	}
+	return scanSteps(rows)
+}
+
+// WaitingSteps are the steps that wait, without their outputs.
+func (s *Store) WaitingSteps() ([]Step, error) {
+	rows, err := s.db.Query(`SELECT run_id, name, wait_until FROM steps WHERE status = ? ORDER BY run_id, pos`, Waiting)
+	if err != nil {
+		return nil, err
+	}
 	defer rows.Close()
 	var out []Step
 	for rows.Next() {
-		st, err := scanStep(rows)
-		if err != nil {
+		st, until := Step{Status: Waiting}, int64(0)
+		if err := rows.Scan(&st.RunID, &st.Name, &until); err != nil {
 			return nil, err
 		}
+		st.WaitUntil = fromMS(until)
 		out = append(out, st)
 	}
 	return out, rows.Err()
 }
 
-// Prune deletes the runs that ended before cutoff, with their steps.
+// RunsByIdem are the runs whose idempotency key starts with prefix, by their
+// key.
+func (s *Store) RunsByIdem(prefix string) ([]Run, error) {
+	rows, err := s.db.Query(`SELECT `+runCols+` FROM runs WHERE `+idemRange+` ORDER BY idem_key`, prefix, prefix+"\x7f")
+	if err != nil {
+		return nil, err
+	}
+	return scanRuns(rows)
+}
+
+// Prune deletes the runs that ended before cutoff and whose end is told,
+// with their steps.
 func (s *Store) Prune(cutoff time.Time) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.db.Exec(`DELETE FROM runs WHERE finished > 0 AND finished < ?`, ms(cutoff))
+	res, err := s.db.Exec(`DELETE FROM runs WHERE finished > 0 AND finished < ? AND untold = 0`, ms(cutoff))
 	if err != nil {
 		return 0, err
 	}
@@ -879,7 +1078,7 @@ type QueueRow struct {
 func (s *Store) Queue(projects []string, now time.Time) ([]QueueRow, error) {
 	q := `SELECT s.resources, COUNT(*), SUM(CASE WHEN s.not_before <= ? THEN 1 ELSE 0 END),
 		MIN(CASE WHEN s.not_before <= ? THEN MAX(s.queued_at, s.not_before, r.created) END)
-		FROM steps s JOIN runs r ON r.id = s.run_id WHERE s.status = ?`
+		FROM steps s JOIN runs r INDEXED BY runs_queue ON r.id = s.run_id WHERE s.status = ?`
 	args := []any{ms(now), ms(now), Queued}
 	if projects != nil {
 		if len(projects) == 0 {
@@ -904,9 +1103,7 @@ func (s *Store) Queue(projects []string, now time.Time) ([]QueueRow, error) {
 		if err := rows.Scan(&res, &row.Queued, &row.Ready, &oldest); err != nil {
 			return nil, err
 		}
-		if res != "" {
-			row.Resources = strings.Split(res, ",")
-		}
+		row.Resources = splitList(res)
 		if oldest.Valid {
 			row.Oldest = fromMS(oldest.Int64)
 		}
@@ -945,7 +1142,7 @@ func (s *Store) Ahead(run Run, name string, now time.Time) (int, error) {
 		return 0, err
 	}
 	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM steps s JOIN runs r ON r.id = s.run_id
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM steps s JOIN runs r INDEXED BY runs_queue ON r.id = s.run_id
 		WHERE s.status = ? AND s.not_before <= ? AND (r.priority > ? OR (r.priority = ? AND (r.created < ? OR (r.created = ? AND (s.run_id < ? OR (s.run_id = ? AND s.pos < ?))))))`,
 		Queued, ms(now), run.Priority, run.Priority, ms(run.Created), ms(run.Created), run.ID, run.ID, pos).Scan(&n)
 	return n, err

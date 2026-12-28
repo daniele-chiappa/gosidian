@@ -1,0 +1,478 @@
+{
+ "schema": 1,
+ "date": "2026-12-25",
+ "label": "guard",
+ "image": "gosidian:n26-wave",
+ "image_id": "sha256:b5fb62f6ae9049f5ab81b440e7fcdc32d8d8c6b860116ea673c7af02dd69f574",
+ "version": "dev",
+ "ref": "ed12d44dd1584fca8b32d63919eab77f9146b9df",
+ "runs": 3,
+ "machine": {
+  "cpu": "AMD Ryzen 7 5700G with Radeon Graphics",
+  "cpus": 16,
+  "kernel": "7.0.14-36-pve",
+  "load_before": 2.32,
+  "load_after": 10.4,
+  "slot": "granted"
+ },
+ "limits": {
+  "cpus": "2",
+  "memory": "2g"
+ },
+ "vault": {
+  "notes": 87,
+  "bytes": 65965
+ },
+ "start": {
+  "cold_ms": [
+   446.2,
+   456,
+   738.6
+  ],
+  "warm_ms": [
+   233.2,
+   350,
+   380.6
+  ]
+ },
+ "retrieval": {
+  "any_of": {
+   "n": 45,
+   "r_at_1": 0.733,
+   "r_at_5": 0.956,
+   "mrr": 0.832,
+   "miss": 1,
+   "by_category": {
+    "cross-lingual": {
+     "n": 4,
+     "r_at_1": 0.75,
+     "r_at_5": 1,
+     "mrr": 0.875,
+     "miss": 0
+    },
+    "lexical": {
+     "n": 10,
+     "r_at_1": 0.8,
+     "r_at_5": 1,
+     "mrr": 0.9,
+     "miss": 0
+    },
+    "multi-hop": {
+     "n": 7,
+     "r_at_1": 0.857,
+     "r_at_5": 1,
+     "mrr": 0.929,
+     "miss": 0
+    },
+    "paraphrase": {
+     "n": 12,
+     "r_at_1": 0.5,
+     "r_at_5": 0.833,
+     "mrr": 0.635,
+     "miss": 1
+    },
+    "temporal": {
+     "n": 5,
+     "r_at_1": 0.8,
+     "r_at_5": 1,
+     "mrr": 0.9,
+     "miss": 0
+    },
+    "typed": {
+     "n": 7,
+     "r_at_1": 0.857,
+     "r_at_5": 1,
+     "mrr": 0.905,
+     "miss": 0
+    }
+   },
+   "ranks": {
+    "D1": 1,
+    "D2": 2,
+    "D3": 1,
+    "D4": 1,
+    "D5": 1,
+    "L1": 1,
+    "L10": 1,
+    "L2": 2,
+    "L3": 1,
+    "L4": 1,
+    "L5": 2,
+    "L6": 1,
+    "L7": 1,
+    "L8": 1,
+    "L9": 1,
+    "M1": 1,
+    "M2": 1,
+    "M3": 1,
+    "M4": 1,
+    "M5": 2,
+    "M6": 1,
+    "M7": 1,
+    "P1": 1,
+    "P10": 2,
+    "P11": 6,
+    "P12": 1,
+    "P2": 1,
+    "P3": 5,
+    "P4": 1,
+    "P5": 2,
+    "P6": 1,
+    "P7": 4,
+    "P8": 0,
+    "P9": 1,
+    "T1": 1,
+    "T2": 3,
+    "T3": 1,
+    "T4": 1,
+    "T5": 1,
+    "T7": 1,
+    "T8": 1,
+    "X1": 1,
+    "X2": 1,
+    "X3": 1,
+    "X4": 2
+   }
+  },
+  "query": {
+   "n": 45,
+   "r_at_1": 0.511,
+   "r_at_5": 0.8,
+   "mrr": 0.628,
+   "miss": 8,
+   "by_category": {
+    "cross-lingual": {
+     "n": 4,
+     "r_at_1": 0.25,
+     "r_at_5": 0.5,
+     "mrr": 0.333,
+     "miss": 2
+    },
+    "lexical": {
+     "n": 10,
+     "r_at_1": 0.3,
+     "r_at_5": 0.8,
+     "mrr": 0.529,
+     "miss": 1
+    },
+    "multi-hop": {
+     "n": 7,
+     "r_at_1": 0.714,
+     "r_at_5": 1,
+     "mrr": 0.857,
+     "miss": 0
+    },
+    "paraphrase": {
+     "n": 12,
+     "r_at_1": 0.5,
+     "r_at_5": 0.583,
+     "mrr": 0.542,
+     "miss": 5
+    },
+    "temporal": {
+     "n": 5,
+     "r_at_1": 0.6,
+     "r_at_5": 1,
+     "mrr": 0.74,
+     "miss": 0
+    },
+    "typed": {
+     "n": 7,
+     "r_at_1": 0.714,
+     "r_at_5": 1,
+     "mrr": 0.779,
+     "miss": 0
+    }
+   },
+   "ranks": {
+    "D1": 1,
+    "D2": 5,
+    "D3": 2,
+    "D4": 1,
+    "D5": 1,
+    "L1": 1,
+    "L10": 1,
+    "L2": 2,
+    "L3": 0,
+    "L4": 3,
+    "L5": 2,
+    "L6": 1,
+    "L7": 2,
+    "L8": 8,
+    "L9": 3,
+    "M1": 1,
+    "M2": 1,
+    "M3": 1,
+    "M4": 1,
+    "M5": 2,
+    "M6": 2,
+    "M7": 1,
+    "P1": 1,
+    "P10": 0,
+    "P11": 0,
+    "P12": 1,
+    "P2": 1,
+    "P3": 0,
+    "P4": 1,
+    "P5": 1,
+    "P6": 2,
+    "P7": 1,
+    "P8": 0,
+    "P9": 0,
+    "T1": 1,
+    "T2": 5,
+    "T3": 4,
+    "T4": 1,
+    "T5": 1,
+    "T7": 1,
+    "T8": 1,
+    "X1": 3,
+    "X2": 1,
+    "X3": 0,
+    "X4": 0
+   }
+  }
+ },
+ "surface": {
+  "tools_full": 67,
+  "tools_core": 15,
+  "tools_list_bytes_full": 83929,
+  "tools_list_bytes_core": 23331,
+  "bootstrap_bytes": 21894,
+  "bootstrap_reply_bytes": 44579,
+  "search_bytes": 1835
+ },
+ "latency": {
+  "memory_append": {
+   "n": 120,
+   "p50_ms": 7.886,
+   "p95_ms": 9.233,
+   "p99_ms": 16.065,
+   "mean_ms": 8.084
+  },
+  "memory_bootstrap": {
+   "n": 90,
+   "p50_ms": 2.729,
+   "p95_ms": 3.602,
+   "p99_ms": 3.696,
+   "mean_ms": 2.834
+  },
+  "memory_create": {
+   "n": 120,
+   "p50_ms": 7.033,
+   "p95_ms": 10.957,
+   "p99_ms": 18.645,
+   "mean_ms": 7.372
+  },
+  "memory_edit": {
+   "n": 120,
+   "p50_ms": 7.267,
+   "p95_ms": 8.533,
+   "p99_ms": 15.608,
+   "mean_ms": 7.798
+  },
+  "memory_get": {
+   "n": 450,
+   "p50_ms": 0.305,
+   "p95_ms": 0.447,
+   "p99_ms": 0.636,
+   "mean_ms": 0.328
+  },
+  "memory_list_notes": {
+   "n": 150,
+   "p50_ms": 0.557,
+   "p95_ms": 0.818,
+   "p99_ms": 1.11,
+   "mean_ms": 0.592
+  },
+  "memory_query": {
+   "n": 300,
+   "p50_ms": 1.024,
+   "p95_ms": 1.449,
+   "p99_ms": 1.637,
+   "mean_ms": 1.07
+  },
+  "memory_search": {
+   "n": 450,
+   "p50_ms": 0.857,
+   "p95_ms": 1.295,
+   "p99_ms": 1.517,
+   "mean_ms": 0.886
+  }
+ },
+ "resources": {
+  "idle_anon": [
+   23146496,
+   13967360,
+   14225408
+  ],
+  "idle_file": [
+   1691648,
+   1691648,
+   1691648
+  ],
+  "idle_current": [
+   27770880,
+   18636800,
+   18489344
+  ],
+  "cpu_idle_pct": [
+   0.373,
+   0.381,
+   0.382
+  ],
+  "load_anon": [
+   17899520,
+   21377024,
+   21499904
+  ],
+  "peak": [
+   36245504,
+   31485952,
+   30261248
+  ],
+  "cpu_per_call_us": [
+   1142.1,
+   1181,
+   1218.2
+  ]
+ },
+ "sizes": {
+  "image": 106190777,
+  "binary": 54087840,
+  "state": 1536000,
+  "index_db": 4096
+ },
+ "spa": {
+  "files": 9,
+  "bytes": 130446,
+  "gzip_bytes": 134388,
+  "served_gzip": true,
+  "fcp_ms": [
+   58,
+   60,
+   60
+  ],
+  "load_ms": [
+   34.1,
+   35.4,
+   37.3
+  ]
+ },
+ "git_sync": {
+  "debounce_ms": 100,
+  "rounds": 10,
+  "first_ms": [
+   88.2,
+   111.1,
+   97.4
+  ],
+  "round_ms": [
+   24.25,
+   30.7,
+   27.7
+  ]
+ },
+ "large": {
+  "notes": 5087,
+  "cold_ms": [
+   2128.4,
+   2370,
+   2295.1
+  ],
+  "warm_ms": [
+   264.6,
+   288,
+   414.6
+  ],
+  "idle_anon": [
+   17416192,
+   22020096,
+   21311488
+  ],
+  "index_db": 28282880,
+  "state": 38805504,
+  "search": {
+   "n": 450,
+   "p50_ms": 1.4,
+   "p95_ms": 2.77,
+   "p99_ms": 3.342,
+   "mean_ms": 1.551
+  },
+  "changed_notes": 100,
+  "changed_ms": [
+   286.7,
+   438.5,
+   448.8
+  ]
+ },
+ "code": {
+  "ref": "ed12d44dd1584fca8b32d63919eab77f9146b9df",
+  "go_lines": 123960,
+  "go_test_lines": 101682,
+  "base_lines": 97005,
+  "branch_lines": 26955,
+  "packages": {
+   "cmd/gosidian": 4309,
+   "internal/api": 16909,
+   "internal/attach": 455,
+   "internal/audit": 541,
+   "internal/auth": 1483,
+   "internal/authz": 264,
+   "internal/automation": 1357,
+   "internal/calendar": 5029,
+   "internal/calfeed": 236,
+   "internal/canvas": 324,
+   "internal/chatbot": 1486,
+   "internal/clock": 159,
+   "internal/config": 2004,
+   "internal/dbschema": 964,
+   "internal/diagram": 1326,
+   "internal/discussion": 1005,
+   "internal/fleet": 4431,
+   "internal/fonts": 427,
+   "internal/frontmatter": 541,
+   "internal/gitsync": 2928,
+   "internal/graphspec": 215,
+   "internal/i18n": 146,
+   "internal/imaging": 263,
+   "internal/index": 7075,
+   "internal/infolder": 4714,
+   "internal/initprompt": 905,
+   "internal/insights": 241,
+   "internal/jobs": 2441,
+   "internal/layout": 1051,
+   "internal/ldap": 276,
+   "internal/linkgraph": 346,
+   "internal/lint": 2469,
+   "internal/marks": 232,
+   "internal/mcp": 19578,
+   "internal/metrics": 197,
+   "internal/mirror": 534,
+   "internal/oauth": 1867,
+   "internal/parser": 2328,
+   "internal/pipeline": 12878,
+   "internal/pkgimport": 532,
+   "internal/plugins": 3446,
+   "internal/projectops": 464,
+   "internal/projects": 1479,
+   "internal/qrsvg": 110,
+   "internal/ratelimit": 69,
+   "internal/scaffold": 287,
+   "internal/secrets": 548,
+   "internal/server": 1240,
+   "internal/statedir": 338,
+   "internal/statefile": 182,
+   "internal/trash": 432,
+   "internal/uploadquota": 163,
+   "internal/vault": 4249,
+   "internal/views": 4385,
+   "internal/webauth": 2102
+  },
+  "web_lines": 36743,
+  "go_direct": 16,
+  "go_indirect": 23,
+  "npm": 22,
+  "npm_dev": 22
+ }
+}

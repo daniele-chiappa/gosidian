@@ -19,7 +19,7 @@ import (
 // registerGlobalCheckTool wires memory_global_check into the MCP surface.
 func (s *Server) registerGlobalCheckTool() {
 	s.impl.AddTool(mcp.NewTool("memory_global_check",
-		mcp.WithDescription("Before publishing a project (private→public), list the global-private notes it references via wikilinks, and for each which OTHER projects also reference it. Promoting any of them to the public global (e.g. with memory_move_note) is a deliberate, human-gated step — this tool only reports, it never moves anything. Returns an empty list when the global feature is off or nothing is referenced."),
+		mcp.WithDescription("Before publishing a project (private→public), list the global-private notes it references via wikilinks, and for each which OTHER projects the token reads also reference it. Promoting any of them to the public global (e.g. with memory_move_note) is a deliberate, human-gated step: this tool only reports. Returns an empty list when the global feature is off or nothing is referenced."),
 		mcp.WithString("project", mcp.Required(), mcp.Description("Project to check (the one you intend to publish). "+scopedProjectNote)),
 	), s.handleGlobalCheck)
 }
@@ -34,7 +34,8 @@ type globalCheckResult struct {
 	GlobalPrivate string      `json:"global_private"`
 	Referenced    []globalRef `json:"referenced"`
 	// Note says the check could not look, for a token that does not read
-	// the global-private project.
+	// the global-private project, or that also_used_by names only the
+	// projects the token reads.
 	Note string `json:"note,omitempty"`
 }
 
@@ -59,6 +60,13 @@ func (s *Server) handleGlobalCheck(ctx context.Context, req mcp.CallToolRequest)
 		return mcp.NewToolResultJSON(res)
 	}
 
+	// Whether one is left out would tell what the token does not read: the
+	// note is the same either way (BUG-183).
+	view := s.readerView(tok)
+	if view != nil {
+		res.Note = "also_used_by names only the projects this token reads: others, not listed here, may use these notes too"
+	}
+
 	notes, err := s.index.NotesByPrefix(project)
 	if err != nil {
 		return mcp.NewToolResultErrorFromErr("notes lookup failed", err), nil
@@ -66,7 +74,7 @@ func (s *Server) handleGlobalCheck(ctx context.Context, req mcp.CallToolRequest)
 	privPrefix := s.globalPrivate + "/"
 	refSet := map[string]struct{}{}
 	for _, n := range notes {
-		outs, err := s.index.Outlinks(n.Path)
+		outs, err := s.index.OutlinksVisible(n.Path, s.knownNotes(tok))
 		if err != nil {
 			continue
 		}
@@ -83,7 +91,7 @@ func (s *Server) handleGlobalCheck(ctx context.Context, req mcp.CallToolRequest)
 	}
 	sort.Strings(paths)
 	for _, p := range paths {
-		bls, _ := s.index.Backlinks(p)
+		bls, _ := s.index.Backlinks(p, view)
 		others := map[string]struct{}{}
 		for _, bl := range bls {
 			proj := topLevelProject(bl.Path)

@@ -1,0 +1,32 @@
+{
+  "convert": {
+    "kind": "Document",
+    "intro": "Un PDF avec du texte, un document Word, Excel ou PowerPoint devient une note en markdown, converti dans ce navigateur. Il n’est envoyé nulle part tant que vous ne créez pas la note.",
+    "file_label": "Document",
+    "stop": "Arrêter",
+    "loading": "Chargement du convertisseur…",
+    "converting": "Conversion de {name}…",
+    "facts": {
+      "pages": "{n} page | {n} pages",
+      "tables": "{n} tableau | {n} tableaux",
+      "pictures": "{n} image | {n} images"
+    },
+    "preview": "Texte de la note",
+    "preview_cut": "Seul le début est affiché ici.",
+    "keep": "Conserver le document en pièce jointe, liée depuis la note",
+    "keep_hint": "Si un pipeline du projet convertit les documents qui arrivent, il fera une autre note de celui-ci.",
+    "pdf_hint": "D’un PDF, seul le texte est lu ici : les titres, les tableaux et les images ne sont pas reconnus. Pour les garder, téléversez-le et convertissez-le sur le serveur.",
+    "thin": "La page {pages} n’a pas de texte à lire et est laissée de côté : c’est peut-être une numérisation, que la conversion du serveur lit. | Les pages {pages} n’ont pas de texte à lire et sont laissées de côté : ce sont peut-être des numérisations, que la conversion du serveur lit.",
+    "missing": "{n} image n’a pas pu être conservée, à cause de son format. | {n} images n’ont pas pu être conservées, à cause de leur format.",
+    "too_long": "La note dépasserait 1 Mio, le maximum que l’interface web peut écrire. Téléversez le document et convertissez-le sur le serveur.",
+    "no_answer": "La page du convertisseur ne répond pas. Le plugin est peut-être arrêté, ou ce navigateur ne l’atteint pas.",
+    "failed": {
+      "no_text": "Ce document n’a pas de texte à lire : c’est une numérisation, ou il est fait d’images. Téléversez-le et convertissez-le sur le serveur, qui lit le texte des images.",
+      "too_large": "Le document dépasse {limit}, le maximum que ce navigateur convertit. Téléversez-le et convertissez-le sur le serveur.",
+      "timeout": "La conversion a dépassé {limit} secondes et a été arrêtée. Téléversez le document et convertissez-le sur le serveur.",
+      "unsupported": "Seuls les documents PDF, Word (docx), Excel (xlsx) et PowerPoint (pptx) sont convertis ici.",
+      "locked": "Le document est protégé par un mot de passe.",
+      "unreadable": "Le document n’a pas pu être converti dans ce navigateur."
+    }
+  }
+}

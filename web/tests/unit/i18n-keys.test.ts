@@ -38,7 +38,7 @@ const merged = (a: unknown, b: unknown): unknown => {
   return Object.fromEntries([...new Set([...Object.keys(x), ...Object.keys(y)])].map((k) => [k, merged(x[k], y[k])]))
 }
 const catalog = (lang: string): unknown =>
-  ['audit', 'board', 'calendar', 'chart', 'discussion', 'pipeline'].reduce(
+  ['audit', 'board', 'calendar', 'chart', 'convert', 'discussion', 'in', 'pipeline'].reduce(
     (all, name) => merged(all, read(`${name}.${lang}`)),
     read(`ui.${lang}`),
   )

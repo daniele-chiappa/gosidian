@@ -7,6 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +19,7 @@ import (
 
 	"github.com/gosidian/gosidian/internal/jobs"
 	"github.com/gosidian/gosidian/internal/plugins"
+	"github.com/gosidian/gosidian/internal/secrets"
 )
 
 const bot = "---\ntitle: Assistente\ntype: chat\n---\n\n# Assistente\n\n```chat\n" + `pipeline: pipelines/chat
@@ -49,6 +53,8 @@ func TestParse(t *testing.T) {
 		"pipeline: x\naccess: {keys: [{name: s, secret: k, origins: [https://a.example/page]}]}":    "scheme and host",
 		"pipeline: x\nconversations: {keep: 30d}":                                                   "needs conversations.folder",
 		"pipeline: x\nconversations: {folder: c, keep: soon}":                                       "days",
+		"pipeline: x\nconversations: {folder: c, keep: 213600d}":                                    "at most",
+		"pipeline: x\nconversations: {folder: ., keep: 30d}":                                        "a folder of the project",
 		"pipeline: x\nlimits: {burst: 3}":                                                           "per_minute",
 		"pipeline: x\nscopes: [{name: a}, {name: a}]":                                               "twice",
 		"pipeline: x\nfolders: {levels: 2}":                                                         "folders.path names",
@@ -113,8 +119,8 @@ func (h *fakeHost) ChatNotes() ([]Note, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var out []Note
-	for p, c := range h.notes {
-		if strings.Contains(c, "type: chat") {
+	for _, p := range slices.Sorted(maps.Keys(h.notes)) { // by path, as the server's
+		if c := h.notes[p]; strings.Contains(c, "type: chat") {
 			out = append(out, Note{Path: p, Project: p[:strings.Index(p, "/")], Content: []byte(c)})
 		}
 	}
@@ -261,6 +267,15 @@ func (f fakeSecrets) Get(n string) (string, error) {
 	v, ok := f[n]
 	if !ok {
 		return "", errors.New("not found")
+	}
+	return v, nil
+}
+
+// GetFor: the secrets are of every project, but a value "q:…", only q's.
+func (f fakeSecrets) GetFor(project, n string, _ time.Time) (string, error) {
+	v, ok := f[n]
+	if owner, _, one := strings.Cut(v, ":"); !ok || one && owner != project {
+		return "", fmt.Errorf("%w: gosidian secret set %s", secrets.ErrRefused, n)
 	}
 	return v, nil
 }
@@ -631,4 +646,59 @@ func TestService_ConcernsAFolder(t *testing.T) {
 			t.Errorf("with the note gone, %q: %v, want %v", p, got, want)
 		}
 	}
+}
+
+// A bot is of the note that has it: another note that names the same one,
+// in whatever project and order, does not take it, until the first one
+// goes or names another.
+func TestService_ABotIsItsNotes(t *testing.T) {
+	s, host, pl, tok, _ := newService(t)
+	ctx := context.Background()
+	const first, second = "p/bots/assistente.md", "a/bots/assistente.md"
+	s.Reconcile(ctx)
+	host.mu.Lock()
+	host.notes[second] = bot
+	host.on["a/pipelines/chat.md"] = "chat"
+	host.mu.Unlock()
+	holds := func(want string) {
+		t.Helper()
+		if st, ok := s.Status(want); !ok || !st.Configured {
+			t.Errorf("the bot of %s: %v %+v", want, ok, st)
+		}
+		if got := pl.last(ToolConfigure).args["note"]; got != want {
+			t.Errorf("the plugin has the bot of %v, want %s", got, want)
+		}
+	}
+	s.Reconcile(ctx)
+	holds(first)
+	if st, err := s.ConfigureNote(ctx, second); err == nil || !strings.Contains(err.Error(), "another note") || strings.Contains(err.Error(), first) {
+		t.Errorf("handing it by hand: %+v %v", st, err)
+	}
+	host.mu.Lock()
+	host.notes[second] = strings.Replace(bot, "pipeline: pipelines/chat\n", "", 1)
+	host.mu.Unlock()
+	s.Reconcile(ctx)
+	holds(first)
+	if tok.created != 1 {
+		t.Errorf("%d run tokens", tok.created)
+	}
+	host.mu.Lock()
+	host.notes[second] = bot
+	host.notes[first] = strings.Replace(bot, "pipeline: pipelines/chat\n", "pipeline: pipelines/chat\nname: other\n", 1)
+	host.mu.Unlock()
+	s.Reconcile(ctx)
+	if st, ok := s.Status(second); !ok || !st.Configured || st.Bot != "assistente" {
+		t.Errorf("the first note left the name: %v %+v", ok, st)
+	}
+	if st, ok := s.Status(first); !ok || st.Bot != "other" {
+		t.Errorf("the first note's new bot: %v %+v", ok, st)
+	}
+	host.mu.Lock()
+	delete(host.notes, second)
+	host.notes[first] = bot
+	host.mu.Unlock()
+	if _, err := s.ConfigureNote(ctx, first); err != nil {
+		t.Errorf("the other note went: %v", err)
+	}
+	holds(first)
 }

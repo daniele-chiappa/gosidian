@@ -146,3 +146,31 @@ func TestCLIVaultDirFromEnv(t *testing.T) {
 		t.Errorf("the flag must win over the env: %q", got)
 	}
 }
+
+// An argument out of place among the options of a command that gives access
+// is refused, and nothing is created: what followed it was ignored, so that
+// a token meant for one project came out an administrator's.
+func TestAccessCommands_RefuseStrayArguments(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		args []string
+	}{
+		{"token create", []string{"token", "create", "--name", "my", "agent", "--project", "p"}},
+		{"token create, a value to a switch", []string{"token", "create", "--name", "x", "--self-improve", "true", "--project", "p"}},
+		{"user add", []string{"user", "add", "--password-stdin", "--username", "ada", "b", "--role", "guest"}},
+		{"user setup", []string{"user", "setup", "--password-stdin", "--username", "root", "b", "--totp"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			out, code := runGosidian(t, []string{"GOSIDIAN_VAULT=" + dir}, "a-password-1234\n", c.args...)
+			if code != 2 || !strings.Contains(out, "unexpected argument") {
+				t.Errorf("exit code %d, output:\n%s", code, out)
+			}
+			for _, f := range []string{"tokens.json", "auth.json"} {
+				if _, err := os.Stat(filepath.Join(dir, ".gosidian", f)); err == nil {
+					t.Errorf("%s was written", f)
+				}
+			}
+		})
+	}
+}

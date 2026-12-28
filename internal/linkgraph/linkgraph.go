@@ -35,8 +35,8 @@ type Edge struct {
 }
 
 // Options are the filters of a graph. Depth counts only with a Focus (2
-// when 0); Limit 0 keeps every node. Visible says the notes the reader may
-// see; nil, all of them.
+// when 0); Limit 0 keeps every node. View is what the reader sees of the
+// vault; nil, all of it.
 type Options struct {
 	Project      string
 	Tag          string
@@ -45,7 +45,7 @@ type Options struct {
 	MinDegree    int
 	Limit        int
 	IncludeCross bool
-	Visible      func(path string) bool
+	View         *index.View
 }
 
 // Graph is the filtered graph, its nodes and edges ordered by path. Total
@@ -62,7 +62,7 @@ func Build(idx *index.Index, o Options) (Graph, error) {
 	if o.Depth <= 0 {
 		o.Depth = 2
 	}
-	rawNodes, rawEdges, err := idx.GraphData(o.Project, o.IncludeCross)
+	rawNodes, rawEdges, err := idx.GraphData(o.Project, o.IncludeCross, o.View)
 	if err != nil {
 		return Graph{}, fmt.Errorf("graph: %w", err)
 	}
@@ -71,15 +71,6 @@ func Build(idx *index.Index, o Options) (Graph, error) {
 	// any endpoint outside the kept set are dropped — we don't synthesize
 	// foreign endpoints here (cross_project flag is for project filter).
 	keep := nodeSet(rawNodes)
-	// Per-reader visibility. Edges touching dropped nodes fall away in the
-	// materialise step below.
-	if o.Visible != nil {
-		for path := range keep {
-			if !o.Visible(path) {
-				delete(keep, path)
-			}
-		}
-	}
 	if o.Tag != "" {
 		tagged, err := idx.NotesByTagInProject(o.Tag, o.Project)
 		if err != nil {

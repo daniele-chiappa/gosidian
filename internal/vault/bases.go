@@ -88,6 +88,8 @@ func (v *Vault) resolvesInside(full string) bool {
 
 // listFiles returns the paths of the files of the vault, or of the project
 // when one is given, that is accepts, in List's order and with its filters.
+// A folder the server may not read is passed over: one of them left the
+// whole tree without its bases and canvases.
 func (v *Vault) listFiles(project string, is func(string) bool) ([]string, error) {
 	root := v.Root
 	if project != "" {
@@ -102,7 +104,7 @@ func (v *Vault) listFiles(project string, is func(string) bool) ([]string, error
 	}
 	var out []string
 	keep := func(d fs.DirEntry) bool { return is(d.Name()) && d.Type().IsRegular() }
-	err := v.walkFiles(root, keep, func(rel string, _ fs.DirEntry) error {
+	err := v.walkOpen(root, keep, func(string, error) {}, func(rel string, _ fs.DirEntry) error {
 		out = append(out, rel)
 		return nil
 	})

@@ -11,7 +11,7 @@ import (
 // The calendar links follow their notes through the audit log (IMP-240):
 // a note, a folder or a project renamed takes them along, deleted closes
 // them.
-func TestWireCalendarFeeds(t *testing.T) {
+func TestFollowNotes_CalendarLinks(t *testing.T) {
 	dir := t.TempDir()
 	al, err := audit.Open(filepath.Join(dir, "audit.jsonl"))
 	if err != nil {
@@ -21,7 +21,7 @@ func TestWireCalendarFeeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wireCalendarFeeds(f, al)
+	followNotes("calendar links", f, al)
 	for _, p := range []string{"p/a.md", "p/docs/b.md", "q/c.md", "r/d.md"} {
 		if _, _, err := f.Create(p, "u1"); err != nil {
 			t.Fatal(err)

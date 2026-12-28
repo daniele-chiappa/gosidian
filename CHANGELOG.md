@@ -10,6 +10,172 @@ This file is the single source for per-release notes — each GitHub Release
 pulls its body from the matching section below. There are no separate
 `RELEASE_NOTES_*` files.
 
+## [2.199.0] — 2026-12-28 — "documents"
+
+A document becomes a note in the browser, secrets that belong to projects,
+directory accounts tied to the person, and faster runs, queries and starts
+(2.197.0 to 2.199.0). Pull the image and restart; the indexes are not made
+again, and `jobs.db` and `in.db` change by themselves at the first start.
+
+**Before the update, read [upgrading](docs/upgrading.md)**, from 2.197.0
+on. What most installations meet:
+
+- the secrets saved until now belong to no project, and the notes that use
+  them (`secret_header`, a bot's `keys` or `signed`) stop until the owner
+  gives each to its projects with `gosidian secret assign`;
+- an entry of `[pipelines] http_allowlist` must name its host whole;
+- gosidian refuses a command line it does not understand, with exit code 2;
+- with LDAP sign-in, disable the accounts of who left before the update;
+- pipelines that did not start until now may start: those past the first
+  500 notes of a vault, and those of IN batches held by an unreadable file;
+- with the presets, `gosidian plugin accept --pending` afterwards.
+
+### Added
+- **A document becomes a note without being uploaded first**
+  ([plugins](docs/plugins.md#the-bridge-convert1)): **New note →
+  Document** converts a PDF with text, a Word, Excel or PowerPoint document
+  in the browser, shows the text, and uploads the document and its pictures
+  only on Create. A plugin does it, through the new bridge `convert/1`:
+  `gosidian-docling-rs` 0.2.0, with its `CONVERT_PUBLIC_URL` set. The kind
+  shows only with such a plugin accepted. A scan is sent to the server's
+  conversion, and of a PDF only the text is read.
+- **PowerPoint presentations as attachments**: a `.pptx` is taken like a
+  `.docx`, in the web UI, the uploads of the agents and the pipelines
+  `on: ingest` that name it among their `kinds`.
+- **The lint reports tasks that wait for one another in a circle**
+  ([agents](docs/agents.md)): the rule `task-cycle`, a warning, names the
+  open tasks whose `depends_on` go round, which would never start.
+
+### Changed
+- **Runs, pipelines, the office and the IN folder answer sooner**: on
+  20,000 runs the page of the latest ones takes 0.3 ms instead of 172 for
+  the owner, and 0.7 instead of 47 for a member of five projects. With 5,000
+  tasks a tick of the pipelines goes from 0.36 s to 0.17, a claim from 0.46
+  to 0.21, and the map of a team with five rooms from 1.7 s to 0.12. 20,000
+  small files in an IN folder are taken in in 4.7 s instead of 68, and with
+  5,000 steps queued taking the next ones reads 23 ms instead of 71.
+- **Queries on the frontmatter no longer wait for each other, nor for the
+  writes**: with eight at once on 20,000 notes the median wait goes from 57
+  ms to 0.3.
+- **A start no longer reads the whole audit log** for the authors of the
+  notes, only the lines added since the last one: with 5,000 notes and
+  100,000 lines it goes from 0.59 s to 0.16. The first start of each release
+  still reads it whole.
+- **A command line gosidian does not understand is refused**
+  ([configuration](docs/configuration.md#cli-reference)): a misspelt command
+  started a server, and most commands left out the arguments they did not
+  know. They now end with exit code 2 before they do anything, and name the
+  argument and, when one is close, the command meant. `gosidian help` lists
+  the commands.
+- **`import-vault` ends with exit code 1 when it did not copy everything**,
+  and its last line counts what it left out.
+- **A second `Ctrl-C` or `SIGTERM` ends the server at once**
+  ([deployment](docs/deployment.md#stopping)), without waiting for the last
+  git push. `docker stop` works as before.
+- **A service's `Retry-After` is honoured up to an hour**
+  ([pipelines](docs/pipelines.md#nodes)); `[pipelines] max_retry_after` sets
+  another ceiling.
+- **A step that brings the server down is not run at every start for ever**
+  ([pipelines](docs/pipelines.md#what-a-run-leaves)): after three such
+  starts it fails and says so. Stopping or updating the server never counts.
+- **A task that waits for a person keeps waiting when its agent's lease
+  ends** ([agents](docs/agents.md#outside-agents)): one in `input-required`,
+  `review` or `backlog` went back to `submitted`, and its work was done
+  again.
+
+### Fixed
+- **Every pipeline is listed, and starts**: in a vault with more than 500
+  pipeline notes those after by path were left out, with nothing to say so.
+- **A folder of the vault that the server may not read no longer keeps it
+  from starting**
+  ([deployment](docs/deployment.md#a-folder-the-server-cannot-read)): it is
+  skipped with a line in the log.
+- **A stop of the server at the wrong moment loses less**: the callback, the
+  count and the `on: run` pipelines of a run that had just ended, the
+  `on: in` pipelines of a batch that had just closed, and a run or a task
+  left between two writes are taken up at the next start. A callback may
+  come twice, with the same `run`. The last git commit has the last writes,
+  and a start that refuses its configuration runs nothing first.
+- **A file of an IN folder that cannot be read says why, and no longer holds
+  its batch** ([the IN folder](docs/in.md#how-files-arrive)): it has status
+  `error` with its reason, and is new once it reads.
+- **IN folders**: a `plugins.json` that did not read for a moment made the
+  files of the bound sources new again; two folders whose names differ by
+  case alone were mixed; a file dated 1 January 1970 was new at each scan;
+  the `.done` marker could be used up too early.
+- **Tasks and objectives**: a task held by an agent gone silent can be taken
+  again by its path; no sub-task waits for its own objective or for itself;
+  a title that YAML reads as something else, or a code block left open in a
+  report, no longer breaks the note; a coordinator's run that fails says so
+  in its objective.
+- **Discussions**: `max_turns` and `per_agent` count all the messages, not
+  the last 200; `messages.keep` trashes the discussion's own messages only;
+  no message is behind its reader's cursor; an agent woken again reads what
+  was written while it answered, and the block shows a message written just
+  before one's own.
+- **Pipelines**: an automation's action is done once; a canceled run starts
+  no other step; `max_llm_tokens` holds between the elements of an `each`,
+  and a failed try counts its tokens; `llm.describe_media` keeps what was
+  written in a note while the model looked at its image; a plugin that
+  answers a task's step with an error counts as a failed attempt.
+- **What does not answer no longer holds gosidian**: a silent mail server
+  stopped the digests until the restart, and a plugin's settings waited
+  without end.
+- **The web UI**: the Runs window tells how a run ended and draws it on its
+  pipeline; the office keeps a change made while its draft is saved; a card
+  moved after the question on its run shows once; the kinds of **New note**
+  go on a second line on a phone.
+- **`import-vault` goes on past what it cannot copy**, says it, and leaves no
+  cut file.
+- **`token create`, `user add` and `user setup` refuse a stray argument**:
+  they left unread every option after it, so a token could reach further, or
+  an account have a higher role, than was meant. Look at those made by a
+  script.
+- **Links and searches**: a link by title follows a title that changes, and
+  an embed of a title with a "#" reaches the note its reader may see.
+- **`gosidian token list` without tokens no longer says that auth is
+  disabled**: without a token every MCP request is refused, unless `[mcp]
+  open` is on.
+
+### Security
+- **A note uses only the secrets of its project**
+  ([pipelines](docs/pipelines.md#secrets)): whoever wrote notes in one
+  project could have the server use the secrets of another. A secret now
+  belongs to the projects the owner gives it to, and the editor, the list of
+  the pipelines and the lint say when one is missing.
+- **An LDAP account stands for an entry of the directory, not for a name**
+  ([authentication](docs/web-ui/authentication.md#the-account-and-the-directorys-entry)):
+  a name given again to another person opened the account of the one who had
+  it. The same entry now has the same account under any name, in any case,
+  and a disabled one stays disabled. `gosidian user ldap-reset` unties the
+  accounts of a directory made again.
+- **What a reader may not read stays out of what they get**: whether a note
+  of an unreadable project exists could be learned from the backlinks, the
+  graph, `memory_hubs`, `memory_path`, `memory_query`, `memory_lint` and
+  `memory_global_check`, and such notes moved the order of a search's hits,
+  never their content. A plugin's graph now has each reader's links. Who
+  reads the whole vault gets the answers they got.
+- **`http_allowlist` matches the scheme, the host and the port whole**
+  ([pipelines](docs/pipelines.md#what-a-pipeline-may-do)), and the value of
+  `secret_header` stays with the host of `url` when a request is redirected.
+- **A pipeline's script can no longer stop the server**, and an output too
+  deep or too large fails its step before it takes the memory.
+- **An agent speaks in a discussion as its own role**, in its team's
+  discussions alone, and `/decide` and `/close` need the right to write the
+  note.
+- **The caps of an upload into IN hold whatever sizes it declares**, and **a
+  bot's name stays with the note that holds it**.
+- **vue-i18n 11.4.22 and postcss-selector-parser 7.1.8 in the web UI**:
+  GHSA-786j-gfwp-vhm5 (medium), in a part gosidian does not use, and
+  GHSA-67xj-gfww-g738 (medium), in a build tool that never reaches the
+  browser.
+- **The presets on the plugins of 26 December**
+  ([deployment](docs/deployment.md#presets)): docling 0.5.13, images 0.2.11,
+  chat 0.6.0, database 0.7.1, storage 0.2.12, pi 0.5.0, exec 0.2.0, preview
+  0.1.10 and notify 0.4.2, with hono 4.13.26 (GHSA-fchq-xxfc-3c5m, low) in
+  pi, exec and preview. **pi and exec refuse a repository whose address
+  holds a password or a token**: move it to SSH, with a deploy key.
+
 ## [2.196.0] — 2026-12-24 — "choices"
 
 A choice with named exits in the pipelines, sub-agents for a role of a

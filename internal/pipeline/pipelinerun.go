@@ -67,12 +67,6 @@ func pipelineRun(_ context.Context, env *Env, with map[string]any) (any, error) 
 			return nil, err
 		}
 	}
-	// A chain of runs stops at [pipelines] max_run_depth: a pipeline that
-	// starts itself stops there.
-	if n := e.depth(env.Run); n >= e.cfg.MaxRunDepth {
-		return nil, fmt.Errorf("this run was started by %d others in a chain of pipeline.run, and may start none (at most %d: [pipelines] max_run_depth)", n, e.cfg.MaxRunDepth)
-	}
-
 	key := keySpawned
 	if wait {
 		key = keyWaited
@@ -86,12 +80,18 @@ func pipelineRun(_ context.Context, env *Env, with map[string]any) (any, error) 
 	if k := strings.TrimSpace(str(with, "key")); k != "" {
 		key += ":" + k
 	}
-	if err := e.roomForChild(env.Run, rel, key); err != nil {
-		return nil, err
+	// A step tried again finds the children it started, and an each that
+	// waits runs its node once per element: they are only looked up.
+	child, err := e.runner.Store().RunByIdem(rel, key)
+	existing := err == nil
+	if errors.Is(err, jobs.ErrNotFound) {
+		if err := e.roomForChild(env.Run); err != nil {
+			return nil, err
+		}
+		// The child writes to the stream of its parent, if anyone follows it.
+		child, existing, err = e.Start(StartRequest{Path: rel, Trigger: TriggerPipeline, Input: input, Actor: Actor(env.Run.Ref), IdemKey: key, Priority: env.Run.Priority,
+			stream: e.streams.of(env.Run.ID)})
 	}
-	// The child writes to the stream of its parent, if anyone follows it.
-	child, existing, err := e.Start(StartRequest{Path: rel, Trigger: TriggerPipeline, Input: input, Actor: Actor(env.Run.Ref), IdemKey: key, Priority: env.Run.Priority,
-		stream: e.streams.of(env.Run.ID)})
 	if err != nil {
 		return nil, err
 	}
@@ -114,16 +114,18 @@ func pipelineRun(_ context.Context, env *Env, with map[string]any) (any, error) 
 	return nil, WaitFor{Until: until}
 }
 
-// roomForChild says whether run may start the child keyed key: it has
-// started fewer than [pipelines] max_run_children, or this one already (a
-// step tried again finds it). An each over thousands of notes with
-// wait: false, in a pipeline that starts itself, would start them at every
-// level of the chain.
-func (e *Engine) roomForChild(run jobs.Run, ref, key string) error {
-	st := e.runner.Store()
+// roomForChild says whether run may start one more child. A chain of runs
+// stops at [pipelines] max_run_depth: a pipeline that starts itself stops
+// there. And a run starts at most max_run_children: an each over thousands
+// of notes with wait: false, in a pipeline that starts itself, would start
+// them at every level of the chain.
+func (e *Engine) roomForChild(run jobs.Run) error {
+	if n := e.depth(run); n >= e.cfg.MaxRunDepth {
+		return fmt.Errorf("this run was started by %d others in a chain of pipeline.run, and may start none (at most %d: [pipelines] max_run_depth)", n, e.cfg.MaxRunDepth)
+	}
 	n := 0
 	for _, prefix := range []string{keyWaited, keySpawned} {
-		c, err := st.CountRuns(prefix + run.ID + ":")
+		c, err := e.runner.Store().CountRuns(prefix + run.ID + ":")
 		if err != nil {
 			return err
 		}
@@ -131,13 +133,6 @@ func (e *Engine) roomForChild(run jobs.Run, ref, key string) error {
 	}
 	if n < e.cfg.MaxRunChildren {
 		return nil
-	}
-	if same, err := st.Runs(jobs.RunFilter{Ref: ref, IdemPrefix: key, Limit: 500}); err == nil {
-		for _, r := range same {
-			if r.IdemKey == key {
-				return nil
-			}
-		}
 	}
 	return fmt.Errorf("this run started %d runs with pipeline.run, and may start no more (at most %d: [pipelines] max_run_children)", n, e.cfg.MaxRunChildren)
 }
@@ -211,11 +206,8 @@ func childError(run jobs.Run) error {
 // endedChild resumes the parent that waits for run, a child that just
 // ended, with its outcome. The parent's step may not wait yet (the child
 // ended while the node that started it still ran): then it tries again for
-// a while, and stops once that step ended some other way.
+// a while, up to two minutes, and stops once that step ended some other way.
 func (e *Engine) endedChild(run jobs.Run, steps []jobs.Step) {
-	if run.Trigger != TriggerPipeline {
-		return
-	}
 	parent, node, waited, ok := parentOf(run.IdemKey)
 	if !ok || !waited {
 		return
@@ -244,20 +236,15 @@ func (e *Engine) endedChild(run jobs.Run, steps []jobs.Step) {
 		}
 		resume = func() error { return e.runner.EndWait(parent, node, status, out, msg) }
 	}
-	if e.resumeParent(parent, node, resume) {
-		return
-	}
-	go func() {
-		delay := 20 * time.Millisecond
-		for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); {
-			time.Sleep(delay)
-			if e.resumeParent(parent, node, resume) {
-				return
-			}
-			delay = min(delay*2, 5*time.Second)
+	delay := 20 * time.Millisecond
+	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); {
+		if e.resumeParent(parent, node, resume) {
+			return
 		}
-		e.log.Warn("pipeline: a child run ended and its parent never waited for it", "run", run.ID, "parent", parent, "node", node)
-	}()
+		time.Sleep(delay)
+		delay = min(delay*2, 5*time.Second)
+	}
+	e.log.Warn("pipeline: a child run ended and its parent never waited for it", "run", run.ID, "parent", parent, "node", node)
 }
 
 // inEach says whether the node of the run's pipeline runs once per
@@ -302,7 +289,7 @@ func (e *Engine) resumeParent(parent, node string, resume func() error) bool {
 func (e *Engine) stopChildren(run jobs.Run) {
 	for _, status := range []jobs.Status{jobs.Pending, jobs.Queued, jobs.Running, jobs.Waiting} {
 		for {
-			kids, err := e.runner.Store().Runs(jobs.RunFilter{IdemPrefix: keyWaited + run.ID + ":", Status: status, Limit: 500})
+			kids, err := e.runner.Store().Runs(jobs.RunFilter{IdemPrefix: keyWaited + run.ID + ":", Status: status, Brief: true, Limit: 500})
 			if err != nil {
 				e.log.Warn("pipeline: the children of a run", "run", run.ID, "err", err)
 				return

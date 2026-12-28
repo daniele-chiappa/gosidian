@@ -99,6 +99,7 @@ func (r *Router) handleQuery(w http.ResponseWriter, req *http.Request) {
 	opts := index.QueryOptions{
 		Projects: scope, Folders: from, Where: where,
 		Limit: index.ClampQueryLimit(body.Limit), Fields: fields,
+		View: r.readerView(p),
 	}
 	opts.SetSortKeys(keys)
 	if project := strings.TrimSpace(body.Project); project != "" && len(scope) == 1 && scope[0] == project {

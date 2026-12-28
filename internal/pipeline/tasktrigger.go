@@ -155,6 +155,44 @@ type taskLoop struct {
 	// attempt that finds the notes of the one before written did its
 	// task. Kept in memory until the task closes.
 	taskWrote map[string]map[string]bool
+	// started are the runs being started for a task that holds them
+	// already: they are not stored yet.
+	started map[string]bool
+}
+
+// starting notes that the run id is being started for a task, until the
+// function it returns is called.
+func (e *Engine) starting(id string) (done func()) {
+	e.tasks.mu.Lock()
+	defer e.tasks.mu.Unlock()
+	if e.tasks.started == nil {
+		e.tasks.started = map[string]bool{}
+	}
+	e.tasks.started[id] = true
+	return func() {
+		e.tasks.mu.Lock()
+		defer e.tasks.mu.Unlock()
+		delete(e.tasks.started, id)
+	}
+}
+
+// heldBy is the run id that holds a task: one that was never stored (the
+// server stopped between taking the task and storing the run) comes back
+// failed, or the task would be held for ever. ok is false for a run being
+// started, or one that does not read.
+func (e *Engine) heldBy(id string) (run jobs.Run, ok bool) {
+	e.tasks.mu.Lock()
+	starting := e.tasks.started[id]
+	e.tasks.mu.Unlock()
+	if starting {
+		return jobs.Run{}, false
+	}
+	// Read after the check: a start that ended in between is stored.
+	run, err := e.runner.Store().Run(id)
+	if errors.Is(err, jobs.ErrNotFound) {
+		return jobs.Run{ID: id, Status: jobs.Failed, Error: "the server has no such run: it stopped as it started it"}, true
+	}
+	return run, err == nil
 }
 
 // RunWrote records a vault path the MCP token of a run wrote, moved or
@@ -399,10 +437,10 @@ func (e *Engine) tickProject(fl Fleet, project string, pipes []Pipeline, teams m
 			continue
 		}
 		if id, ok := strings.CutPrefix(t.ClaimedBy, "run-"); ok {
-			if run, err := e.runner.Store().Run(id); err == nil && run.Status.Terminal() {
+			if run, ok := e.heldBy(id); ok && run.Status.Terminal() {
 				e.giveBack(fl, t.Path, run, tasks)
 				released = true
-			} else if err == nil {
+			} else if ok {
 				why, at, trying := e.heldStep(id)
 				if why != "" {
 					waits[t.Path] = "its run is held and tries again at " + at.In(clock.Location()).Format("15:04") + ": " + why
@@ -521,7 +559,7 @@ func (e *Engine) tickProject(fl Fleet, project string, pipes []Pipeline, teams m
 			// Nothing new for the coordinator. Sub-tasks that can never
 			// start (behind one that failed or was canceled) would leave
 			// the objective at work for ever: a person decides.
-			if why := stuck(kids, byPath, now); why != "" {
+			if why := stuck(obj, kids, byPath); why != "" {
 				e.askPerson(fl, obj.Path, state, why)
 			}
 			continue
@@ -694,19 +732,26 @@ func childrenDone(kids []fleet.Task) bool {
 	return all
 }
 
-// stuck says why no open sub-task of an objective can ever start: each
-// one is submitted behind a task that failed, was canceled or is no
-// task, or behind another one that is; "" while one works, waits for a
-// person, or may still start.
-func stuck(kids []fleet.Task, byPath map[string]fleet.Task, now time.Time) string {
+// stuck says why no open sub-task of the objective obj can ever start:
+// each one is submitted behind a task that failed, was canceled or is no
+// task, behind one that waits for it in turn (itself, or an objective it is
+// under, which closes after it), or behind another one that is; "" while
+// one works, waits for a person, or may still start.
+func stuck(obj fleet.Task, kids []fleet.Task, byPath map[string]fleet.Task) string {
+	above := fleet.Above(byPath, obj.Path)
 	blocked := map[string]string{}
-	var behind func(t fleet.Task, depth int) string
-	behind = func(t fleet.Task, depth int) string {
+	visiting := map[string]bool{}
+	var behind func(t fleet.Task) string
+	behind = func(t fleet.Task) string {
 		if why, ok := blocked[t.Path]; ok {
 			return why
 		}
+		if visiting[t.Path] {
+			return t.Path + ", which waits for itself"
+		}
+		visiting[t.Path] = true
 		why := ""
-		if t.Status == fleet.Submitted && depth < 50 {
+		if t.Status == fleet.Submitted {
 			for _, d := range t.DependsOn {
 				dt, ok := byPath[d]
 				switch {
@@ -714,8 +759,10 @@ func stuck(kids []fleet.Task, byPath map[string]fleet.Task, now time.Time) strin
 					why = d + ", which is no task"
 				case dt.Status == fleet.Failed || dt.Status == fleet.Canceled:
 					why = d + " (" + dt.Status + ")"
+				case above[d] && !fleet.Ended(dt.Status):
+					why = d + ", the objective it is under"
 				case dt.Status == fleet.Submitted:
-					why = behind(dt, depth+1)
+					why = behind(dt)
 				}
 				if why != "" {
 					break
@@ -733,7 +780,7 @@ func stuck(kids []fleet.Task, byPath map[string]fleet.Task, now time.Time) strin
 			continue
 		}
 		open++
-		why := behind(k, 0)
+		why := behind(k)
 		if why == "" {
 			return ""
 		}
@@ -776,6 +823,7 @@ func childrenState(kids []fleet.Task) string {
 // startTask takes t for a run of p and starts it.
 func (e *Engine) startTask(fl Fleet, p Pipeline, t fleet.Task, team fleet.Team, event string, kids []fleet.Task) error {
 	id := jobs.NewID()
+	defer e.starting(id)()
 	holder := "run-" + id
 	now := e.now()
 	var n int
@@ -919,6 +967,9 @@ func (e *Engine) giveBack(fl Fleet, path string, run jobs.Run, tasks []fleet.Tas
 		case open:
 			// An objective waits for its sub-tasks, held by none.
 			set[fleet.KeyStatus] = fleet.Working
+			if run.Status == jobs.Failed {
+				note = "Run " + run.ID + " failed, and the objective waits for its open sub-tasks: " + clipHead(run.Error, 1000) + spent
+			}
 		case run.Status == jobs.Failed && cur.Attempts >= max:
 			set[fleet.KeyStatus] = fleet.Failed
 			note = fmt.Sprintf("Attempt %d of %d failed, the last one: run %s failed: %s", cur.Attempts, max, run.ID, clipHead(run.Error, 1000)) + spent

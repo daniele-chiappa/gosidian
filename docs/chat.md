@@ -50,7 +50,7 @@ limits: {per_minute: 10, max_tokens: 4000}
 | Field | |
 |---|---|
 | `pipeline` | the pipeline that answers, a note of the project (relative to it) that starts `on: chat` |
-| `name` | the bot's name in its plugin and in its addresses (default: the note's name, as lower-case letters, digits and `-`) |
+| `name` | the bot's name in its plugin and in its addresses (default: the note's name, as lower-case letters, digits and `-`). In a plugin a name is of the note that has it: another note of the vault that names the same bot is not handed over while the first one does |
 | `plugin` | the chat plugin that serves it (default `chat`) |
 | `title`, `welcome` | what the chat shows |
 | `scopes` | the parts of the archive the bot opens, each a `name`, a `label` and a `filter` (the archive's [filter](plugins.md)): the person chatting chooses among them, and the pipeline gets their filters. A client cannot send a filter of its own |
@@ -59,7 +59,7 @@ limits: {per_minute: 10, max_tokens: 4000}
 | `dates` | `true`: the chat offers a day, and a message carries it as `as_of` (YYYY-MM-DD): the pipeline answers from the documents as they were then, as far back as the archive keeps their versions ([pruning](pipelines.md#versions-of-the-chunks-and-pruning-them)) |
 | `access` | who may chat, [below](#who-may-chat) |
 | `sources` | `base_url`: the public address of the documents, for the links of an answer's sources; empty, the notes in gosidian |
-| `conversations` | `folder`: where the pipeline writes the conversations (a folder of the project); `keep`: how long they are kept (`90d`, `12h`; none: always). Older ones go to the trash |
+| `conversations` | `folder`: where the pipeline writes the conversations (a folder of the project); `keep`: how long they are kept (`90d`, `12h`, at most `36500d`; none: always). Older ones go to the trash |
 | `limits` | `per_minute`, `per_session`, `max_tokens`, `max_message`: the plugin's limits for the bot |
 
 The lint rule `chat-invalid` reports a block that does not read, a note
@@ -107,8 +107,11 @@ chosen.
 
 `keys[].secret` and `signed.secret` name secrets of gosidian
 (`gosidian secret set chat-site-key`), never their values: the note is
-in the vault, read by whoever reads the project. gosidian hands the
-values to the plugin.
+in the vault, read by whoever reads the project. They must be secrets of
+the bot's project (`gosidian secret assign chat-site-key <project>`,
+[secrets](pipelines.md#secrets)); the names `chat.*`, with a dot, are
+gosidian's own. gosidian hands the values to the plugin, and takes out of
+it a bot whose secret is taken away.
 
 A token is a JWT signed with HS256: header
 `{"alg":"HS256","typ":"JWT"}`, claims `sub` (who chats), `bot`, `iat`,
@@ -128,7 +131,7 @@ own with the secret of `signed`; its `iss` is its own.
   answers again. A plugin without `chat_bots` waits for the five minutes.
   The state shows in the note: the
   plugin took the bot, or why not (a block that does not read, a pipeline
-  that does not start on chat, a secret that is not set, a plugin that is
+  that does not start on chat, a secret its project does not have, a plugin that is
   down).
 - **A run token of the pipeline**, named `chat:<plugin>/<bot>`, kept among
   the secrets: the same while it works, a new one, the old revoked, when
@@ -214,7 +217,9 @@ nodes:
 
 ## A chat plugin
 
-A chat plugin is a [plugin](plugins.md) with two tools, both `write`:
+A chat plugin is a [plugin](plugins.md) with two tools, both `write`, and
+`internal` in its manifest: gosidian calls them, and no agent of a project
+may replace or remove the bot of another.
 
 **`chat_configure`** takes the bot, and answers with its addresses:
 

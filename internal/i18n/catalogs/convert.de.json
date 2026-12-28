@@ -1,0 +1,32 @@
+{
+  "convert": {
+    "kind": "Dokument",
+    "intro": "Eine PDF-Datei mit Text, ein Word-, Excel- oder PowerPoint-Dokument wird zu einer Notiz in Markdown, umgewandelt in diesem Browser. Es wird nirgendwohin gesendet, bis du die Notiz erstellst.",
+    "file_label": "Dokument",
+    "stop": "Abbrechen",
+    "loading": "Konverter wird geladen…",
+    "converting": "{name} wird umgewandelt…",
+    "facts": {
+      "pages": "{n} Seite | {n} Seiten",
+      "tables": "{n} Tabelle | {n} Tabellen",
+      "pictures": "{n} Bild | {n} Bilder"
+    },
+    "preview": "Text der Notiz",
+    "preview_cut": "Hier ist nur der Anfang zu sehen.",
+    "keep": "Das Dokument als Anhang behalten, von der Notiz verlinkt",
+    "keep_hint": "Wenn eine Pipeline des Projekts eingehende Dokumente umwandelt, macht sie aus diesem eine weitere Notiz.",
+    "pdf_hint": "Aus einer PDF-Datei wird hier nur der Text gelesen: Überschriften, Tabellen und Bilder werden nicht erkannt. Um sie zu behalten, lade sie hoch und wandle sie auf dem Server um.",
+    "thin": "Seite {pages} hat keinen lesbaren Text und bleibt weg: vielleicht ein Scan, den die Umwandlung auf dem Server liest. | Die Seiten {pages} haben keinen lesbaren Text und bleiben weg: vielleicht Scans, die die Umwandlung auf dem Server liest.",
+    "missing": "{n} Bild konnte wegen seines Formats nicht behalten werden. | {n} Bilder konnten wegen ihres Formats nicht behalten werden.",
+    "too_long": "Die Notiz wäre länger als 1 MiB, mehr kann die Weboberfläche nicht schreiben. Lade das Dokument hoch und wandle es auf dem Server um.",
+    "no_answer": "Die Seite des Konverters antwortet nicht. Vielleicht ist das Plugin aus, oder dieser Browser erreicht es nicht.",
+    "failed": {
+      "no_text": "Dieses Dokument hat keinen lesbaren Text: Es ist ein Scan oder besteht aus Bildern. Lade es hoch und wandle es auf dem Server um, der Text in Bildern liest.",
+      "too_large": "Das Dokument ist größer als {limit}, das Höchste, was dieser Browser umwandelt. Lade es hoch und wandle es auf dem Server um.",
+      "timeout": "Die Umwandlung dauerte länger als {limit} Sekunden und wurde beendet. Lade das Dokument hoch und wandle es auf dem Server um.",
+      "unsupported": "Hier werden nur PDF-, Word- (docx), Excel- (xlsx) und PowerPoint-Dokumente (pptx) umgewandelt.",
+      "locked": "Das Dokument ist mit einem Passwort geschützt.",
+      "unreadable": "Das Dokument konnte in diesem Browser nicht umgewandelt werden."
+    }
+  }
+}

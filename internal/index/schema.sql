@@ -15,7 +15,8 @@ CREATE INDEX IF NOT EXISTS notes_title_lower ON notes(lower(title));
 CREATE INDEX IF NOT EXISTS notes_path_nocase ON notes(path COLLATE NOCASE);
 
 -- Index-wide settings (v3): content_version is the ContentVersion the rows
--- were extracted with.
+-- were extracted with, authors_replay what the audit log gave the authors
+-- up to a point (authors.go).
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -31,6 +32,23 @@ CREATE TABLE IF NOT EXISTS links (
 );
 CREATE INDEX IF NOT EXISTS links_src ON links(src_id);
 CREATE INDEX IF NOT EXISTS links_target_path ON links(target_path);
+
+-- What a link reaches for a reader who may not learn of its target_path
+-- (BUG-183): the notes that answer the target after it, in the order of
+-- resolveTarget, the first of each project, up to the project of the note
+-- that holds the link. They depend on that project and on the target, so the
+-- links that share both share the rows. Only a link that leaves its project
+-- can have any: few do. Filled by the writes and by the ResolveAll of every
+-- start, so the table needed no new version, nor a re-index.
+CREATE TABLE IF NOT EXISTS link_alts (
+    target_key  TEXT NOT NULL,           -- links.target_key and target
+    target      TEXT NOT NULL,
+    folder      TEXT NOT NULL,           -- the project of the linking note, with its slash
+    rank        INTEGER NOT NULL,
+    target_path TEXT NOT NULL,
+    PRIMARY KEY (target_key, target, folder, rank)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS link_alts_target_path ON link_alts(target_path);
 
 CREATE TABLE IF NOT EXISTS tags (
     note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
@@ -86,8 +104,8 @@ CREATE INDEX IF NOT EXISTS note_fields_note_key ON note_fields(note_id, key, val
 DROP INDEX IF EXISTS note_fields_note;
 
 -- Who created and last modified each note through gosidian (v5, IMP-127
--- iteration 3): replayed from the audit log at every start and kept current
--- by its writes. The values reach queries as note_fields rows of source
+-- iteration 3): made of the audit log, checked at every start and kept
+-- current by its writes. The values reach queries as note_fields rows of source
 -- audit (created_by, modified_by) on the notes whose frontmatter has no such
 -- field.
 CREATE TABLE IF NOT EXISTS authors (

@@ -233,21 +233,45 @@ func (f fakeSecrets) Get(name string) (string, error) {
 	return "", fmt.Errorf("no secret %q", name)
 }
 
+// GetFor and CheckFor: every secret is of project p, and of no other.
+func (f fakeSecrets) GetFor(project, name string, _ time.Time) (string, error) {
+	if err := f.CheckFor(project, name); err != nil {
+		return "", err
+	}
+	return f.Get(name)
+}
+
+func (f fakeSecrets) CheckFor(project, name string) error {
+	if _, ok := f[name]; !ok || project != "p" {
+		return fmt.Errorf("the project %q has no secret %q", project, name)
+	}
+	return nil
+}
+
 func newEngine(t *testing.T, cfg Config) (*Engine, *fakeHost) {
 	t.Helper()
-	st, err := jobs.Open(filepath.Join(t.TempDir(), "jobs.db"))
+	host := newFakeHost()
+	e, _ := startEngine(t, filepath.Join(t.TempDir(), "jobs.db"), host, cfg)
+	host.types = e.Types()
+	return e, host
+}
+
+// startEngine starts an engine on the jobs database at path, and returns
+// what stops it: a test that restarts the server starts another there.
+func startEngine(t *testing.T, path string, host Host, cfg Config) (*Engine, func()) {
+	t.Helper()
+	st, err := jobs.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	runner := jobs.NewRunner(st, jobs.Options{Workers: 2, Poll: 10 * time.Millisecond, Lease: time.Minute})
-	host := newFakeHost()
 	e := New(host, runner, cfg, fakeSecrets{"or_key": "sk-test"}, nil)
-	host.types = e.Types()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() { runner.Start(ctx); close(stopped) }()
-	t.Cleanup(func() { cancel(); <-stopped; st.Close() })
-	return e, host
+	stop := sync.OnceFunc(func() { cancel(); <-stopped; st.Close() })
+	t.Cleanup(stop)
+	return e, stop
 }
 
 // moveClock sets e's clock at at and returns what moves it: the runs a

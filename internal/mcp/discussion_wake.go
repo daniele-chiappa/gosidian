@@ -20,8 +20,8 @@ import (
 // serverWriter writes as the server itself.
 var serverWriter = discussionWriter{source: audit.SourceAutomation, actor: "discussion"}
 
-// discussionReader caps the messages read to weigh the limits and to give
-// a woken agent what it has not seen.
+// discussionReader caps the messages read to give a woken agent what it has
+// not seen, and to know who wrote lately.
 const discussionReader = 200
 
 // wakeDiscussion starts the pipelines of the roles m wakes, or pauses d at
@@ -35,11 +35,14 @@ func (s *Server) wakeDiscussion(ctx context.Context, d discussionView, author di
 	if len(roles) == 0 {
 		return w
 	}
-	msgs, _, err := s.discussionMessages(d.spec.Messages.Folder, "", discussionReader)
+	days, err := s.discussionDays(d.spec.Messages.Folder)
 	if err != nil {
 		slog.Warn("discussion: reading the messages to wake", "discussion", d.spec.Path, "err", err)
 		return w
 	}
+	// Enough of them to see max_turns in a row, and all of today's, which
+	// per_agent counts.
+	msgs := s.lastDays(d.spec.Messages.Folder, days, d.spec.Limits.MaxTurns)
 	team, err := s.discussionTeam(d.spec.Team)
 	if err != nil {
 		return w
@@ -109,7 +112,7 @@ func (s *Server) pauseDiscussion(ctx context.Context, d discussionView, reason, 
 	now := time.Now()
 	sys := discussion.Message{ID: discussion.NewID(now), At: now, Author: "gosidian", System: true, Level: discussion.LevelOwner,
 		Priority: discussion.PriorityHigh, Text: text}
-	if err := s.appendDiscussion(ctx, serverWriter, d, sys); err != nil {
+	if err := s.appendDiscussion(ctx, serverWriter, d, &sys); err != nil {
 		slog.Warn("discussion: the message of a pause", "discussion", d.spec.Path, "err", err)
 	}
 	owner := discussion.Author{Name: "gosidian", Level: discussion.LevelOwner}

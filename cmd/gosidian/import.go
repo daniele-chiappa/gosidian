@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -22,7 +23,7 @@ func runImportCmd(args []string) {
 	from := fset.String("from", "", "source vault directory")
 	to := fset.String("to", "", "destination gosidian vault directory")
 	overwrite := fset.Bool("overwrite", false, "replace destination files when they already exist")
-	_ = fset.Parse(args)
+	parseArgs(fset, args, 0)
 
 	if *from == "" || *to == "" {
 		log.Fatal("--from and --to are required")
@@ -46,8 +47,12 @@ func runImportCmd(args []string) {
 		log.Fatalf("create destination: %v", err)
 	}
 
-	copied, skipped := importDir(src, dst, *overwrite)
-	fmt.Printf("Imported %d files (skipped %d).\n", copied, skipped)
+	copied, skipped, left := importDir(src, dst, *overwrite)
+	fmt.Printf("Imported %d files (skipped %d already there, %d not copied).\n", copied, skipped, left)
+	if left > 0 {
+		fmt.Fprintln(os.Stderr, "import-vault: the import is not whole: what it did not copy is named above")
+		os.Exit(1)
+	}
 	fmt.Println("Now run `gosidian --vault " + dst + "` to start serving the new vault.")
 }
 
@@ -82,12 +87,19 @@ func separateDirs(src, dst string) error {
 	return nil
 }
 
-func importDir(src, dst string, overwrite bool) (copied, skipped int) {
+// importDir copies src into dst and counts the files copied, those skipped
+// because dst has them, and what it left out: a link, a pipe, a file or a
+// folder it could not read or write, each named on standard error. The
+// hidden folders and files at the top of src are not counted: they are
+// another program's settings, not the vault's.
+func importDir(src, dst string, overwrite bool) (copied, skipped, left int) {
 	_ = filepath.WalkDir(src, func(path string, d iofs.DirEntry, err error) error {
+		rel, _ := filepath.Rel(src, path)
 		if err != nil {
+			fmt.Fprintf(os.Stderr, "read %s: %v\n", rel, err)
+			left++
 			return nil
 		}
-		rel, _ := filepath.Rel(src, path)
 		if rel == "." {
 			return nil
 		}
@@ -101,13 +113,24 @@ func importDir(src, dst string, overwrite bool) (copied, skipped int) {
 		}
 		target := filepath.Join(dst, rel)
 		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
+			// Returned, the error would end the whole walk.
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				fmt.Fprintf(os.Stderr, "copy %s: %v\n", rel, err)
+				left++
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		// A link is not followed: copying what it points to put files from
 		// outside the source into the vault (S5-13).
 		if d.Type()&iofs.ModeSymlink != 0 {
 			fmt.Fprintf(os.Stderr, "skip %s: a symbolic link\n", rel)
-			skipped++
+			left++
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			fmt.Fprintf(os.Stderr, "skip %s: not a file\n", rel) // a pipe would block
+			left++
 			return nil
 		}
 		if _, err := os.Stat(target); err == nil && !overwrite {
@@ -116,14 +139,17 @@ func importDir(src, dst string, overwrite bool) (copied, skipped int) {
 		}
 		if err := copyAttachment(path, target); err != nil {
 			fmt.Fprintf(os.Stderr, "copy %s: %v\n", rel, err)
+			left++
 			return nil
 		}
 		copied++
 		return nil
 	})
-	return copied, skipped
+	return copied, skipped, left
 }
 
+// copyAttachment copies the file src to dst. A copy that fails leaves no
+// dst: half a file would be taken for the whole one by the next import.
 func copyAttachment(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -137,7 +163,10 @@ func copyAttachment(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer out.Close()
 	_, err = io.Copy(out, in)
-	return err
+	if err := errors.Join(err, out.Close()); err != nil {
+		_ = os.Remove(dst)
+		return err
+	}
+	return nil
 }

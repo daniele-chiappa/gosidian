@@ -121,7 +121,7 @@ func TestVault_RenameProjectRewriting(t *testing.T) {
 	if s := read("c/link.md"); s != "See [[old/x]]." {
 		t.Errorf("c/link.md, not given, = %q", s)
 	}
-	backs, err := idx.Backlinks("new/x.md")
+	backs, err := idx.Backlinks("new/x.md", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestVault_RenameProjectRewriting(t *testing.T) {
 	if !slices.Equal(from, []string{"b/link.md"}) {
 		t.Errorf("backlinks of new/x.md = %q, want b/link.md", from)
 	}
-	if backs, _ := idx.Backlinks("new/y.md"); len(backs) != 1 || backs[0].Path != "new/x.md" {
+	if backs, _ := idx.Backlinks("new/y.md", nil); len(backs) != 1 || backs[0].Path != "new/x.md" {
 		t.Errorf("backlinks of new/y.md = %+v, want new/x.md", backs)
 	}
 }

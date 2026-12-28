@@ -32,6 +32,7 @@ type fakeEngine struct {
 	parts  map[string][]byte
 	saved  []byte
 	gone   bool // every session is over
+	empty  bool // engine_get gives nothing, and no end
 	active map[string]bool
 }
 
@@ -131,6 +132,9 @@ func (e *fakeEngine) answer(tool string, req mcplib.CallToolRequest) *mcplib.Cal
 		e.note("save")
 		return out(map[string]any{"bytes": len(e.saved)})
 	case "engine_get":
+		if e.empty {
+			return out(map[string]any{"data": "", "eof": false})
+		}
 		off, n := req.GetInt("offset", 0), req.GetInt("length", 0)
 		end := min(off+n, len(e.saved))
 		return out(map[string]any{"data": base64.StdEncoding.EncodeToString(e.saved[off:end]), "eof": end == len(e.saved)})
@@ -631,6 +635,22 @@ func TestLayoutSave_RefusesAPackageThatDoesNotRead(t *testing.T) {
 	after, _ := s.vault.Load("p/libro.md")
 	if string(before.Content) != string(after.Content) {
 		t.Fatal("the note changed")
+	}
+}
+
+// An engine that gives nothing and never says the end does not keep the save
+// asking.
+func TestLayoutSave_AnEngineThatGivesNothing(t *testing.T) {
+	s, e := layoutServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	layoutNoteSetup(t, s, ctx)
+	session := openLayout(t, s, ctx, "p/libro.md")
+	e.empty = true
+	res, err := s.handleLayoutSave(ctx, call(map[string]any{"session": session}))
+	wantRefused(t, res, err, "no more of the design")
+	if ctx.Err() != nil {
+		t.Error("the save went on asking")
 	}
 }
 

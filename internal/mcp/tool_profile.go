@@ -100,12 +100,19 @@ func (s *Server) filterToolsByProfile(ctx context.Context, tools []mcp.Tool) []m
 	reader := tok != nil && !tok.HasScope(auth.ScopeWrite)
 	out := make([]mcp.Tool, 0, len(tools))
 	var layoutShown *bool
+	shown := map[pluginAccess]bool{} // the plugins' tools of a kind show together
 	for _, t := range tools {
 		if reader && writeTools[t.Name] {
 			continue
 		}
 		if pt, ok := s.pluginToolOf(t.Name); ok {
-			if s.pluginToolVisible(tok, pt) && (tok == nil || tok.AllowsTool(pt.plugin, t.Name)) {
+			kind := pluginAccess{pt.plugin, pt.access}
+			visible, asked := shown[kind]
+			if !asked {
+				visible = s.pluginToolVisible(tok, kind)
+				shown[kind] = visible
+			}
+			if visible && (tok == nil || tok.AllowsTool(pt.plugin, t.Name)) {
 				out = append(out, t)
 			}
 			continue

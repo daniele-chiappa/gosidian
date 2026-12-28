@@ -47,11 +47,25 @@ A bearer token created with `--project foo` sees only `foo/*` in every
 tool response:
 
 - `memory_list_notes()` → only `foo/` entries
-- `memory_search("x")` → results restricted to `foo/`
+- `memory_search("x")` → results restricted to `foo/`, and ranked by the
+  notes of `foo/` alone: how many notes have a word, which decides its
+  weight, is not counted on the others. The web UI does the same for an
+  account
 - a wiki-link to a note of another project → as one to a note that is not
   there, in `memory_outlinks`, in `memory_lint` and in the bootstrap's
   count of broken links; a note of a public project, or of the
   [global project](global-projects.md), is named as before
+- a wiki-link by name that a note of another project answers first → the
+  next note that answers it, among those the token may learn of; so in
+  backlinks, hubs, paths, the graph, the conditions on links of
+  `memory_query` and of views, the orphan notes of `memory_lint`, and the
+  backlinks that `memory_search` counts and weighs. The answer is the same
+  whether the other note is there or not. The web UI does the same for an
+  account
+- `memory_rename_note` and `memory_move_note` → write the new path in
+  place of the new name in the links from another project, and in those
+  with a folder (`[[sub/x]]`): there a note the token does not see could
+  answer the name, and the token is not told
 - `memory_search("x", projects=["bar"])` → silently returns an empty
   set; scope intersection, no error
 - `memory_create(path="bar/new.md", …)` → rejected with a scope

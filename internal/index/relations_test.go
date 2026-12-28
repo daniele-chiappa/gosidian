@@ -23,7 +23,7 @@ func seedRelations(t *testing.T) *Index {
 
 func TestRelations_BacklinksAndOutlinks(t *testing.T) {
 	idx := seedRelations(t)
-	bl, err := idx.Backlinks("p/docs/BUG-1.md")
+	bl, err := idx.Backlinks("p/docs/BUG-1.md", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestRelations_BacklinksAndOutlinks(t *testing.T) {
 	if err := idx.Delete("p/docs/BUG-1.md"); err != nil {
 		t.Fatal(err)
 	}
-	if bl, _ := idx.Backlinks("p/docs/BUG-1.md"); len(bl) != 0 {
+	if bl, _ := idx.Backlinks("p/docs/BUG-1.md", nil); len(bl) != 0 {
 		t.Errorf("backlinks of a deleted note: %v", bl)
 	}
 }
@@ -138,7 +138,7 @@ func TestOpen_MigratesV3Index(t *testing.T) {
 func TestBacklinks_FieldWithAComma(t *testing.T) {
 	idx := seedRelations(t)
 	upsert(t, idx, "p/plans/r5.md", "r5", "---\ntitle: r5\n\"see, also\": \"[[p/docs/BUG-1]]\"\n---\n")
-	bl, err := idx.Backlinks("p/docs/BUG-1.md")
+	bl, err := idx.Backlinks("p/docs/BUG-1.md", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

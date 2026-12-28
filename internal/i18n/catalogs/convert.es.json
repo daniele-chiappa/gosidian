@@ -1,0 +1,32 @@
+{
+  "convert": {
+    "kind": "Documento",
+    "intro": "Un PDF con texto, un documento de Word, Excel o PowerPoint se convierte en una nota en markdown, en este navegador. No se envía a ninguna parte hasta que crees la nota.",
+    "file_label": "Documento",
+    "stop": "Detener",
+    "loading": "Cargando el conversor…",
+    "converting": "Convirtiendo {name}…",
+    "facts": {
+      "pages": "{n} página | {n} páginas",
+      "tables": "{n} tabla | {n} tablas",
+      "pictures": "{n} imagen | {n} imágenes"
+    },
+    "preview": "Texto de la nota",
+    "preview_cut": "Aquí solo se ve el principio.",
+    "keep": "Conservar el documento como adjunto, enlazado desde la nota",
+    "keep_hint": "Si una pipeline del proyecto convierte los documentos que llegan, hará otra nota de este.",
+    "pdf_hint": "De un PDF aquí solo se lee el texto: no se reconocen los títulos, las tablas ni las imágenes. Para conservarlos, súbelo y conviértelo en el servidor.",
+    "thin": "La página {pages} no tiene texto que leer y queda fuera: puede ser un escaneo, que la conversión del servidor lee. | Las páginas {pages} no tienen texto que leer y quedan fuera: pueden ser escaneos, que la conversión del servidor lee.",
+    "missing": "{n} imagen no se pudo conservar, por su formato. | {n} imágenes no se pudieron conservar, por su formato.",
+    "too_long": "La nota superaría 1 MiB, lo máximo que la interfaz web puede escribir. Sube el documento y conviértelo en el servidor.",
+    "no_answer": "La página del conversor no responde. Puede que el plugin esté apagado, o que este navegador no llegue a él.",
+    "failed": {
+      "no_text": "Este documento no tiene texto que leer: es un escaneo, o está hecho de imágenes. Súbelo y conviértelo en el servidor, que lee el texto de las imágenes.",
+      "too_large": "El documento supera {limit}, lo máximo que convierte este navegador. Súbelo y conviértelo en el servidor.",
+      "timeout": "La conversión superó {limit} segundos y se detuvo. Sube el documento y conviértelo en el servidor.",
+      "unsupported": "Aquí solo se convierten documentos PDF, Word (docx), Excel (xlsx) y PowerPoint (pptx).",
+      "locked": "El documento está protegido con contraseña.",
+      "unreadable": "No se pudo convertir el documento en este navegador."
+    }
+  }
+}

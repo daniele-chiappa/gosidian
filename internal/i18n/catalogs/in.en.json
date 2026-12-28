@@ -1,0 +1,10 @@
+{
+  "in": {
+    "unread": {
+      "file": "The server cannot read it: {reason}. It tries again at every check; meanwhile its batch goes on without it.",
+      "folder": "The server cannot open this folder: {reason}. It tries again at every check; meanwhile the files that arrive in it are not seen.",
+      "denied": "permission denied",
+      "disk": "the disk gave a read error"
+    }
+  }
+}

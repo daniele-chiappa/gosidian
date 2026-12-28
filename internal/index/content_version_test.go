@@ -167,7 +167,7 @@ func TestDiagramLinks(t *testing.T) {
 	if len(out) != 1 || out[0].Target != "p/plan" || out[0].TargetPath != "p/plan.md" {
 		t.Fatalf("outlinks = %+v", out)
 	}
-	back, err := idx.Backlinks("p/plan.md")
+	back, err := idx.Backlinks("p/plan.md", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,7 +16,7 @@
 [[IgnoredVulns]]
 id = "GHSA-mp7h-j8pr-w35w"
 ignoreUntil = 2027-03-01
-reason = "vue-i18n 11.4.14 fixed it and the web UI has 11.4.19; osv-scanner matches it only through the open-ended range OSV gives to 7.x and 8.x. The web UI also merges messages only under the codes of its own catalogues."
+reason = "vue-i18n 11.4.14 fixed it and the web UI has 11.4.22; osv-scanner matches it only through the open-ended range OSV gives to 7.x and 8.x. The web UI also merges messages only under the codes of its own catalogues."
 
 # DOMPurify 3.4.17 in plancia's diagrams/package-lock.json, through mermaid.
 [[IgnoredVulns]]

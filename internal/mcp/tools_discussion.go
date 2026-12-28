@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -12,7 +13,6 @@ import (
 
 	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/gosidian/gosidian/internal/discussion"
-	"github.com/gosidian/gosidian/internal/pipeline"
 	"github.com/gosidian/gosidian/internal/webauth"
 )
 
@@ -93,11 +93,20 @@ func (s *Server) handleDiscussion(ctx context.Context, req mcp.CallToolRequest) 
 	if errRes := s.checkWriteLimits(ctx, wtok, len(req.GetString("text", ""))); errRes != nil {
 		return errRes, nil
 	}
+	// A decision and a closing write the discussion's note too.
+	if cmd, ok, _ := discussion.ParseCommand(req.GetString("text", "")); action == "post" && ok && cmd.Kind != discussion.CmdTask {
+		if _, errRes := s.authorizeWrite(ctx, d.spec.Path); errRes != nil {
+			return errRes, nil
+		}
+	}
 	as := strings.TrimSpace(req.GetString("as", ""))
-	if forced := s.runRole(wtok); forced != "" {
-		// The agent of a discussion's run speaks as its role, whatever it
+	switch role, err := s.runRole(wtok, d.spec.Team); {
+	case err != nil:
+		return mcp.NewToolResultError(err.Error()), nil
+	case role != "":
+		// The agent of a team's run speaks as its role, whatever it
 		// names.
-		as = forced
+		as = role
 	}
 	author, errRes := s.discussionAuthor(d, wtok, as)
 	if errRes != nil {
@@ -137,8 +146,6 @@ func roleNames(r discussion.Roster) []string {
 	return out
 }
 
-// runRole is the role a run token speaks as in a discussion: the role its
-// run was started for by a discussion, "" for another token.
 // discussionAuthor is who a token speaks as in d: the role as names, or
 // the person of the token's account (as its name, or nothing in a
 // discussion without a team), the token stamped beside them.
@@ -182,19 +189,35 @@ func (s *Server) accountOf(tok *auth.Token) (string, bool) {
 	return "", false
 }
 
-func (s *Server) runRole(tok *auth.Token) string {
+// runRole is the role a run token speaks as in a discussion of team: the
+// one a discussion woke, or the task's. "" for another token, and for the
+// run of no team's; an error for a run of another team.
+func (s *Server) runRole(tok *auth.Token, team string) (string, error) {
 	if tok == nil || tok.Kind != auth.KindRun || tok.RunID == "" || s.pipelines == nil {
-		return ""
+		return "", nil
 	}
 	run, err := s.pipelines.Runner().Store().Run(tok.RunID)
-	if err != nil || run.Trigger != pipeline.TriggerDiscussion {
-		return ""
+	if err != nil {
+		return "", fmt.Errorf("the run of this token: %w", err)
+	}
+	if run.Team == "" {
+		return "", nil
+	}
+	if run.Team != team {
+		return "", fmt.Errorf("this token is of a run of the team %s: it does not speak in a discussion of another", run.Team)
+	}
+	if run.Task != "" {
+		t, _, err := s.fleetRead(run.Task)
+		if err != nil {
+			return "", fmt.Errorf("the task of this token's run: %w", err)
+		}
+		return t.Assignee, nil
 	}
 	var in struct {
 		Role string `json:"role"`
 	}
-	if json.Unmarshal(run.Input, &in) != nil {
-		return ""
+	if json.Unmarshal(run.Input, &in) != nil || in.Role == "" {
+		return "", errors.New("this token is of a run of the team without a role: it does not speak for one")
 	}
-	return in.Role
+	return in.Role, nil
 }

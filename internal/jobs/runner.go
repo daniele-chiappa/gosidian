@@ -36,8 +36,13 @@ type Executor interface {
 	// steps are queued or running, waiting while only waits are left,
 	// and, once every step ended, done, or failed if one failed.
 	Next(run Run, steps []Step) ([]StepChange, *RunChange)
-	// Ended is told that the run reached an end state.
-	Ended(run Run, steps []Step)
+	// Crashed is how a try ends that the server went down with, too many
+	// times for the step to run again as if nothing happened: Failed with
+	// err, or Queued when the step has tries left.
+	Crashed(run Run, step Step, err error) Outcome
+	// Ended is told that the run reached an end state: end does the parts
+	// of what that asks, those not done when a stop cut it short.
+	Ended(run Run, steps []Step, end *Ending)
 }
 
 // Options tunes a Runner.
@@ -75,6 +80,7 @@ type Runner struct {
 	execs    map[string]Executor
 	running  map[string]map[string]context.CancelFunc // run → step → cancel
 	runLocks map[string]*sync.Mutex
+	telling  map[string]bool // the runs whose end is being told (ended)
 }
 
 // NewRunner is a runner on store.
@@ -101,6 +107,7 @@ func NewRunner(store *Store, opts Options) *Runner {
 		execs:    map[string]Executor{},
 		running:  map[string]map[string]context.CancelFunc{},
 		runLocks: map[string]*sync.Mutex{},
+		telling:  map[string]bool{},
 	}
 	if g := opts.Gate; g != nil {
 		// A place freed by a call outside the runner lets a queued step go.
@@ -137,12 +144,15 @@ func (r *Runner) Register(kind string, e Executor) {
 	r.execs[kind] = e
 }
 
+// errNoExecutor: the runs of a kind that is off in this process.
+var errNoExecutor = errors.New("jobs: no executor for kind")
+
 func (r *Runner) executor(kind string) (Executor, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	e, ok := r.execs[kind]
 	if !ok {
-		return nil, fmt.Errorf("jobs: no executor for kind %q", kind)
+		return nil, fmt.Errorf("%w %q", errNoExecutor, kind)
 	}
 	return e, nil
 }
@@ -312,28 +322,39 @@ func (r *Runner) CancelFor(runID, reason string) error {
 }
 
 // advance asks the run's executor what comes after the run's current
-// state, and applies it.
+// state, and applies it; when the run ended, it tells the executor.
 func (r *Runner) advance(runID string) error {
+	ended, err := r.next(runID)
+	if ended {
+		r.ended(runID)
+	}
+	return err
+}
+
+// next is advance without telling the executor that the run ended, which
+// the caller does when ended is true: the end of a run may take long (its
+// callback).
+func (r *Runner) next(runID string) (ended bool, err error) {
 	l := r.runLock(runID)
 	l.Lock()
 	run, err := r.store.Run(runID)
 	if err != nil {
 		l.Unlock()
-		return err
+		return false, err
 	}
 	if run.Status.Terminal() {
 		l.Unlock()
-		return nil
+		return false, nil
 	}
 	e, err := r.executor(run.Kind)
 	if err != nil {
 		l.Unlock()
-		return err
+		return false, err
 	}
 	steps, err := r.store.Steps(runID)
 	if err != nil {
 		l.Unlock()
-		return err
+		return false, err
 	}
 	changes, rc := e.Next(run, steps)
 	now := r.opts.Now()
@@ -357,13 +378,10 @@ func (r *Runner) advance(runID string) error {
 	err = r.store.apply(runID, changes, rc)
 	l.Unlock()
 	if err != nil {
-		return err
+		return false, err
 	}
 	r.changed(runID)
-	if rc != nil && rc.Status.Terminal() {
-		r.ended(runID)
-	}
-	return nil
+	return rc != nil && rc.Status.Terminal(), nil
 }
 
 // applied is steps with changes applied, as the store will have them.
@@ -425,35 +443,61 @@ func derive(run Run, steps []Step, now time.Time) *RunChange {
 	}
 }
 
-func (r *Runner) ended(runID string) {
-	defer r.forgetRun(runID)
-	run, err := r.store.Run(runID)
-	if err != nil {
-		return
-	}
-	e, err := r.executor(run.Kind)
-	if err != nil {
-		return
-	}
-	steps, err := r.store.Steps(runID)
-	if err != nil {
-		return
-	}
-	e.Ended(run, steps)
-}
-
 // Start runs the queue until ctx ends. It first puts back the steps a
-// previous process left running.
+// previous process left running, goes on with the runs it left between two
+// writes, and tells the ends it did not finish telling.
 func (r *Runner) Start(ctx context.Context) {
-	if n, err := r.store.recoverRunning(r.opts.Now()); err != nil {
+	n, crashed, err := r.store.takeOver(r.opts.Now())
+	if err != nil {
 		r.opts.Logger.Error("jobs: recovering the steps left running", "err", err)
 	} else if n > 0 {
 		r.opts.Logger.Info("jobs: steps left running by the last process queued again", "steps", n)
+	}
+	for _, st := range crashed {
+		if err := r.crashed(st); err != nil {
+			r.opts.Logger.Error("jobs: ending a step the server went down with", "run", st.RunID, "step", st.Name, "err", err)
+		}
 	}
 	slots := make(chan struct{}, r.opts.Workers)
 	islots := make(chan struct{}, max(r.opts.InteractiveWorkers, 0))
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	// Said at once, not when the steps ended: whoever stops the server may
+	// kill it before they do.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-ctx.Done()
+		if err := r.store.stopping(); err != nil {
+			r.opts.Logger.Error("jobs: saving that the server stops", "err", err)
+		}
+	}()
+	// The ends of the runs this goroutine ended go on beside it: what the
+	// executor does then (a callback to a service that does not answer)
+	// must not hold the queue.
+	endAll := func(ids []string) {
+		if len(ids) == 0 {
+			return
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for _, id := range ids {
+				r.ended(id)
+			}
+		}()
+	}
+	untold, err := r.store.Untold()
+	if err != nil {
+		r.opts.Logger.Error("jobs: reading the runs whose end is not told", "err", err)
+	} else if len(untold) > 0 {
+		r.opts.Logger.Info("jobs: telling the end of runs the last process did not", "runs", len(untold))
+	}
+	ids := make([]string, 0, len(untold))
+	for _, run := range untold {
+		ids = append(ids, run.ID)
+	}
+	endAll(append(ids, r.goOn()...))
 	launch := func(steps []Step, slots chan struct{}) {
 		for _, st := range steps {
 			slots <- struct{}{}
@@ -471,7 +515,7 @@ func (r *Runner) Start(ctx context.Context) {
 	lastPrune := time.Time{}
 	for {
 		now := r.opts.Now()
-		r.expireWaits(now)
+		endAll(r.expireWaits(now))
 		if r.opts.Retention > 0 && now.Sub(lastPrune) > time.Hour {
 			lastPrune = now
 			if n, err := r.store.Prune(now.Add(-r.opts.Retention)); err != nil {
@@ -505,31 +549,106 @@ func (r *Runner) Start(ctx context.Context) {
 	}
 }
 
-func (r *Runner) expireWaits(now time.Time) {
+// goOn asks what comes next for the runs a previous process left between
+// two writes: a step ended, or a run stored, and what follows not queued
+// yet. Without it nothing would ever move them. It returns the runs that
+// ended so.
+func (r *Runner) goOn() (ended []string) {
+	ids, err := r.store.unsettled()
+	if err != nil {
+		r.opts.Logger.Error("jobs: reading the runs to go on with", "err", err)
+		return nil
+	}
+	for _, id := range ids {
+		end, err := r.next(id)
+		if err != nil && !errors.Is(err, errNoExecutor) {
+			r.opts.Logger.Error("jobs: going on with a run", "run", id, "err", err)
+		}
+		if end {
+			ended = append(ended, id)
+		}
+	}
+	return ended
+}
+
+// crashed ends the try of a step the server went down with crashLimit times
+// or more; goOn then moves its run.
+func (r *Runner) crashed(st Step) error {
+	run, err := r.store.Run(st.RunID)
+	if err != nil {
+		return err
+	}
+	why := fmt.Errorf("the server went down %d times while this step ran", st.Crashes)
+	r.opts.Logger.Error("jobs: a step's try failed", "run", st.RunID, "step", st.Name, "err", why)
+	out := Outcome{Status: Failed, Error: why.Error()}
+	if e, err := r.executor(run.Kind); err == nil {
+		out = e.Crashed(run, st, why)
+	}
+	return r.save(st, out)
+}
+
+// expireWaits fails the waiting steps whose time is up, and returns the
+// runs that ended so.
+func (r *Runner) expireWaits(now time.Time) (ended []string) {
 	steps, err := r.store.expiredWaits(now)
 	if err != nil {
 		r.opts.Logger.Error("jobs: reading the waits", "err", err)
-		return
+		return nil
 	}
 	for _, st := range steps {
 		l := r.runLock(st.RunID)
 		l.Lock()
 		err := r.store.apply(st.RunID, []StepChange{{Name: st.Name, Status: Failed, Error: "no call resumed it before " + st.WaitUntil.Format(time.RFC3339), Finished: now}}, nil)
 		l.Unlock()
+		end := false
 		if err == nil {
-			err = r.advance(st.RunID)
+			end, err = r.next(st.RunID)
 		}
 		if err != nil {
 			r.opts.Logger.Error("jobs: ending an expired wait", "run", st.RunID, "step", st.Name, "err", err)
+		}
+		if end {
+			ended = append(ended, st.RunID)
+		}
+	}
+	return ended
+}
+
+func (r *Runner) register(st Step, cancel context.CancelFunc) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.running[st.RunID] == nil {
+		r.running[st.RunID] = map[string]context.CancelFunc{}
+	}
+	r.running[st.RunID][st.Name] = cancel
+}
+
+func (r *Runner) unregister(st Step) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if m := r.running[st.RunID]; m != nil {
+		delete(m, st.Name)
+		if len(m) == 0 {
+			delete(r.running, st.RunID)
 		}
 	}
 }
 
 func (r *Runner) runStep(ctx context.Context, st Step) {
 	log := r.opts.Logger.With("run", st.RunID, "step", st.Name, "attempt", st.Attempt)
+	// Registered before the run is read: a cancel either ends this context
+	// or is what the run says below.
+	sctx, cancel := context.WithDeadline(ctx, st.LeaseUntil)
+	r.register(st, cancel)
+	unregister := sync.OnceFunc(func() { cancel(); r.unregister(st) })
+	defer unregister()
 	run, err := r.store.Run(st.RunID)
 	if err != nil {
 		log.Error("jobs: loading the run", "err", err)
+		return
+	}
+	if run.Status.Terminal() {
+		// Canceled since the claim took the step.
 		return
 	}
 	e, err := r.executor(run.Kind)
@@ -543,26 +662,25 @@ func (r *Runner) runStep(ctx context.Context, st Step) {
 		log.Error("jobs: loading the steps", "err", err)
 		return
 	}
-	sctx, cancel := context.WithDeadline(ctx, st.LeaseUntil)
-	r.mu.Lock()
-	if r.running[st.RunID] == nil {
-		r.running[st.RunID] = map[string]context.CancelFunc{}
-	}
-	r.running[st.RunID][st.Name] = cancel
-	r.mu.Unlock()
 	r.changed(st.RunID)
 	out := r.safeStep(sctx, e, run, st, steps)
-	cancel()
-	r.mu.Lock()
-	if m := r.running[st.RunID]; m != nil {
-		delete(m, st.Name)
-	}
-	r.mu.Unlock()
+	unregister()
 	if ctx.Err() != nil && out.Status != Done {
 		// The server is stopping: leave the step running, the next
-		// process takes it back when its lease passes.
+		// process takes it back at its start.
 		return
 	}
+	err = r.save(st, out)
+	if err == nil {
+		err = r.advance(st.RunID)
+	}
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		log.Error("jobs: saving the step", "err", err)
+	}
+}
+
+// save writes how a try of a step ended.
+func (r *Runner) save(st Step, out Outcome) error {
 	now := r.opts.Now()
 	c := StepChange{Name: st.Name, Status: out.Status, Output: out.Output, Error: out.Error}
 	switch out.Status {
@@ -577,14 +695,8 @@ func (r *Runner) runStep(ctx context.Context, st Step) {
 	}
 	l := r.runLock(st.RunID)
 	l.Lock()
-	err = r.store.apply(st.RunID, []StepChange{c}, nil)
-	l.Unlock()
-	if err == nil {
-		err = r.advance(st.RunID)
-	}
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		log.Error("jobs: saving the step", "err", err)
-	}
+	defer l.Unlock()
+	return r.store.apply(st.RunID, []StepChange{c}, nil)
 }
 
 // safeStep runs a step, turning a panic into a failure.

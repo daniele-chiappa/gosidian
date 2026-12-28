@@ -5,6 +5,7 @@ import (
 
 	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/gosidian/gosidian/internal/authz"
+	"github.com/gosidian/gosidian/internal/index"
 	"github.com/gosidian/gosidian/internal/webauth"
 )
 
@@ -78,6 +79,16 @@ func (r *Router) visibleFn(p authz.Principal) func(path string) bool {
 		}
 		return ok
 	}
+}
+
+// readerView is the vault as p sees it, for the answers that follow links
+// (BUG-183): nil for the owner. For one request, as visibleFn.
+func (r *Router) readerView(p authz.Principal) *index.View {
+	if r.seesAllProjects(p) {
+		return nil
+	}
+	visible := r.visibleFn(p)
+	return &index.View{Reads: visible, Knows: visible}
 }
 
 // accountUser is the session's own account, for a route that manages it:

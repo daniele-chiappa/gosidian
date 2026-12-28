@@ -16,8 +16,12 @@ func (s *Server) noteChatProblems(ctx context.Context, rel string, content []byt
 	if !strings.HasSuffix(strings.ToLower(rel), ".md") {
 		return
 	}
-	_, problems, ok := chatbot.FromNote(rel, content)
-	if !ok || len(problems) == 0 {
+	spec, problems, ok := chatbot.FromNote(rel, content)
+	if !ok {
+		return
+	}
+	if len(problems) == 0 {
+		s.noteChatSecrets(ctx, rel, spec)
 		return
 	}
 	msgs := make([]string, 0, len(problems))
@@ -27,4 +31,15 @@ func (s *Server) noteChatProblems(ctx context.Context, rel string, content []byt
 	addCallNote(ctx, fmt.Sprintf(
 		"%s: the ```chat block does not read as a bot (%s). The note is saved as written; fix the block with memory_edit (fields: name, plugin, pipeline, title, welcome, scopes, access, sources, conversations, limits; docs/chat.md).",
 		rel, strings.Join(msgs, "; ")))
+}
+
+// noteChatSecrets leaves a note for the secrets the bot of the note at rel
+// names and its project does not have: it would not be configured.
+func (s *Server) noteChatSecrets(ctx context.Context, rel string, spec chatbot.Spec) {
+	if s.pipelines == nil {
+		return
+	}
+	for _, p := range spec.SecretProblems(func(name string) error { return s.pipelines.CheckSecret(topLevelProject(rel), name) }) {
+		addCallNote(ctx, fmt.Sprintf("%s: the bot will not be configured: %s. The note is saved as written.", rel, p.Msg))
+	}
 }

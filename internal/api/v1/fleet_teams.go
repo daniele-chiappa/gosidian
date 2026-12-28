@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gosidian/gosidian/internal/authz"
@@ -135,15 +136,9 @@ func (r *Router) handleFleetTeam(w http.ResponseWriter, req *http.Request) {
 		WriteError(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed")
 		return
 	}
-	rel := strings.TrimPrefix(req.URL.Path, "/api/v1/fleet/teams/")
-	clean, err := r.deps.Vault.Rel(rel)
-	if err != nil || rel == "" || path.Ext(clean) != ".md" {
-		WriteError(w, http.StatusBadRequest, CodeValidationFormat, "invalid path: a team is a markdown note")
-		return
-	}
 	p := principalFromContext(req)
-	if !r.canSee(p, clean) {
-		WriteError(w, http.StatusNotFound, CodeNotFound, "note not found")
+	clean, ok := r.teamPath(w, req, p)
+	if !ok {
 		return
 	}
 	note, err := r.deps.Vault.Load(clean)
@@ -152,11 +147,27 @@ func (r *Router) handleFleetTeam(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	eng := r.officeEngine()
-	out := r.officeView(clean, note, eng, r.deps.Vault.Load)
-	r.officeRooms(&out, p, eng, r.deps.Vault.Load)
+	tasks := r.projectTasks(projectOf(clean))
+	out := r.officeView(clean, note, eng, r.deps.Vault.Load, tasks)
+	r.officeRooms(&out, p, eng, r.deps.Vault.Load, tasks)
 	out.ETag = note.ETag()
 	out.Editable = p.CanWrite() && r.canWriteProject(p, projectOf(clean))
 	writeJSON(w, http.StatusOK, out)
+}
+
+// teamPath is the note of a team a request names; false, answered, when it
+// is no markdown note p may read.
+func (r *Router) teamPath(w http.ResponseWriter, req *http.Request, p authz.Principal) (string, bool) {
+	clean, err := r.deps.Vault.Rel(strings.TrimPrefix(req.URL.Path, "/api/v1/fleet/teams/"))
+	if err != nil || path.Ext(clean) != ".md" {
+		WriteError(w, http.StatusBadRequest, CodeValidationFormat, "invalid path: a team is a markdown note")
+		return "", false
+	}
+	if !r.canSee(p, clean) {
+		WriteError(w, http.StatusNotFound, CodeNotFound, "note not found")
+		return "", false
+	}
+	return clean, true
 }
 
 // officeEngine is the pipeline engine while the pipelines are on: a nil
@@ -170,14 +181,14 @@ func (r *Router) officeEngine() officeEngine {
 
 // officeRooms adds to out its team's rooms (IMP-233), each as the map
 // draws a team, for whoever may read the room's note too.
-func (r *Router) officeRooms(out *officeTeam, p authz.Principal, eng officeEngine, load noteLoader) {
+func (r *Router) officeRooms(out *officeTeam, p authz.Principal, eng officeEngine, load noteLoader, tasks tasksOf) {
 	if out.Team == nil {
 		return
 	}
 	for _, room := range out.Team.Rooms {
 		v := officeRoom{Name: room.Name, Path: room.Path}
 		if rn, err := load(room.Path); err == nil && r.canSee(p, room.Path) {
-			view := r.officeView(room.Path, rn, eng, load)
+			view := r.officeView(room.Path, rn, eng, load, tasks)
 			v.View = &view
 		}
 		out.Rooms = append(out.Rooms, v)
@@ -185,8 +196,8 @@ func (r *Router) officeRooms(out *officeTeam, p authz.Principal, eng officeEngin
 }
 
 // officeView is the team of the note at clean, note's content, as the map
-// draws it, its other notes read by load.
-func (r *Router) officeView(clean string, note *vault.Note, eng officeEngine, load noteLoader) officeTeam {
+// draws it, its other notes read by load and its tasks by tasks.
+func (r *Router) officeView(clean string, note *vault.Note, eng officeEngine, load noteLoader, tasks tasksOf) officeTeam {
 	out := officeTeam{Path: clean, Title: note.DisplayTitle(), Problems: []fleet.Problem{},
 		Pipelines: eng != nil, Roles: map[string]*officeRole{}, Now: time.Now()}
 	if eng != nil {
@@ -218,7 +229,7 @@ func (r *Router) officeView(clean string, note *vault.Note, eng officeEngine, lo
 		return out
 	}
 	out.Team = &team
-	r.officeState(&out, team, eng, load)
+	r.officeState(&out, team, eng, load, tasks)
 	own := fleet.RoleFields(b.Src)
 	for name, or := range out.Roles {
 		if or.Fields = own[name]; or.Fields == nil {
@@ -306,9 +317,8 @@ func officeSubAgents(or *officeRole, team fleet.Team, ro fleet.Role, eng officeE
 }
 
 // officeState fills the roles of out: each one's agent, open tasks, state
-// and spend, from the tasks of the team's project and eng, nil while the
-// pipelines are off.
-func (r *Router) officeState(out *officeTeam, team fleet.Team, eng officeEngine, load noteLoader) {
+// and spend, from the team's tasks and eng, nil while the pipelines are off.
+func (r *Router) officeState(out *officeTeam, team fleet.Team, eng officeEngine, load noteLoader, tasks tasksOf) {
 	project := team.Project()
 	for _, ro := range team.Roles {
 		or := &officeRole{State: roleIdle, Notes: []officeNote{}, Tasks: []officeTask{}, modified: map[string]time.Time{}}
@@ -335,7 +345,7 @@ func (r *Router) officeState(out *officeTeam, team fleet.Team, eng officeEngine,
 		if r.deps.Plugins != nil {
 			for _, tl := range ro.Tools {
 				plugin, _, _ := strings.Cut(tl, "_")
-				if !slices.Contains(r.deps.Plugins.ExposedIn(plugin), project) {
+				if !r.pluginExposed(plugin, project) {
 					or.Unexposed = append(or.Unexposed, tl)
 				}
 			}
@@ -351,7 +361,8 @@ func (r *Router) officeState(out *officeTeam, team fleet.Team, eng officeEngine,
 		}
 		byTask, _ = eng.TeamSpendByTask(project, team.Path)
 	}
-	for _, t := range r.teamTasks(project, team.Path) {
+	spent := func(p string) bool { _, ok := byTask[p]; return ok }
+	for _, t := range tasks(team.Path, spent) {
 		or := out.Roles[t.task.Assignee]
 		if or == nil {
 			continue
@@ -422,31 +433,39 @@ type teamTask struct {
 	modified time.Time
 }
 
-// teamTasks are the tasks of team in project, with when their note changed.
-func (r *Router) teamTasks(project, team string) []teamTask {
-	if r.deps.Index == nil {
-		return nil
-	}
-	where := []index.FieldCond{{Field: "type", Op: index.OpEq, Values: []string{fleet.TaskType}}}
-	var out []teamTask
-	for offset := 0; ; offset += index.QueryMaxLimit {
-		hits, total, err := r.deps.Index.Query(index.QueryOptions{Projects: []string{project}, Where: where,
-			Sort: "path", Limit: index.QueryMaxLimit, Offset: offset})
-		if err != nil {
-			return out
+// tasksOf are the open tasks of a team, and the closed ones closed takes.
+type tasksOf func(team string, closed func(path string) bool) []teamTask
+
+// projectTasks lists the tasks of project once, at the first team asked,
+// for that team and its rooms. The note of a task the index has as closed,
+// or as another team's, is not read unless asked: they are most of them.
+func (r *Router) projectTasks(project string) tasksOf {
+	list := sync.OnceValue(func() []index.QueryHit {
+		if r.deps.Index == nil {
+			return nil
 		}
-		for _, h := range hits {
+		hits, _ := r.deps.Index.QueryAll(index.QueryOptions{Projects: []string{project},
+			Where:  []index.FieldCond{{Field: "type", Op: index.OpEq, Values: []string{fleet.TaskType}}},
+			Fields: []string{fleet.KeyStatus, "team"}, Sort: "path"})
+		return hits
+	})
+	return func(team string, closed func(path string) bool) []teamTask {
+		var out []teamTask
+		for _, h := range list() {
+			if v := h.Fields["team"]; len(v) == 1 && fleet.LinkPath(strings.TrimSpace(v[0]), project) != team {
+				continue
+			}
+			if v := h.Fields[fleet.KeyStatus]; len(v) == 1 && !h.Lists[fleet.KeyStatus] && fleet.Ended(strings.TrimSpace(v[0])) && !closed(h.Path) {
+				continue
+			}
 			n, err := r.deps.Vault.Load(h.Path)
 			if err != nil {
 				continue
 			}
-			t := fleet.ReadTask(h.Path, n.Content)
-			if t.Team == team {
+			if t := fleet.ReadTask(h.Path, n.Content); t.Team == team {
 				out = append(out, teamTask{task: t, modified: n.ModTime})
 			}
 		}
-		if len(hits) == 0 || offset+len(hits) >= total {
-			return out
-		}
+		return out
 	}
 }

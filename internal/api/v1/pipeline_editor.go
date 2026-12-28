@@ -15,8 +15,9 @@ import (
 //	GET  /api/v1/pipeline-nodes  the node types, with the JSON Schemas of
 //	                             their settings and output, and the
 //	                             triggers a pipeline may declare
-//	POST /api/v1/pipeline-check  {source}: whether the server would run
-//	                             the block, and why not
+//	POST /api/v1/pipeline-check  {source, path}: whether the server would
+//	                             run the block, and why not; with path, the
+//	                             note it is for, its project's secrets too
 
 // maxPipelineSource caps the YAML a check reads.
 const maxPipelineSource = 256 << 10
@@ -52,6 +53,7 @@ func (r *Router) handlePipelineNodes(w http.ResponseWriter, req *http.Request) {
 
 type pipelineCheckRequest struct {
 	Source string `json:"source"`
+	Path   string `json:"path"`
 }
 
 func (r *Router) handlePipelineCheck(w http.ResponseWriter, req *http.Request) {
@@ -72,7 +74,17 @@ func (r *Router) handlePipelineCheck(w http.ResponseWriter, req *http.Request) {
 	if r.deps.Pipelines != nil {
 		types = r.deps.Pipelines.Types()
 	}
-	if _, err := pipeline.Parse(body.Source, types); err != nil {
+	// Without a note the caller sees, its secrets would tell of a project
+	// they do not read.
+	if body.Path != "" && !r.canSee(principalFromContext(req), body.Path) {
+		WriteError(w, http.StatusNotFound, CodeNotFound, "no such note")
+		return
+	}
+	spec, err := pipeline.Parse(body.Source, types)
+	if err == nil && body.Path != "" && r.deps.Pipelines != nil {
+		err = spec.CheckSecrets(func(name string) error { return r.deps.Pipelines.CheckSecret(projectOf(body.Path), name) })
+	}
+	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "problem": err.Error()})
 		return
 	}

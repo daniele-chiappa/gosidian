@@ -16,6 +16,7 @@ import (
 	"github.com/gosidian/gosidian/internal/attach"
 	"github.com/gosidian/gosidian/internal/clock"
 	"github.com/gosidian/gosidian/internal/frontmatter"
+	"github.com/gosidian/gosidian/internal/parser"
 )
 
 // llm.describe_media (IMP-179): the image notes of a note (those in.import
@@ -78,6 +79,9 @@ func llmDescribeMedia(ctx context.Context, env *Env, with map[string]any) (any, 
 	lister, ok := host.(Folders)
 	if !ok {
 		return nil, errors.New("this server does not list the image notes of a note")
+	}
+	if _, ok := host.(NoteUpdater); !ok {
+		return nil, errors.New("this server does not write into a note")
 	}
 	p, err := env.Engine.provider(str(with, "provider"))
 	if err != nil {
@@ -209,6 +213,8 @@ func llmDescribeMedia(ctx context.Context, env *Env, with map[string]any) (any, 
 					if len(errs) < 10 {
 						errs = append(errs, j.path+": "+err.Error())
 					}
+				case out["left"] == true:
+					skipped++
 				default:
 					described++
 				}
@@ -326,10 +332,9 @@ func (env *Env) describeMediaNote(ctx context.Context, call *Env, with map[strin
 		if ctx.Err() != nil {
 			return res, err
 		}
-		c, ferr := frontmatter.SetKeys(j.raw, []frontmatter.Field{{Key: "describe_error", Value: oneLine(err.Error(), 300)}}, nil)
-		if ferr == nil {
-			_, _ = env.Engine.host.WriteNote(env.Project, j.path, c, WriteUpsert, Actor(env.Run.Ref))
-		}
+		_, _ = env.updateMediaNote(j, func(raw []byte) ([]byte, error) {
+			return frontmatter.SetKeys(raw, []frontmatter.Field{{Key: "describe_error", Value: oneLine(err.Error(), 300)}}, nil)
+		})
 		return res, err
 	}
 	set := []frontmatter.Field{
@@ -343,14 +348,29 @@ func (env *Env) describeMediaNote(ctx context.Context, call *Env, with map[strin
 	} else {
 		unset = append(unset, "title", "label")
 	}
-	c, err := frontmatter.SetKeys(j.raw, set, unset)
-	if err != nil {
-		return res, err
+	left, err := env.updateMediaNote(j, func(raw []byte) ([]byte, error) {
+		c, err := frontmatter.SetKeys(raw, set, unset)
+		return withBody(c, description), err
+	})
+	res["left"] = left
+	return res, err
+}
+
+// updateMediaNote writes in the image note of j what build makes of it as
+// it is now: the model took its time, and what was written meanwhile stays.
+// A note that went, or got another text or another image, is left as it is.
+func (env *Env) updateMediaNote(j mediaJob, build func(raw []byte) ([]byte, error)) (left bool, err error) {
+	_, err = env.Engine.host.(NoteUpdater).UpdateNote(env.Project, j.path, func(existing []byte) ([]byte, error) {
+		media, _ := parser.ParseFrontmatterFields(parser.FrontmatterRawForPath(j.path, existing))["media"].(string)
+		if left = media != j.image || parser.BodyAfterFrontmatter(existing) != parser.BodyAfterFrontmatter(j.raw); left {
+			return nil, errors.New("the image note changed")
+		}
+		return build(existing)
+	}, Actor(env.Run.Ref))
+	if left {
+		return true, nil
 	}
-	if _, err := env.Engine.host.WriteNote(env.Project, j.path, withBody(c, description), WriteUpsert, Actor(env.Run.Ref)); err != nil {
-		return res, err
-	}
-	return res, nil
+	return false, err
 }
 
 // mediaAnswer reads a model's answer: label and description from its JSON,

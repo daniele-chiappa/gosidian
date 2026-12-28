@@ -29,6 +29,7 @@ workers = 2              # steps run at once
 step_timeout = "15m"     # the longest a step may run
 retention = "720h"       # runs kept after they end; 0 keeps them
 max_wait = "168h"        # the longest a wait.call may wait
+max_retry_after = "1h"   # the longest a service's Retry-After is honoured
 max_llm_tokens = 200000  # LLM tokens one run may use; 0: no cap
 http_allowlist = ["https://api.example.com/", "http://gpu.lan:5001/"]
 public_url = "https://vault.example.com"   # default: [oauth] issuer
@@ -54,8 +55,8 @@ token_secret = "docling-token"
 
 The environment overrides the file (see [configuration](configuration.md)):
 `GOSIDIAN_PIPELINES_ENABLED`, `_WORKERS`, `_RETENTION`, `_STEP_TIMEOUT`,
-`_MAX_WAIT`, `_MAX_LLM_TOKENS`, `_MAX_INPUT_BYTES`, `_MAX_OUTPUT_BYTES`,
-`_HTTP_ALLOWLIST` (comma-separated),
+`_MAX_WAIT`, `_MAX_RETRY_AFTER`, `_MAX_LLM_TOKENS`, `_MAX_INPUT_BYTES`,
+`_MAX_OUTPUT_BYTES`, `_HTTP_ALLOWLIST` (comma-separated),
 `_PUBLIC_URL`, `_FILES_URL`, `_TIMEZONE`, `_LLM_URL`, `_LLM_MODEL`,
 `_LLM_KEY_SECRET` or `_LLM_KEY_ENV` for one provider named `default`, and
 `_PLUGINS` (`name=url,…`). A plugin also takes variables of its own,
@@ -71,7 +72,8 @@ pipelines, and the pages and tools of the runs list only theirs. Its
 `_WORKERS` and `_RETENTION` apply to both. Secrets live in `<state-dir>/secrets.json`, each sealed with
 AES-GCM under `GOSIDIAN_SECRETS_KEY` (32 bytes in base64:
 `openssl rand -base64 32`). Without the key the nodes that need a secret
-fail and say why; the rest work.
+fail and say why; the rest work. A note uses only the secrets of its
+project ([Secrets](#secrets)).
 
 ## A pipeline note
 
@@ -120,7 +122,7 @@ why a pipeline cannot run.
 | `ingest` | a file of one of `kinds` is stored as an attachment of the project (with `folder`: a note made with it in that folder) | `file`, `name`, `stem`, `ext`, `folder`, `note`, `project` |
 | `schedule` | `every: "monday 09:00"`, `"day 18:30"`, `"hour :05"` (every hour, at five past; `"hour"` on the hour) — the automations' syntax — once per slot; a slot missed by more than 10 minutes is not run late | `slot` (its time, with the offset of the server's [time zone](configuration.md#time-zone)) |
 | `calendar` | a [reminder](calendars.md#reminders) of an event comes, of the calendar notes `calendars` names (links to notes of the project, at most 20; none: every note `type: calendar` of the project): one run per reminder, in its minute; one missed by more than 10 minutes is not sent late. See [below](#on-a-calendars-reminders) | `note` (the calendar's), `line` (of its block), `event` (its id), `title`, `start`, `end`, `all_day`, `place`, `link`, `text`, `tags`, `changed_from`, as `memory_calendar` gives the time; `before` (the lead: `15m`, `1d`, `0`), `at` (when the reminder goes), `when` (when the time comes, in words, in the instance's language, `i18n.default_lang`: `in 15 minutes`, `tomorrow at 10:00`, `in 3 days`), `key`, `project`; a field the event has not is left out |
-| `in` | a batch of files of the project's [IN folder](in.md) closes: one run per file it takes, or one per batch with `batch: true`; `folder` (of the IN folder), `kinds` (none: all) and `match` (a glob on the name) choose the files; `take: false` reads them without taking them (their status stays the other pipelines') | per file: `file`, `name`, `stem`, `ext`, `dir`, `size`, `sha256`, `etag` (a source's file), `source` (`local`, or `<plugin>/<source>`), `project`; per batch: `batch`, `dir`, `count`, `bytes`, `files` (the files, when they fit in the input; else `files_listed` is false and `in.list` reads them), `project` |
+| `in` | a batch of files of the project's [IN folder](in.md) closes: one run per file it takes, or one per batch with `batch: true`; `folder` (of the IN folder), `kinds` (none: all) and `match` (a glob on the name) choose the files; `take: false` reads them without taking them (their status stays the other pipelines') | per file: `file`, `name`, `stem`, `ext`, `dir`, `size`, `sha256`, `etag` (a source's file), `source` (`local`, or `<plugin>/<source>`), `project`; per batch: `batch`, `dir`, `count`, `bytes`, `files` (the files, when they fit in the input; else `files_listed` is false and `in.list` reads them), `left_out` (the files the batch closed without, as [they cannot be read](in.md#how-files-arrive): `file` and `error`, the first 100) and `left_out_count`, `project` |
 | `commit` | a commit of the vault's [git sync](configuration.md#environment-variables) changes files under `folder` (of the project; empty: all of it) whose name matches `match` (a glob, `*.md`): one run per commit; `skip` lists pipelines whose writes do not start it | `commit` (its SHA), `date` (in seconds), `project`, `folder`, `count`, `files` (`path`, `change`: `added`, `modified`, `deleted`, `renamed`, and `from` for a renamed file; when they fit in the input, else `files_listed` is false), `files_listed` |
 | `run` | a run of a pipeline of the project ends with one of `status` (`done`, `failed`, `canceled`; default `[failed]`), its pipeline matching `pipelines` (a glob on the pipeline notes' paths, relative to the project: `pipelines/*`; default: all of them): one run per run that ended; a run it starts starts [none](#on-the-end-of-a-run) | `run` (the id of the run that ended), `pipeline` (its pipeline note), `project`, `status`, `error`, `failed_step` (the node that failed it; empty when none) |
 | `queue` | the project's queue of steps grows long: at least `queued` steps waiting (whose time has come), or the oldest waiting `waited` (`30m`), of every step or of one `resource` (`plugin:ocr`, `llm:default`, `res:gpu`); once each time it becomes long, [again](#when-the-queue-is-long) only after it was short | `project`, `resource`, `queued`, `running`, `limit` (of the resource; 0: none), `oldest_wait_seconds`, `threshold` (`queued`, `waited_seconds`) |
@@ -296,7 +298,7 @@ nodes:
 | `after` | the nodes it waits for, or the exits of a [choice](#a-choice) it starts from (`[kind.icons]`); default the node before it, `[]` to start at once (in parallel) |
 | `when`, `unless` | an expression: the node is skipped when `when` is false or `unless` is true |
 | `each` | an expression giving a list: the node runs once per element, with `item` and `index`; its output is the list of outputs |
-| `retry` | `{attempts: 3, backoff: 30s}`: tries in all (at most 10), the wait doubling; a service's `Retry-After` is honoured |
+| `retry` | `{attempts: 3, backoff: 30s}`: tries in all (at most 10), the wait doubling; a service's `Retry-After` is honoured, up to `max_retry_after` (an hour) |
 | `timeout` | default `5m`, at most the server's step timeout |
 | `on_error` | `stop` (default: the run fails) or `continue` (the nodes after it run, and read its output as missing) |
 
@@ -525,12 +527,12 @@ give the same text fail the node).
 | `wait.call` | `timeout` (default `24h`, at most `max_wait`) | the data the resume hands it |
 | `pipeline.run` | `pipeline` (a pipeline note of the project, relative to it), `input` (a map, the started run's `trigger`), `wait` (default yes), `timeout` (of the wait: default `24h`, at most `max_wait`), `key` | with `wait`: `run`, `pipeline`, `status`, `error`, `steps` (each node's status), `outputs` (each node's output, when they fit); without: `run`, `pipeline`, `status`, `existing` — see [below](#one-pipeline-starting-another) |
 | `choice` | `cases` (`exit`, its name, and `when`, an expression; the first true one is taken), `default` (the exit when none is), `end` (the exits after which nothing runs) | `exit`, the one taken — see [above](#a-choice) |
-| `starlark` | `code` setting `output`, a script (loops and `if` at the top level, `while`, `set`); `input`; the run's values in `ctx`, `json.encode`/`json.decode`; no `load`, no I/O, 10 million steps at most | the value of `output` itself: `{{ node }}`, or `{{ node.field }}` for a map |
+| `starlark` | `code` setting `output`, a script (loops and `if` at the top level, `while`, `set`); `input`; the run's values in `ctx`, `json.encode`/`json.decode`; no `load`, no I/O, 10 million steps at most, lists and dicts nested at most 1000 deep | the value of `output` itself: `{{ node }}`, or `{{ node.field }}` for a map |
 | `http.request` | `url` (in `http_allowlist`), `method`, `json` or `body`, `headers`, `secret_header: "Authorization=secret_name"`, `accept_errors` | `status`, `headers`, `json` or `body` (4 MiB at most) |
 | `llm.chat` | `prompt`, `system`, `provider` (default `default`), `model`, `max_tokens` (default 1024), `temperature`, `json: true`, `reasoning_effort` (`none`, `low`, `medium`, `high`: how much a model that reasons first may think; `none` turns it off on Ollama — a thinking model can spend all `max_tokens` before it answers), `stream: true` (the answer as it comes, to whoever [follows the run](#starting-waiting-resuming)) | `text`, `json`, `model`, `provider`, `usage`, `finish_reason` (`length` when `max_tokens` ran out), `reasoning` (the model's thinking, when it gives it) |
 | `llm.describe` | `image` (an attachment of the project, png/jpg/gif/webp, 10 MiB at most), `prompt`, and as `llm.chat` | as `llm.chat`, plus `image` |
 | `llm.describe_media` | `note` (whose image notes, in `<note>_img/`, get a description), `prompt` and `inline_prompt` (with `{title}`, `{section}`, `{context}`), `inline_max_side` (default 128: an image in a sentence with a longer side, a screenshot, gets `prompt`; 0: every one gets `inline_prompt`), `images` (`all`, the default; `icons`, the images in a sentence up to `inline_max_side`; `others`, the rest: two passes, each with its own model), `context_chars` (default 1200), `max_pixels` (default 2000000; 0 sends an image whole), `concurrency` (default 1, at most 8), `prompt_version` (default 1), `redo`, and as `llm.chat` (`max_tokens` default 600) | `described`, `skipped`, `unreadable`, `excluded` (left to another pass by `images`), `failed`, `downscaled`, `errors`, `usage`, `seconds` — see [below](#documents-from-the-in-folder) |
-| `in.list` | `folder` (of the IN folder; empty: all), `recursive` (default yes), `match` (a glob on the name), `kinds`, `status`, `batch` (`{{ trigger.batch }}`), `limit` (default 500, at most 5000), `cursor` | `files` (`path`, `name`, `stem`, `ext`, `dir`, `size`, `sha256`, `etag`, `status`, `modified`, `batch`, `source`), `count`, `next` (the cursor of the next page; empty at the last) |
+| `in.list` | `folder` (of the IN folder; empty: all), `recursive` (default yes), `match` (a glob on the name), `kinds`, `status`, `batch` (`{{ trigger.batch }}`), `limit` (default 500, at most 5000), `cursor` | `files` (`path`, `name`, `stem`, `ext`, `dir`, `size`, `sha256`, `etag`, `status`, `modified`, `batch`, `source`, and `error` when the server cannot read it; with `batch` and no `status`, those are left out), `count`, `next` (the cursor of the next page; empty at the last) |
 | `in.move` | `file` (in the IN folder), `to` (a folder, `done/`, or a path, in the IN folder; empty, or where it is already: it stays; for a file of a [source](in.md#sources), inside the source: `done/` is its `done/`), `status` (`done`, `error`, `ignored`, `new`) | `path`, `from`, `status` |
 | `in.import` | `file` (a `.md` in the IN folder), `dest` (a folder of the project), `base` (the folder of the IN folder whose tree is kept under `dest`; empty: all of it), `media_notes` (default yes), `list_images` (default yes; no keeps only their count, for an `each` over many files), `convert` (a node that converts the images, `images.convert`), `convert_with` (its settings) and `convert_batch` (the images of one call, default 25) | `path`, `created`, `attachments`, `image_count`, `images` (`note`, `attachment`, `src`, `position`, `inline`), `removed`, `unresolved`, `skipped` (`src`, `reason`), with `convert` `converted` and `convert_errors` — see [below](#documents-from-the-in-folder) |
 | `vault.commit` | `message` (default `pipeline <path>: run <id>`), `tag` (a git tag on the commit, with at least one `/`; the project needs `pipeline_tags`) | `commit` (the SHA; HEAD's when nothing was pending), `short`, `committed` (false when nothing was pending), `tag`, `pushed`, `push_error` — see [below](#revisions-as-git-history) |
@@ -715,7 +717,9 @@ inside a sentence, the sentence), and answers in JSON with a `label` and a
 search finds; the label is its `title` and `label`, and `model`,
 `prompt_version` and `described` go into its frontmatter too. Each note is written as soon as it is described: a step
 cut short, or run again, goes on from those still without one (`redo`
-describes them all again). An image that fails three tries gets
+describes them all again). An image note deleted while the model looked,
+or that got a text or another image, is left as it is and counted in
+`skipped`. An image that fails three tries gets
 `describe_error` and is counted in `failed`; the step fails when more than
 half fail, or when the run's `max_llm_tokens` would be passed. svg images
 are left out (`unreadable`). An image of more than `max_pixels` goes to the
@@ -1095,7 +1099,23 @@ answers with the pipelines off too.
   for `retention` after it ends.
 
 A step that was running when the server stopped runs again at the next
-start: a node should be safe to repeat (note.write with `upsert` is).
+start, in the try it was in: a node should be safe to repeat (note.write
+with `upsert` is). A stop, for an update say, never counts against a step,
+however many there are and however long the step. A server that goes down
+instead (a crash, no memory left, the power) counts one for each step it
+was running, and at the third the step fails: `the server went down 3
+times while this step ran`. Its run goes on as after any step that failed,
+with the step's `retry` (one with more tries than that has them all),
+`on_error` and the task the run holds.
+
+When a run ends the server gives back the files of the IN folder it took,
+writes the day's line, calls the [callback](#starting-waiting-resuming),
+resumes the run that waits for it, starts the pipelines [on its
+end](#triggers) and gives back its task. `jobs.db` keeps what of this is
+done: a server that stops or goes down in the middle does the rest at the
+next start, and nothing twice but the callback, which may come again. Going
+down three times before all of it is done ends the attempts, with an error
+in the server's log.
 
 ## Starting, waiting, resuming
 
@@ -1165,7 +1185,9 @@ output. A wait that nobody resumes before its timeout fails.
 **A callback** — `callback_url` (in `http_allowlist`) is POSTed the run's
 summary when it ends: `{run, pipeline, project, status, error, started,
 finished, steps: {name: status}, answer}` (`answer` when the pipeline
-names one).
+names one). It is sent once, whatever the answer, and again only after a
+server that stopped before it could save that it was sent: a receiver that
+must act once keeps the `run` it has seen, the same in both.
 
 ### One pipeline starting another
 
@@ -1241,9 +1263,13 @@ REST reference: `internal/api/v1/spec/openapi.yaml`, tag `pipelines`.
   path as the MCP tools (ADR-034): the shrink guard, the size limits, the
   audit, the live events.
 - Call **only the addresses in `http_allowlist`** (prefixes), redirects
-  included. The language model providers are the owner's configuration.
-- Use secrets **by name**: their values never appear in a note, a run or
-  the audit.
+  included. The scheme, the host and the port of an entry count whole
+  (`https://api.example.com` lets no `https://api.example.com.example.net/`
+  through), its path and query are where the address begins. The language
+  model providers are the owner's configuration.
+- Use secrets **by name**, and only the ones [of its project](#secrets):
+  their values never appear in a note, a run or the audit. The one of `secret_header` goes to the host of `url`, and does
+  not follow a redirect to another.
 - Start **only pipelines of its own project** (`pipeline.run`), in a chain
   at most four runs deep, at most 1000 from one run (both settings).
 - Commit the vault as git sync does (`vault.commit`), and tag a commit
@@ -1252,13 +1278,60 @@ REST reference: `internal/api/v1/spec/openapi.yaml`, tag `pipelines`.
   manifest the owner accepted. A plugin gets the files the node names,
   nothing else of the vault; the files it gives back become attachments
   of the project and start no ingest pipeline.
-- Run Starlark without file, network or module access, with a step cap.
+- Run Starlark without file, network or module access, with a step cap;
+  its output must be plain data, which does not hold itself.
 - Spend at most `max_llm_tokens` per run, the tokens a plugin reports in its output's `usage` included ([plugins](plugins.md#a-nodes-call)).
+
+## Secrets
+
+Who writes a note writes the names of the secrets it uses, so each secret
+belongs to projects, and a note uses only the ones of its own:
+
+```
+echo "$KEY" | gosidian secret set mail-api       # saved, of no project yet
+gosidian secret assign mail-api shop warehouse   # the notes of these two use it
+gosidian secret assign news-api --all-projects   # the notes of any, of projects to come too
+gosidian secret unassign mail-api warehouse      # no longer; without a project, from all it has
+gosidian secret list                             # who uses each, never a value
+```
+
+- **Which names.** The `secret_header` of an `http.request`, also one made
+  from the run's data (`{{ trigger.name }}`), and the `keys` and `signed` of
+  a [bot](chat.md#who-may-chat). The project is the one of the pipeline's
+  note, whoever or whatever started the run.
+- **A secret of no project** is refused, one that another project has too,
+  and one that is not there: the three get the same message, with the
+  commands to run, so that a note tells its writer nothing of the other
+  projects.
+- **The names `chat.*`** are gosidian's own (the bots' run tokens, the keys
+  of their users' tokens): no note may use them, and `secret set` and
+  `secret assign` refuse them.
+- **The server's configuration** needs no project: `api_key_secret` of a
+  `[[pipelines.llm]]` goes only to its `base_url`, `token_secret` of a
+  `[[pipelines.plugins]]` only to its `url`, and the owner writes both.
+- **Told before the run**: the editor of the pipelines, their list (and
+  `secret_problem` in `memory_pipelines`), the lint rules
+  `pipeline-invalid` and `chat-invalid`. The pipeline starts all the same,
+  and fails at that node: at night, a run that failed is what tells.
+- **A project renamed** keeps its secrets. **One deleted** leaves them:
+  restored from the trash, or made again with the name, it needs them
+  assigned again. A run of the earlier project gets none of the new one's.
+- A change counts at once for the pipelines, within five minutes for a bot
+  (or with its button that configures it again), which leaves its plugin
+  when it loses a secret.
+- Each assignment is in the audit log, `secret_assign` and
+  `secret_unassign` with the source `cli`: the project (`*` for all) and
+  the secret's name, never its value.
+
+The assignments are in `secrets.json`, beside the sealed values. A version
+before them reads the file, and forgets them all when it writes one.
 
 ## CLI
 
 ```
 gosidian secret set <name>        # the value on standard input
+gosidian secret assign <name> <project>... | --all-projects
+gosidian secret unassign <name> [<project>...]
 gosidian secret list | delete <name>
 gosidian pipeline token create --pipeline <path.md> --name <service>
 gosidian pipeline token list [--pipeline <path.md>] | revoke <id>

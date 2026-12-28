@@ -53,7 +53,9 @@ type Source struct {
 	// App, when set, is the address the browser loads its app at: an app
 	// of the bridge block/1 (gosidian's IMP-260) for the notes of type
 	// e2eblock, served at /app/, which shows the note's ```e2eblock and
-	// saves it with a line more. AppAncestors is who may frame it.
+	// saves it with a line more. AppAncestors is who may frame it. Beside it
+	// is one of the bridge convert/1 (IMP-254), at /app/convert/, which makes
+	// a note of any document but one named scan.
 	App, AppAncestors string
 
 	// Opens and Gets count the files opened and the GETs of /files/.
@@ -153,7 +155,8 @@ func (s *Source) manifest(context.Context, mcp.CallToolRequest) (*mcp.CallToolRe
 	}
 	if s.App != "" {
 		m["apps"] = []any{map[string]any{"name": "e2eblock", "title": "E2E block", "url": s.App,
-			"note_type": "e2eblock", "bridge": "block/1", "block": "e2eblock", "inline": true}}
+			"note_type": "e2eblock", "bridge": "block/1", "block": "e2eblock", "inline": true},
+			map[string]any{"name": "convert", "title": "E2E convert", "url": s.App + "convert/", "bridge": "convert/1"}}
 	}
 	if s.Settings {
 		obj := map[string]any{"type": "object"}
@@ -471,8 +474,33 @@ parent.postMessage({ bridge: 'block/1', type: 'ready' }, host);
 </body></html>
 `
 
+// convertPage is the app of convert/1: a document becomes a title, the
+// document's size and a picture of one pixel; one named scan has no text.
+const convertPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>E2E convert</title></head>
+<body>
+<script>
+const host = new URLSearchParams(location.search).get('origin');
+const say = (m) => parent.postMessage({ bridge: 'convert/1', ...m }, host);
+const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+addEventListener('message', async (e) => {
+  const d = e.data;
+  if (e.origin !== host || !d || d.bridge !== 'convert/1' || d.type !== 'convert') return;
+  say({ type: 'progress', id: d.id, stage: 'converting' });
+  if (d.file.name.startsWith('scan')) return say({ type: 'failed', id: d.id, code: 'no_text' });
+  const size = (await d.file.arrayBuffer()).byteLength;
+  say({ type: 'converted', id: d.id, title: 'Converted', pages: 2, tables: 0, thin_pages: [], missing_pictures: 0, engine: 'e2e 1',
+    markdown: '# Converted\n\n' + size + ' bytes read in the browser.\n\n![a pixel](fig-1.png)\n',
+    pictures: [{ name: 'fig-1.png', mime: 'image/png', data: Uint8Array.from(atob(pixel), (c) => c.charCodeAt(0)).buffer }] });
+});
+say({ type: 'ready' });
+</script>
+</body></html>
+`
+
 func (s *Source) serveApp(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/app/" {
+	page := map[string]string{"/app/": appPage, "/app/convert/": convertPage}[r.URL.Path]
+	if page == "" {
 		http.NotFound(w, r)
 		return
 	}
@@ -482,5 +510,5 @@ func (s *Source) serveApp(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; frame-ancestors "+anc)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = io.WriteString(w, appPage)
+	_, _ = io.WriteString(w, page)
 }

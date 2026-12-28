@@ -7,12 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 
-	"github.com/gosidian/gosidian/internal/audit"
 	"github.com/gosidian/gosidian/internal/plugins"
 )
 
@@ -88,8 +86,8 @@ func (r *Router) handlePluginToolCall(w http.ResponseWriter, req *http.Request) 
 		WriteError(w, http.StatusNotFound, CodeNotFound, "plugin "+plugin+" offers no app of the bridge "+ToolsBridge+" or "+plugins.BlockBridge)
 		return
 	}
-	if !slices.Contains(r.deps.Plugins.ExposedIn(plugin), project) {
-		WriteError(w, http.StatusNotFound, CodeNotFound, "plugin "+plugin+" is not exposed in project "+project+" (gosidian plugin expose "+plugin+" "+project+")")
+	if !r.pluginExposed(plugin, project) {
+		WriteError(w, http.StatusNotFound, CodeNotFound, notExposed(plugin, project))
 		return
 	}
 	var spec *plugins.ToolSpec
@@ -109,11 +107,7 @@ func (r *Router) handlePluginToolCall(w http.ResponseWriter, req *http.Request) 
 	if body.Arguments == nil {
 		body.Arguments = map[string]any{}
 	}
-	user := UserFromContext(req.Context())
-	caller := "web"
-	if user != nil {
-		caller = "web:" + user.Username
-	}
+	caller := callerOf(req)
 	ctx, cancel := context.WithTimeout(req.Context(), r.web.PluginTimeout)
 	defer cancel()
 	// The plugin's calls at once are the steps', the agents' and the
@@ -128,15 +122,8 @@ func (r *Router) handlePluginToolCall(w http.ResponseWriter, req *http.Request) 
 			defer gate.Release(res)
 		}
 	}
-	res, err := r.deps.Plugins.CallTool(ctx, plugin, tool, body.Arguments,
-		map[string]any{plugins.MetaProject: project, plugins.MetaCaller: caller, plugins.MetaAccess: plugins.AccessRead})
-	if r.deps.Audit != nil {
-		e := audit.Entry{Source: audit.SourceHTTP, Actor: caller, Action: audit.ActionPluginCall, Path: project, To: plugins.ToolName(plugin, tool)}
-		if user != nil {
-			e.UserID = user.ID
-		}
-		_ = r.deps.Audit.Write(e)
-	}
+	res, err := r.deps.Plugins.CallTool(ctx, plugin, tool, body.Arguments, readerMeta(project, caller))
+	r.auditPluginRead(req.Context(), caller, project, plugins.ToolName(plugin, tool))
 	if err != nil {
 		WriteError(w, http.StatusBadGateway, CodeServerInternal, err.Error())
 		return
@@ -171,13 +158,7 @@ func (r *Router) handlePluginToolCall(w http.ResponseWriter, req *http.Request) 
 // its text read as JSON, else {"text": …}. An error result is a
 // RefusedError with its text.
 func toolResultValue(res *mcp.CallToolResult) (any, error) {
-	var texts []string
-	for _, c := range res.Content {
-		if t, ok := c.(mcp.TextContent); ok && t.Text != "" {
-			texts = append(texts, t.Text)
-		}
-	}
-	text := strings.Join(texts, "\n")
+	text := toolText(res)
 	if res.IsError {
 		if text == "" {
 			text = "the tool answered an error without a message"

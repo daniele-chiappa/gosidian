@@ -101,7 +101,9 @@ A skill often starts in `global-private` (it touched something internal)
 and later turns out to be safe to share. `memory_global_check(project)`
 is the read-only, human-gated helper: it reports which `global-private`
 notes a project actually references (via wiki-links) and which other
-projects also use them, so you can decide what is worth generalising.
+projects also use them, so you can decide what is worth generalising. Of
+the other projects it names the ones the token reads, and says so to a
+token that does not read the whole vault: ask with one that does.
 Promote a note with `memory_move_note` from `global-private/` to
 `global/` once you have sanitised it: it keeps its folder, so a skill
 lands in `global/skills/`.

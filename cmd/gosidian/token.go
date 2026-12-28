@@ -11,7 +11,6 @@ import (
 
 	"github.com/gosidian/gosidian/internal/auth"
 	"github.com/gosidian/gosidian/internal/clock"
-	"github.com/gosidian/gosidian/internal/statedir"
 	"github.com/gosidian/gosidian/internal/webauth"
 )
 
@@ -19,11 +18,7 @@ import (
 // the token store at <vault>/.gosidian/tokens.json and creates / lists /
 // revokes tokens. Plaintext tokens are shown only at creation time.
 func runTokenCmd(args []string) {
-	if len(args) == 0 {
-		tokenUsage()
-		os.Exit(2)
-	}
-	action, rest := args[0], args[1:]
+	action, rest := cliAction("token", args, tokenUsage, "create", "list", "revoke", "opt-in")
 	switch action {
 	case "create":
 		tokenCreate(rest)
@@ -33,12 +28,6 @@ func runTokenCmd(args []string) {
 		tokenRevoke(rest)
 	case "opt-in":
 		tokenOptIn(rest)
-	case "-h", "--help", "help":
-		tokenUsage()
-	default:
-		fmt.Fprintf(os.Stderr, "unknown token action %q\n\n", action)
-		tokenUsage()
-		os.Exit(2)
 	}
 }
 
@@ -75,16 +64,7 @@ Opt-in options:
 }
 
 func openStore(vaultDir, stateDirFlag string) *auth.Store {
-	abs, err := filepath.Abs(cliVaultDir(vaultDir))
-	if err != nil {
-		log.Fatalf("vault: %v", err)
-	}
-	// Same resolution as `serve` (ADR-023): --state-dir > GOSIDIAN_STATE_DIR > <vault>/.gosidian.
-	sdir, _, err := statedir.Resolve(abs, stateDirFlag, os.Getenv(statedir.EnvVar))
-	if err != nil {
-		log.Fatalf("state dir: %v", err)
-	}
-	path := filepath.Join(sdir, "tokens.json")
+	path := filepath.Join(cliStateDir(vaultDir, stateDirFlag), "tokens.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		log.Fatalf("mkdir: %v", err)
 	}
@@ -97,15 +77,14 @@ func openStore(vaultDir, stateDirFlag string) *auth.Store {
 
 func tokenCreate(args []string) {
 	fs := flag.NewFlagSet("token create", flag.ExitOnError)
-	vaultDir := fs.String("vault", "", "vault directory")
-	stateDirFlag := fs.String("state-dir", "", "state dir (default <vault>/.gosidian; env GOSIDIAN_STATE_DIR)")
+	vaultDir, stateDirFlag := stateFlags(fs)
 	name := fs.String("name", "", "token name")
 	project := fs.String("project", "", "comma-separated project list (empty = admin)")
 	scopesCSV := fs.String("scopes", "read,write", "comma-separated scopes")
 	ttl := fs.Duration("ttl", 0, "expiration (0 = no expiry)")
 	selfImprove := fs.Bool("self-improve", false, "opt this token in to the self-improvement insight loop")
 	toolProfile := fs.String("tool-profile", "", "MCP tool surface: full (default) or core")
-	_ = fs.Parse(args)
+	parseArgs(fs, args, 0)
 
 	if !auth.ValidToolProfile(*toolProfile) {
 		log.Fatalf("invalid --tool-profile %q (expected core or full)", *toolProfile)
@@ -151,14 +130,13 @@ func tokenCreate(args []string) {
 
 func tokenList(args []string) {
 	fs := flag.NewFlagSet("token list", flag.ExitOnError)
-	vaultDir := fs.String("vault", "", "vault directory")
-	stateDirFlag := fs.String("state-dir", "", "state dir (default <vault>/.gosidian; env GOSIDIAN_STATE_DIR)")
-	_ = fs.Parse(args)
+	vaultDir, stateDirFlag := stateFlags(fs)
+	parseArgs(fs, args, 0)
 
 	store := openStore(*vaultDir, *stateDirFlag)
 	tokens := store.List()
 	if len(tokens) == 0 {
-		fmt.Println("(no tokens — auth disabled)")
+		fmt.Println("(no tokens: an MCP request needs one, unless [mcp] open is on; `gosidian token create` makes it)")
 		return
 	}
 	users := map[string]webauth.User{}
@@ -221,8 +199,7 @@ func storedScopeLabel(t auth.Token, u webauth.User, found bool) string {
 
 func tokenRevoke(args []string) {
 	fs := flag.NewFlagSet("token revoke", flag.ExitOnError)
-	vaultDir := fs.String("vault", "", "vault directory")
-	stateDirFlag := fs.String("state-dir", "", "state dir (default <vault>/.gosidian; env GOSIDIAN_STATE_DIR)")
+	vaultDir, stateDirFlag := stateFlags(fs)
 	id := fs.String("id", "", "token id (from `token list`)")
 	tokenID(fs, args, id)
 	if *id == "" {
@@ -237,22 +214,17 @@ func tokenRevoke(args []string) {
 }
 
 // tokenID parses fs from args and takes a single positional argument as the
-// token id when --id is not given, wherever it sits among the flags (the
-// flag package stops at the first positional one). revoke used to ignore a
-// positional id and answer token "" not found (IMP-112).
+// token id when --id is not given. revoke used to ignore a positional id
+// and answer token "" not found (IMP-112).
 func tokenID(fs *flag.FlagSet, args []string, id *string) {
-	_ = fs.Parse(args)
-	var positional []string
-	for fs.NArg() > 0 {
-		positional = append(positional, fs.Arg(0))
-		_ = fs.Parse(fs.Args()[1:])
+	positional := parseArgs(fs, args, 1)
+	if len(positional) == 0 {
+		return
 	}
-	switch {
-	case len(positional) > 1 || (len(positional) == 1 && *id != ""):
-		log.Fatalf("unexpected arguments %q: pass one token id, as <id> or --id <id>", positional)
-	case len(positional) == 1:
-		*id = positional[0]
+	if *id != "" {
+		usageError("%s: unexpected argument %q: pass one token id, as <id> or --id <id>", fs.Name(), positional[0])
 	}
+	*id = positional[0]
 }
 
 // tokenOptIn enrols or withdraws an existing token (or all of them) from the
@@ -261,8 +233,7 @@ func tokenID(fs *flag.FlagSet, args []string, id *string) {
 // that already exists (IMP-051). --id and --all are mutually exclusive.
 func tokenOptIn(args []string) {
 	fs := flag.NewFlagSet("token opt-in", flag.ExitOnError)
-	vaultDir := fs.String("vault", "", "vault directory")
-	stateDirFlag := fs.String("state-dir", "", "state dir (default <vault>/.gosidian; env GOSIDIAN_STATE_DIR)")
+	vaultDir, stateDirFlag := stateFlags(fs)
 	id := fs.String("id", "", "token id (from `token list`)")
 	all := fs.Bool("all", false, "apply to every token")
 	off := fs.Bool("off", false, "withdraw the opt-in instead of granting it")
@@ -278,7 +249,7 @@ func tokenOptIn(args []string) {
 	if *all {
 		tokens := store.List()
 		if len(tokens) == 0 {
-			fmt.Println("(no tokens — auth disabled)")
+			fmt.Println("(no tokens)")
 			return
 		}
 		for i := range tokens {

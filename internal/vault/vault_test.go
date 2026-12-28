@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -214,7 +215,7 @@ func TestVault_RenameNote(t *testing.T) {
 	}
 
 	// Sanity: ref.md is a backlink of Foo.md
-	backs, _ := idx.Backlinks("Foo.md")
+	backs, _ := idx.Backlinks("Foo.md", nil)
 	if len(backs) != 1 || backs[0].Path != "ref.md" {
 		t.Fatalf("backlinks pre-rename = %+v", backs)
 	}
@@ -260,7 +261,7 @@ func TestVault_RenameNote(t *testing.T) {
 	}
 
 	// Backlinks now point at Bar.md
-	backs, _ = idx.Backlinks("Bar.md")
+	backs, _ = idx.Backlinks("Bar.md", nil)
 	if len(backs) != 1 || backs[0].Path != "ref.md" {
 		t.Errorf("backlinks post-rename = %+v", backs)
 	}
@@ -423,7 +424,7 @@ func TestVault_RenameNote_AnchoredLinks(t *testing.T) {
 	if string(ref.Content) != want {
 		t.Errorf("body = %q, want %q", ref.Content, want)
 	}
-	if backs, _ := idx.Backlinks("p/docs/backlog.md"); len(backs) != 1 {
+	if backs, _ := idx.Backlinks("p/docs/backlog.md", nil); len(backs) != 1 {
 		t.Errorf("backlinks post-rename = %+v", backs)
 	}
 }
@@ -454,11 +455,49 @@ func TestRewriteWikiLinks(t *testing.T) {
 			resolve := func(target string) string {
 				return map[string]string{"old": "d/old.md", "d/old": "d/old.md"}[target]
 			}
-			got := string(rewriteWikiLinks([]byte(tc.in), "old", "new", "d/old.md", "d/new.md", "d/", resolve))
+			got := string(rewriteWikiLinks([]byte(tc.in), "old", "new", "d/old.md", "d/new.md", "d/", false, resolve))
 			if got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// Whoever may not learn of every note finds the new path written wherever a
+// note it does not know of could answer the new name first, whether one does
+// or not (BUG-183); in the note's own project a name alone stays a name.
+func TestVault_RenameNote_ByWhoDoesNotKnowEveryNote(t *testing.T) {
+	const own, other = "[[old]] [[sub/old]] [[p/sub/old]]", "[[old|it]] [[sub/old]]"
+	run := func(known func(string) bool, there bool) (string, string) {
+		v := newTestVault(t)
+		idx := openIndex(t)
+		write(t, v.Root, "p/sub/old.md", "# Old")
+		write(t, v.Root, "p/ref.md", own)
+		write(t, v.Root, "q/ref.md", other)
+		if there {
+			write(t, v.Root, "sub/new.md", "# New")
+			write(t, v.Root, "a/new.md", "# New")
+			write(t, v.Root, "a/sub/old.md", "# Old")
+		}
+		if err := v.ScanInto(idx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := v.RenameNoteRewriting(idx, "p/sub/old.md", "p/sub/new.md", nil, known); err != nil {
+			t.Fatal(err)
+		}
+		a, _ := v.Load("p/ref.md")
+		b, _ := v.Load("q/ref.md")
+		return string(a.Content), string(b.Content)
+	}
+	some := func(p string) bool { return strings.HasPrefix(p, "p/") || strings.HasPrefix(p, "q/") }
+	for _, there := range []bool{true, false} {
+		a, b := run(some, there)
+		if a != "[[new]] [[p/sub/new]] [[p/sub/new]]" || b != "[[p/sub/new|it]] [[p/sub/new]]" {
+			t.Errorf("with the other notes %v: %q and %q", there, a, b)
+		}
+	}
+	if a, b := run(nil, false); a != "[[new]] [[sub/new]] [[p/sub/new]]" || b != "[[new|it]] [[sub/new]]" {
+		t.Errorf("who knows every note: %q and %q", a, b)
 	}
 }
 
@@ -673,7 +712,7 @@ func TestVault_ScanSkipsUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st != (ScanStats{Notes: 3, Reindexed: 3}) {
+	if !reflect.DeepEqual(st, ScanStats{Notes: 3, Reindexed: 3}) {
 		t.Fatalf("first scan = %+v, want 3 notes all re-indexed", st)
 	}
 
@@ -681,7 +720,7 @@ func TestVault_ScanSkipsUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st != (ScanStats{Notes: 3}) {
+	if !reflect.DeepEqual(st, ScanStats{Notes: 3}) {
 		t.Fatalf("rescan of an unchanged vault = %+v, want nothing re-indexed", st)
 	}
 
@@ -697,10 +736,10 @@ func TestVault_ScanSkipsUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st != (ScanStats{Notes: 4, Reindexed: 2}) {
+	if !reflect.DeepEqual(st, ScanStats{Notes: 4, Reindexed: 2}) {
 		t.Fatalf("rescan after edits = %+v, want b and New re-indexed", st)
 	}
-	if backs, _ := idx.Backlinks("p/New.md"); len(backs) != 1 || backs[0].Path != "p/a.md" {
+	if backs, _ := idx.Backlinks("p/New.md", nil); len(backs) != 1 || backs[0].Path != "p/a.md" {
 		t.Errorf("link from the skipped note to the new one: backlinks = %+v", backs)
 	}
 	if got, _ := idx.NotesByTag("fresh"); len(got) != 1 {
@@ -724,7 +763,7 @@ func TestVault_ScanIntoDropsVanishedNotes(t *testing.T) {
 	if err := v.ScanInto(idx); err != nil {
 		t.Fatal(err)
 	}
-	if backs, _ := idx.Backlinks("Gone.md"); len(backs) != 1 {
+	if backs, _ := idx.Backlinks("Gone.md", nil); len(backs) != 1 {
 		t.Fatalf("setup: Gone.md backlinks = %v", backs)
 	}
 
@@ -738,7 +777,7 @@ func TestVault_ScanIntoDropsVanishedNotes(t *testing.T) {
 	if len(all) != 1 || all[0].Path != "Keep.md" {
 		t.Errorf("index after rescan = %+v, want only Keep.md", all)
 	}
-	if backs, _ := idx.Backlinks("Gone.md"); len(backs) != 0 {
+	if backs, _ := idx.Backlinks("Gone.md", nil); len(backs) != 0 {
 		t.Errorf("link to a vanished note still resolved: %v", backs)
 	}
 }
@@ -762,7 +801,7 @@ func TestVault_RenameNote_FrontmatterLinks(t *testing.T) {
 	if string(fix.Content) != want || len(rewritten) != 1 {
 		t.Errorf("rewritten %v, content:\n%s", rewritten, fix.Content)
 	}
-	if bl, _ := idx.Backlinks("p/bugs/BUG-001.md"); len(bl) != 1 || bl[0].Path != "p/plans/fix.md" {
+	if bl, _ := idx.Backlinks("p/bugs/BUG-001.md", nil); len(bl) != 1 || bl[0].Path != "p/plans/fix.md" {
 		t.Errorf("backlinks after rename: %+v", bl)
 	}
 }

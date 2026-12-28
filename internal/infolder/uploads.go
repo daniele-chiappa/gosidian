@@ -338,7 +338,7 @@ func (s *Service) OpenUpload(r UploadRequest) (Upload, error) {
 		}
 		full := path.Join(dir, p)
 		if first, _, _ := strings.Cut(full, "/"); remote[first].Source != "" {
-			return Upload{}, fmt.Errorf("%w: %s is the folder of the source %s: its files are the source's", ErrBadUpload, first, remote[first].Source)
+			return Upload{}, sourceFolderError(first, remote[first].Source)
 		}
 		if seen[full] {
 			return Upload{}, fmt.Errorf("%w: %s is named twice", ErrBadUpload, p)
@@ -351,6 +351,9 @@ func (s *Service) OpenUpload(r UploadRequest) (Upload, error) {
 		}
 		if ch.MaxFile > 0 && f.Size > ch.MaxFile {
 			return Upload{}, fmt.Errorf("%w: %s is %d bytes, at most %d a file", ErrTooLarge, p, f.Size, ch.MaxFile)
+		}
+		if f.Size > maxTotal-total {
+			return Upload{}, fmt.Errorf("%w: the files are more than 4 EiB", ErrTooLarge)
 		}
 		total += f.Size
 		files[i] = UploadFile{N: i, Path: p, Size: f.Size, Unzip: unzip, Modified: max(f.Modified, 0)}
@@ -735,41 +738,28 @@ func (s *Service) finish(id string) {
 		return
 	}
 	now := s.opts.Now()
-	var closed []Batch
 	unlock := s.lock(u.Project)
 	for group, bid := range u.batches {
-		b, ok, err := s.store.closeUploadBatch(bid, u.Project, group, now)
-		if err != nil {
+		if err := s.store.closeUploadBatch(bid, u.Project, group, now, s.sinkOf() != nil); err != nil {
 			s.opts.Log.Warn("IN: an upload's batch", "upload", id, "err", err)
-			continue
 		}
-		if ok {
-			closed = append(closed, b)
-		}
+	}
+	if err := s.tell(u.Project); err != nil {
+		s.opts.Log.Warn("IN: telling an upload's batches", "upload", id, "err", err)
 	}
 	unlock()
 	if err := s.v.INRemoveStaging(u.Project, u.ID); err != nil {
 		s.opts.Log.Warn("IN: an upload's folder", "upload", id, "err", err)
 	}
 	s.forgetLocks(id)
+	s.mu.Lock()
+	onUpload := s.onUpload
+	s.mu.Unlock()
+	// Done last: a stop before this runs the completion again.
 	if err := s.store.endUpload(id, UploadDone, "", now); err != nil {
 		s.opts.Log.Warn("IN: an upload's end", "upload", id, "err", err)
 	}
 	s.changed(u.Project)
-	s.mu.Lock()
-	sink, onUpload := s.sink, s.onUpload
-	s.mu.Unlock()
-	for _, b := range closed {
-		if sink == nil {
-			break
-		}
-		list, err := s.batchFiles(b.ID, u.Project)
-		if err != nil {
-			s.opts.Log.Warn("IN: an upload's batch", "upload", id, "err", err)
-			continue
-		}
-		sink.INBatch(b, list)
-	}
 	if onUpload != nil {
 		if done, err := s.uploadView(id, false); err == nil {
 			onUpload(done)
@@ -858,6 +848,11 @@ func (s *Service) flush(u *Upload, files []UploadFile) error {
 // emptySHA256 is the SHA-256 of no bytes.
 const emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
+// sourceFolderError refuses a file for the folder of a source.
+func sourceFolderError(folder, source string) error {
+	return fmt.Errorf("%w: %s is the folder of the source %s: its files are the source's", ErrBadUpload, folder, source)
+}
+
 // place moves files of an upload's folder to their places, as the upload's
 // policy says, under the project's lock: the scan does not see a file
 // placed before its row is written. It returns a row for each, with its
@@ -865,6 +860,10 @@ const emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b785
 func (s *Service) place(u *Upload, items []item) ([]placedRow, error) {
 	unlock := s.lock(u.Project)
 	defer unlock()
+	remote, err := s.remoteFolders(u.Project)
+	if err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	discard := s.discard
 	s.mu.Unlock()
@@ -873,6 +872,12 @@ func (s *Service) place(u *Upload, items []item) ([]placedRow, error) {
 		res := &FileResult{}
 		rows[i].result = res
 		target := it.target
+		// Opened before the folder was bound to a source, or a zip whose own
+		// folder has its name: the local files there would never be seen.
+		if group := groupOfPath(u.Project, target); remote[group].Source != "" {
+			res.Result, res.Error = ResultError, sourceFolderError(group, remote[group].Source).Error()
+			continue
+		}
 		e, err := s.v.INStat(target)
 		replace := false
 		switch {
@@ -937,7 +942,7 @@ func (s *Service) sameFile(project string, e vault.INEntry, size int64, sum stri
 	if e.Size != size || sum == "" {
 		return false
 	}
-	if r, err := s.store.File(project, e.Path); err == nil && r.SHA256 != "" && r.Size == e.Size && r.Modified.Equal(e.ModTime.UTC()) {
+	if r, err := s.store.File(project, e.Path); err == nil && r.SHA256 != "" && r.Size == e.Size && sameTime(r.Modified, e.ModTime) {
 		return r.SHA256 == sum
 	}
 	got, _, err := s.sum(e.Path)
@@ -981,6 +986,12 @@ func (s *Service) placeZip(u *Upload, f UploadFile) FileResult {
 		return res
 	}
 	folder, strip := zipFolder(path.Dir(uploadTarget(*u, f.Path)), path.Base(f.Path), entries)
+	if remote, err := s.remoteFolders(u.Project); err != nil {
+		return FileResult{Result: ResultError, Error: err.Error()}
+	} else if group := groupOfPath(u.Project, folder+"/x"); remote[group].Source != "" {
+		_ = os.RemoveAll(filepath.Join(dir, outRel))
+		return FileResult{Result: ResultError, Error: sourceFolderError(group, remote[group].Source).Error()}
+	}
 	res.Path = folder
 	for start := 0; start < len(entries); start += placeBatch {
 		part := entries[start:min(start+placeBatch, len(entries))]

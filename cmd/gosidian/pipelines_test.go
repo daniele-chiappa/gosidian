@@ -14,7 +14,7 @@ func TestParseArgs_PositionalsAnywhere(t *testing.T) {
 	} {
 		fs := flag.NewFlagSet("secret set", flag.ContinueOnError)
 		vault := fs.String("vault", "", "")
-		if pos := parseArgs(fs, args); !slices.Equal(pos, []string{"fake"}) || *vault != "/vault" {
+		if pos := parseArgs(fs, args, 1); !slices.Equal(pos, []string{"fake"}) || *vault != "/vault" {
 			t.Errorf("%q: positionals %q, vault %q", args, pos, *vault)
 		}
 	}

@@ -109,13 +109,22 @@ func (s *partialSearch) hits(q string, parts []queryPart, limit int, full []rank
 func (s *partialSearch) isCommon(p queryPart) (bool, error) {
 	if s.most < 0 {
 		var notes int
-		if err := s.i.db.QueryRow(`SELECT COUNT(*) FROM notes`).Scan(&notes); err != nil {
+		if t := s.opts.text; t != nil {
+			notes = int(t.size.notes)
+		} else if err := s.i.db.QueryRow(`SELECT COUNT(*) FROM notes`).Scan(&notes); err != nil {
 			return false, err
 		}
 		s.most = notes * commonPercent / 100
 	}
 	if common, ok := s.common[p.expr]; ok {
 		return common, nil
+	}
+	if t := s.opts.text; t != nil {
+		// The vocabulary counts every note: the reader's are matched.
+		docs, err := t.docs(p.expr)
+		common := docs > int64(s.most)
+		s.common[p.expr] = common
+		return common, err
 	}
 	docs, err := s.i.phraseDocs(p.word, s.most)
 	for _, f := range p.forms {

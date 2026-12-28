@@ -214,6 +214,26 @@ describe('the draft of the bridge office/1', () => {
     expect(await bridge.save()).toBe(false)
   })
 
+  it('keeps a change made while the save is on its way', async () => {
+    let written: () => void = () => {}
+    const edit = vi.fn(async (_p: string, body: { save: boolean }) => {
+      if (body.save) await new Promise<void>((r) => (written = r))
+      return answer({ saved: body.save, etag: body.save ? 'e2' : 'e1' })
+    })
+    const { from, bridge } = await editing({ edit })
+    const [first, second] = [{ op: 'add_role', role: 'a' }, { op: 'add_role', role: 'b' }]
+    from({ type: 'edit', op: first })
+    await settle()
+    const saved = bridge.save()
+    await settle()
+    from({ type: 'edit', op: second })
+    written()
+    expect(await saved).toBe(true)
+    expect(edit).toHaveBeenCalledWith('fitness/squadra.md', { etag: 'e1', ops: [first], save: true })
+    expect(bridge.draft.ops).toBe(1)
+    await vi.waitFor(() => expect(edit).toHaveBeenLastCalledWith('fitness/squadra.md', { etag: 'e2', ops: [second], save: false }))
+  })
+
   it('says when the note changed under the draft, and keeps saying it', async () => {
     // The third check comes after the note changed.
     let checks = 0
@@ -232,6 +252,30 @@ describe('the draft of the bridge office/1', () => {
     from({ type: 'refresh' })
     await vi.waitFor(() => expect(edit).toHaveBeenLastCalledWith('fitness/squadra.md', { etag: 'e3', ops: [{ op: 'add_role', role: 'a' }], save: false }))
     await vi.waitFor(() => expect(posted.at(-1)!.msg).toMatchObject({ draft: { rebased: true } }))
+  })
+
+  it('does not take its own save for a change of someone else', async () => {
+    let version = 'e1'
+    let late: (() => void) | null = null
+    let hold = false
+    const edit = vi.fn(async (_p: string, body: { etag: string; save: boolean }) => {
+      if (body.save) version = 'e2'
+      const out = answer({ saved: body.save, changed: body.etag !== version && !body.save, etag: version })
+      // A check that read the note before the save, and answers after it.
+      if (hold && !body.save) {
+        hold = false
+        await new Promise<void>((r) => (late = r))
+      }
+      return out
+    })
+    const { posted, from, bridge } = await editing({ edit })
+    hold = true
+    from({ type: 'edit', op: { op: 'add_role', role: 'a' } })
+    await settle()
+    expect(await bridge.save()).toBe(true)
+    late!()
+    await vi.waitFor(() => expect(posted.at(-1)!.msg).toMatchObject({ type: 'team', draft: { ops: 0, rebased: false } }))
+    expect(edit).toHaveBeenLastCalledWith('fitness/squadra.md', { etag: 'e2', ops: [], save: false })
   })
 
   it('edits nothing where the reader may not write', async () => {

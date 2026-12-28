@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,11 +27,11 @@ import (
 // notesOfType lists the notes of project, of every project for "", whose
 // frontmatter says type typ and meets conds.
 func (s *Server) notesOfType(project, typ string, conds ...index.FieldCond) ([]string, error) {
-	opts := index.QueryOptions{Where: append([]index.FieldCond{{Field: "type", Op: index.OpEq, Values: []string{typ}}}, conds...)}
+	opts := index.QueryOptions{Where: append([]index.FieldCond{{Field: "type", Op: index.OpEq, Values: []string{typ}}}, conds...), Sort: "path"}
 	if project != "" {
 		opts.Projects = []string{project}
 	}
-	hits, err := s.everyHit(opts)
+	hits, err := s.index.QueryAll(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -38,23 +40,6 @@ func (s *Server) notesOfType(project, typ string, conds ...index.FieldCond) ([]s
 		out[i] = h.Path
 	}
 	return out, nil
-}
-
-// everyHit is every note opts matches, by path: the pages of a query.
-func (s *Server) everyHit(opts index.QueryOptions) ([]index.QueryHit, error) {
-	opts.Sort, opts.Limit = "path", index.QueryMaxLimit
-	var out []index.QueryHit
-	for {
-		hits, total, err := s.index.Query(opts)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, hits...)
-		opts.Offset += opts.Limit
-		if opts.Offset >= total {
-			return out, nil
-		}
-	}
 }
 
 // fleetTeams are the teams of project whose block reads, by path.
@@ -100,23 +85,80 @@ func (s *Server) fleetTasks(project string) ([]fleet.Task, error) {
 // index: the file of a task in another state is not read. The closed ones
 // are most of a project's, and a list of the open ones read them all.
 func (s *Server) fleetTasksIn(project string, want func(status string) bool) ([]fleet.Task, error) {
-	hits, err := s.everyHit(index.QueryOptions{Projects: []string{project}, Fields: []string{fleet.KeyStatus},
+	hits, err := s.index.QueryAll(index.QueryOptions{Projects: []string{project}, Fields: []string{fleet.KeyStatus}, Sort: "path",
 		Where: []index.FieldCond{{Field: "type", Op: index.OpEq, Values: []string{fleet.TaskType}}}})
 	if err != nil {
 		return nil, err
 	}
+	s.tasksMu.Lock()
+	kept := s.tasksRead[project]
+	s.tasksMu.Unlock()
+	next := make(map[string]readTask, len(hits))
 	out := make([]fleet.Task, 0, len(hits))
 	for _, h := range hits {
+		k, ok := kept[h.Path]
+		if ok {
+			next[h.Path] = k
+		}
 		if st := h.Fields[fleet.KeyStatus]; len(st) == 1 && !h.Lists[fleet.KeyStatus] && !want(strings.TrimSpace(st[0])) {
 			continue
 		}
-		note, err := s.vault.Load(h.Path)
-		if err != nil {
+		if k, ok = s.readTaskNote(h.Path, k); !ok {
 			continue
 		}
-		out = append(out, fleet.ReadTask(h.Path, note.Content))
+		next[h.Path] = k
+		out = append(out, k.copy())
 	}
+	s.tasksMu.Lock()
+	if s.tasksRead == nil {
+		s.tasksRead = map[string]map[string]readTask{}
+	}
+	s.tasksRead[project] = next
+	s.tasksMu.Unlock()
 	return out, nil
+}
+
+// readTask is a task as its note of that time and size reads. A listing
+// reads every task of its project, most of them closed long ago, at each
+// tick of the pipelines and each move of a card: a note that did not change
+// is not read again.
+type readTask struct {
+	task fleet.Task
+	mod  time.Time
+	size int64
+}
+
+// settled is how old a note's last change is for its time to tell it from
+// the next one: two writes close together may leave the same.
+const settled = 2 * time.Second
+
+// readTaskNote is the task at rel, k when its note is still the one k read.
+func (s *Server) readTaskNote(rel string, k readTask) (readTask, bool) {
+	if !k.mod.IsZero() {
+		if abs, err := s.vault.Abs(rel); err == nil {
+			if st, err := os.Stat(abs); err == nil && st.ModTime().Equal(k.mod) && st.Size() == k.size {
+				return k, true
+			}
+		}
+	}
+	at := time.Now()
+	note, err := s.vault.Load(rel)
+	if err != nil {
+		return readTask{}, false
+	}
+	k = readTask{task: fleet.ReadTask(rel, note.Content), mod: note.ModTime, size: note.Size}
+	if at.Sub(k.mod) < settled {
+		k.mod = time.Time{}
+	}
+	return k, true
+}
+
+// copy is the task for a caller, who may change its lists.
+func (k readTask) copy() fleet.Task {
+	t := k.task
+	t.DependsOn, t.For = slices.Clone(t.DependsOn), slices.Clone(t.For)
+	t.Paths, t.Forbid = slices.Clone(t.Paths), slices.Clone(t.Forbid)
+	return t
 }
 
 // fleetRead reads one task.

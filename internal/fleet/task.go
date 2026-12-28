@@ -122,8 +122,13 @@ func IsTask(raw string) bool {
 
 // ReadTask reads the task of the note at p from its content.
 func ReadTask(p string, content []byte) Task {
+	return TaskOf(p, parser.ParseFrontmatterFields(parser.FrontmatterRawForPath(p, content)))
+}
+
+// TaskOf is ReadTask for a note whose frontmatter is read already: fm is its
+// fields (parser.Frontmatter.Fields).
+func TaskOf(p string, fm map[string]any) Task {
 	project, _, _ := strings.Cut(p, "/")
-	fm := parser.ParseFrontmatterFields(parser.FrontmatterRawForPath(p, content))
 	str := func(k string) string {
 		s, _ := fm[k].(string)
 		return strings.TrimSpace(s)
@@ -217,7 +222,8 @@ func TaskPath(project, title string, at time.Time) string {
 func (n NewTask) Render(project string, at time.Time) []byte {
 	var b bytes.Buffer
 	b.WriteString("---\n")
-	fmt.Fprintf(&b, "title: %s\n", yamlString(n.Title))
+	title := strings.Join(strings.Fields(n.Title), " ")
+	fmt.Fprintf(&b, "title: %s\n", yamlString(title))
 	fmt.Fprintf(&b, "type: %s\n", TaskType)
 	status := n.Status
 	if status == "" {
@@ -267,7 +273,7 @@ func (n NewTask) Render(project string, at time.Time) []byte {
 	fmt.Fprintf(&b, "created: %s\n", at.Format(time.RFC3339))
 	fmt.Fprintf(&b, "tags: [%s, type:task]\n", project)
 	b.WriteString("---\n\n")
-	fmt.Fprintf(&b, "# %s\n\n", strings.TrimSpace(n.Title))
+	fmt.Fprintf(&b, "# %s\n\n", title)
 	if body := strings.TrimSpace(n.Body); body != "" {
 		b.WriteString(body)
 		b.WriteString("\n")
@@ -275,12 +281,13 @@ func (n NewTask) Render(project string, at time.Time) []byte {
 	return b.Bytes()
 }
 
-// yamlString quotes s when YAML would not read it back as the same text.
+// yamlString quotes s when YAML would not read it back as the same text, or
+// it has a character that often needs it.
 func yamlString(s string) string {
 	if s == "" || strings.ContainsAny(s, ":#[]{},&*!|>'\"%@`") || strings.TrimSpace(s) != s {
 		return strconv.Quote(s)
 	}
-	return s
+	return frontmatter.Scalar(s)
 }
 
 // Set writes the keys of set on a task's content and removes those of
@@ -305,13 +312,29 @@ func Set(content []byte, set map[string]any, unset ...string) ([]byte, error) {
 // all of it (the fitness pilot, 2026-10-25: a coordinator read its
 // reviewer's reports as empty).
 func AppendSection(content []byte, heading, text string) []byte {
-	out := bytes.TrimRight(content, "\n")
-	out = append(out, "\n\n## "...)
-	out = append(out, heading...)
-	out = append(out, "\n\n"...)
-	out = append(out, demoteHeadings(strings.TrimSpace(text))...)
-	out = append(out, '\n')
-	return out
+	out := closeFence(string(bytes.TrimRight(content, "\n")))
+	return []byte(out + "\n\n## " + heading + "\n\n" + closeFence(demoteHeadings(strings.TrimSpace(text))) + "\n")
+}
+
+// closeFence closes the code block text leaves open, as a report cut at its
+// longest does: the sections after it would be code.
+func closeFence(text string) string {
+	var f parser.Fences
+	open := ""
+	for line := range strings.SplitSeq(text, "\n") {
+		f.Code(line)
+		// An empty line is code only inside a block.
+		if in := f; !in.Code("") {
+			open = ""
+		} else if open == "" {
+			open = strings.TrimSpace(line)
+		}
+	}
+	if open == "" {
+		return text
+	}
+	n := len(open) - len(strings.TrimLeft(open, open[:1]))
+	return text + "\n" + open[:n]
 }
 
 // demoteHeadings puts the headings of text two levels down, but in its
@@ -411,6 +434,40 @@ func (t Task) Waits(deps map[string]Task, now time.Time) string {
 	return ""
 }
 
+// Above are the objectives a sub-task of parent is under, parent and those
+// it is a sub-task of: they close after it, so it waits for none of them.
+func Above(byPath map[string]Task, parent string) map[string]bool {
+	out := map[string]bool{}
+	for p := parent; p != "" && !out[p]; p = byPath[p].Parent {
+		out[p] = true
+	}
+	return out
+}
+
+// WaitsForAbove is the objective above (Above) that dep waits for, itself or
+// through the tasks it depends on, "" for none: a sub-task that depended on
+// dep would never start.
+func WaitsForAbove(byPath map[string]Task, above map[string]bool, dep string) string {
+	seen := map[string]bool{}
+	var walk func(p string) string
+	walk = func(p string) string {
+		if above[p] {
+			return p
+		}
+		if seen[p] || byPath[p].Status == Completed {
+			return ""
+		}
+		seen[p] = true
+		for _, d := range byPath[p].DependsOn {
+			if o := walk(d); o != "" {
+				return o
+			}
+		}
+		return ""
+	}
+	return walk(dep)
+}
+
 // Moves are the states a holder moves its task to while it works on it;
 // Ends those it closes it with.
 var (
@@ -489,13 +546,31 @@ func (t Task) LeaseOver(now time.Time) bool {
 	return t.ClaimedBy != "" && !t.LeaseUntil.IsZero() && now.After(t.LeaseUntil) && !Ended(t.Status)
 }
 
-// AfterLease is the state of t given back after its lease: submitted for
-// another attempt, failed at the max-th.
+// AsksPerson says whether a task in state s waits for a person: for an
+// answer, for an approval, or to be made ready.
+func AsksPerson(s string) bool { return s == InputRequired || s == Review || s == Backlog }
+
+// AfterLease is the state of t given back after its lease. One that waits
+// for a person keeps waiting: the work up to there is done, and no attempt
+// failed. One at work goes back to submitted for another attempt, or fails
+// at the max-th; one a person submitted again stays so, whoever held it.
 func AfterLease(t Task, max int) string {
-	if t.Attempts >= max {
+	switch {
+	case AsksPerson(t.Status):
+		return t.Status
+	case t.Attempts >= max && t.Status != Submitted:
 		return Failed
 	}
 	return Submitted
+}
+
+// Resumes says whether t is for an agent to go on with: at work, held by
+// nobody, and taken before, as when a person's answer puts back to work a
+// task whose lease ended while it asked. One nobody took yet is a person's
+// own; an objective that waits for its sub-tasks (Waiting) is for the
+// caller to leave out.
+func (t Task) Resumes() bool {
+	return t.Status == Working && t.ClaimedBy == "" && t.Attempts > 0
 }
 
 // GiveBack gives back t, which its holder kept past its lease, at at (in
@@ -506,9 +581,12 @@ func GiveBack(t Task, content []byte, max int, at time.Time) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return AppendSection(out, at.Format("2006-01-02 15:04")+" — lease ended",
-		fmt.Sprintf("%s held the task until %s without a heartbeat (attempt %d of %d).", t.ClaimedBy,
-			t.LeaseUntil.In(at.Location()).Format(time.RFC3339), t.Attempts, max)), nil
+	until := t.LeaseUntil.In(at.Location()).Format(time.RFC3339)
+	text := fmt.Sprintf("%s held the task until %s without a heartbeat (attempt %d of %d).", t.ClaimedBy, until, t.Attempts, max)
+	if AsksPerson(t.Status) {
+		text = fmt.Sprintf("%s held the task until %s without a heartbeat. It still waits for a person (%s): back to submitted, an agent takes it again.", t.ClaimedBy, until, t.Status)
+	}
+	return AppendSection(out, at.Format("2006-01-02 15:04")+" — lease ended", text), nil
 }
 
 // ToReview sends t, held by holder, to review with its report, for a

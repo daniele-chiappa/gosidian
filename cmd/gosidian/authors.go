@@ -8,10 +8,8 @@ import (
 
 	"github.com/gosidian/gosidian/internal/audit"
 	"github.com/gosidian/gosidian/internal/auth"
-	"github.com/gosidian/gosidian/internal/calfeed"
 	"github.com/gosidian/gosidian/internal/gitsync"
 	"github.com/gosidian/gosidian/internal/index"
-	"github.com/gosidian/gosidian/internal/marks"
 	"github.com/gosidian/gosidian/internal/trash"
 	"github.com/gosidian/gosidian/internal/vault"
 	"github.com/gosidian/gosidian/internal/webauth"
@@ -22,16 +20,31 @@ import (
 // takes it. Errors are logged, never fatal: the authors are a convenience
 // of queries, not a guarantee.
 func wireAuthors(idx *index.Index, al *audit.Log, names *authorNames) {
-	var events []index.AuthorEvent
-	if err := al.Each(func(e audit.Entry) {
-		events = append(events, authorEvents(e, names)...)
-	}); err != nil {
+	r, err := keptReplay(idx)
+	if err != nil {
+		log.Printf("authors: the replay kept in the index: %v", err)
+	}
+	part := "the lines added to the audit log"
+	if r.Read.Size == 0 {
+		part = "the whole audit log"
+	}
+	n, ok, err := r.read(al)
+	if !ok {
+		r, part = newAuthorsReplay(), "the whole audit log, which is not the one read before"
+		n, _, err = r.read(al)
+	}
+	if err != nil {
 		log.Printf("authors: read the audit log: %v", err)
 	}
-	if err := idx.RebuildAuthors(events); err != nil {
+	if r.moved {
+		if err := r.keep(idx); err != nil {
+			log.Printf("authors: keep the replay: %v", err)
+		}
+	}
+	if err := idx.RebuildAuthors(r.named(names)); err != nil {
 		log.Printf("authors: rebuild: %v", err)
 	} else {
-		log.Printf("authors: %d write(s) replayed from the audit log", len(events))
+		log.Printf("authors: %d write(s) replayed from %s", n, part)
 	}
 	al.OnWrite(func(e audit.Entry) {
 		for _, ev := range authorEvents(e, names) {
@@ -74,10 +87,14 @@ func wireGitWriters(s *gitsync.Sync, al *audit.Log, names *authorNames, v *vault
 	})
 }
 
+// writerNamer says who wrote an audit entry: as shown (authorNames), or as
+// the replay keeps it (authorsReplay).
+type writerNamer interface{ of(e audit.Entry) string }
+
 // authorEvents reads an audit entry as the writes of the notes it holds,
 // for their authors in the index: a restore from the trash is a create of
 // each note it brought back, by who restored it (BUG-148).
-func authorEvents(e audit.Entry, names *authorNames) []index.AuthorEvent {
+func authorEvents(e audit.Entry, names writerNamer) []index.AuthorEvent {
 	if _, notes, ok := restoreFromTrash(e); ok {
 		by := names.of(e)
 		evs := make([]index.AuthorEvent, 0, len(notes))
@@ -119,7 +136,7 @@ func restoreFromTrash(e audit.Entry) (origin string, notes []string, ok bool) {
 
 // authorEvent reads an audit entry as a write of a note, or of a project's
 // notes; other entries (attachments, tokens, settings…) are not.
-func authorEvent(e audit.Entry, names *authorNames) (index.AuthorEvent, bool) {
+func authorEvent(e audit.Entry, names writerNamer) (index.AuthorEvent, bool) {
 	switch e.Action {
 	case audit.ActionCreate, audit.ActionUpdate, audit.ActionAppend, audit.ActionDelete, audit.ActionRename,
 		audit.ActionRestore, audit.ActionDeleteProject, audit.ActionRenameProject:
@@ -231,81 +248,42 @@ func wireChat(c interface{ Changed(path string) }, al *audit.Log) {
 // other path, a folder or a project, with a trailing slash (as for the
 // marks, "v1.2" is a folder).
 func chatPlace(p string) string {
-	if strings.HasSuffix(strings.ToLower(p), ".md") {
+	if isMarkdown(p) {
 		return p
 	}
 	return p + "/"
 }
 
-// wireMarks keeps the marks of the notes with them (IMP-188): a note, a
-// folder or a project renamed takes its marks along, deleted loses them.
-func wireMarks(m *marks.Store, al *audit.Log) {
-	al.OnWrite(func(e audit.Entry) {
-		var err error
-		// Marks are on markdown notes: any other path is a folder, "v1.2"
-		// included (a file renamed then matches no set).
-		folder := !strings.HasSuffix(strings.ToLower(e.Path), ".md")
-		switch e.Action {
-		case audit.ActionRename:
-			if e.To == "" {
-				return
-			}
-			if folder {
-				err = m.Renamed(e.Path+"/", e.To+"/")
-			} else {
-				err = m.Renamed(e.Path, e.To)
-			}
-		case audit.ActionDelete:
-			if folder {
-				err = m.Deleted(e.Path + "/")
-			} else {
-				err = m.Deleted(e.Path)
-			}
-		case audit.ActionRenameProject:
-			err = m.Renamed(e.Path+"/", e.To+"/")
-		case audit.ActionDeleteProject:
-			err = m.Deleted(e.Path + "/")
-		default:
-			return
-		}
-		if err != nil {
-			log.Printf("marks: %s %s: %v", e.Action, e.Path, err)
-		}
-	})
-}
+func isMarkdown(p string) bool { return strings.HasSuffix(strings.ToLower(p), ".md") }
 
-// wireCalendarFeeds keeps the calendar links on their notes (IMP-240): a
-// note, a folder or a project renamed takes its links along, deleted
-// closes them.
-func wireCalendarFeeds(f *calfeed.Store, al *audit.Log) {
+// followNotes keeps the records of s, what the log calls them, on the notes
+// they are about: a note, a folder or a project renamed takes them along,
+// deleted loses them. The marks (IMP-188) and the calendar links (IMP-240).
+func followNotes(what string, s interface {
+	Renamed(from, to string) error
+	Deleted(path string) error
+}, al *audit.Log) {
 	al.OnWrite(func(e audit.Entry) {
+		from, to := e.Path+"/", e.To+"/"
+		// Only markdown notes have them: any other path is a folder, "v1.2"
+		// included (a file renamed then matches no record).
+		if (e.Action == audit.ActionRename || e.Action == audit.ActionDelete) && isMarkdown(e.Path) {
+			from, to = e.Path, e.To
+		}
 		var err error
-		folder := !strings.HasSuffix(strings.ToLower(e.Path), ".md")
 		switch e.Action {
-		case audit.ActionRename:
+		case audit.ActionRename, audit.ActionRenameProject:
 			if e.To == "" {
 				return
 			}
-			if folder {
-				err = f.Renamed(e.Path+"/", e.To+"/")
-			} else {
-				err = f.Renamed(e.Path, e.To)
-			}
-		case audit.ActionDelete:
-			if folder {
-				err = f.Deleted(e.Path + "/")
-			} else {
-				err = f.Deleted(e.Path)
-			}
-		case audit.ActionRenameProject:
-			err = f.Renamed(e.Path+"/", e.To+"/")
-		case audit.ActionDeleteProject:
-			err = f.Deleted(e.Path + "/")
+			err = s.Renamed(from, to)
+		case audit.ActionDelete, audit.ActionDeleteProject:
+			err = s.Deleted(from)
 		default:
 			return
 		}
 		if err != nil {
-			log.Printf("calendar links: %s %s: %v", e.Action, e.Path, err)
+			log.Printf("%s: %s %s: %v", what, e.Action, e.Path, err)
 		}
 	})
 }

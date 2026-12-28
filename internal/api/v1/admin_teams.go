@@ -98,6 +98,22 @@ func (r *Router) teamsReady(w http.ResponseWriter) bool {
 	return true
 }
 
+// teamError answers a team the store does not take: 409 for a name taken.
+func teamError(w http.ResponseWriter, err error) {
+	code := http.StatusBadRequest
+	if strings.Contains(err.Error(), "already exists") {
+		code = http.StatusConflict
+	}
+	WriteError(w, code, CodeValidationFormat, err.Error())
+}
+
+// publishTeam tells the web UI that who sees the projects of team changed.
+func (r *Router) publishTeam(team projects.Team) {
+	for p := range team.Grants {
+		r.publishSidebarEvent("update", p)
+	}
+}
+
 func (r *Router) handleAdminTeams(w http.ResponseWriter, req *http.Request) {
 	if !r.teamsReady(w) {
 		return
@@ -119,11 +135,7 @@ func (r *Router) handleAdminTeams(w http.ResponseWriter, req *http.Request) {
 		}
 		t, err := r.deps.Projects.CreateTeam(body.Name, body.Description)
 		if err != nil {
-			code := http.StatusBadRequest
-			if strings.Contains(err.Error(), "already exists") {
-				code = http.StatusConflict
-			}
-			WriteError(w, code, CodeValidationFormat, err.Error())
+			teamError(w, err)
 			return
 		}
 		r.auditAccess(user, audit.ActionTeamCreate, t.ID, t.Name)
@@ -171,11 +183,7 @@ func (r *Router) handleAdminTeam(w http.ResponseWriter, req *http.Request, user 
 		}
 		t, err := r.deps.Projects.UpdateTeam(team.ID, body.Name, body.Description)
 		if err != nil {
-			code := http.StatusBadRequest
-			if strings.Contains(err.Error(), "already exists") {
-				code = http.StatusConflict
-			}
-			WriteError(w, code, CodeValidationFormat, err.Error())
+			teamError(w, err)
 			return
 		}
 		r.auditAccess(user, audit.ActionTeamUpdate, t.ID, t.Name)
@@ -186,9 +194,7 @@ func (r *Router) handleAdminTeam(w http.ResponseWriter, req *http.Request, user 
 			return
 		}
 		r.auditAccess(user, audit.ActionTeamDelete, team.ID, team.Name)
-		for p := range team.Grants {
-			r.publishSidebarEvent("update", p)
-		}
+		r.publishTeam(team)
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		WriteError(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed")
@@ -225,9 +231,7 @@ func (r *Router) handleAdminTeamUsers(w http.ResponseWriter, req *http.Request, 
 			return
 		}
 		r.auditAccess(user, audit.ActionTeamUserAdd, team.ID+"/"+target.ID, "")
-		for p := range team.Grants {
-			r.publishSidebarEvent("update", p)
-		}
+		r.publishTeam(team)
 		t, _ := r.deps.Projects.Team(team.ID)
 		WriteJSON(w, http.StatusCreated, r.toTeamView(t))
 	case http.MethodDelete:
@@ -240,9 +244,7 @@ func (r *Router) handleAdminTeamUsers(w http.ResponseWriter, req *http.Request, 
 			return
 		}
 		r.auditAccess(user, audit.ActionTeamUserRemove, team.ID+"/"+userID, "")
-		for p := range team.Grants {
-			r.publishSidebarEvent("update", p)
-		}
+		r.publishTeam(team)
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		WriteError(w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed")

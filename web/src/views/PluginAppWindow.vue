@@ -388,7 +388,7 @@ onMounted(async () => {
     valid.value = note.valid ?? null
     // Any markdown note can have a design: the app of the layout bridge
     // lays out those no app claims. No other bridge does.
-    const found = apps.find((a) => a.note_type === type) ?? apps.find((a) => a.bridge === LAYOUT_BRIDGE)
+    const found = apps.find((a) => type && a.note_type === type) ?? apps.find((a) => a.bridge === LAYOUT_BRIDGE)
     if (!found) problem.value = t('plugin_app.no_app', { type: type || '—' })
     else if (!BRIDGES.has(found.bridge))
       problem.value = t('plugin_app.unknown_bridge', { bridge: found.bridge })

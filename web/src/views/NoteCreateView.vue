@@ -12,18 +12,22 @@
  *   - Layout:   a note `type: layout` (IMP-226), opened in the app a plugin
  *               offers for it: the kind shows only when there is one.
  *   - Calendar: a note with a ```calendar block (IMP-240).
+ *   - Document: a PDF or an office document turned into markdown in the
+ *               browser by the app a plugin offers for it (IMP-254): the
+ *               kind shows only when there is one.
  *
  * Restores manual note creation, which the v2.0 HTMX→Vue migration never
  * ported (IMP-058); the backend (POST /notes, POST /attach) was already there.
  */
-import { ref, computed, nextTick, onMounted, useId, watch } from 'vue'
+import { ref, computed, defineAsyncComponent, nextTick, onMounted, shallowRef, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { createNote } from '@/api/notes'
 import { runQuery } from '@/api/query'
 import { attachFile } from '@/api/attach'
 import { projectOfPath, useTreeStore } from '@/stores/tree'
 import { base, planciaKey, useOpenWindow } from '@/composables/planciaKey'
-import { appForType } from '@/composables/pluginApps'
+import { appForBridge, appForType } from '@/composables/pluginApps'
+import type { PluginApp } from '@/api/layouts'
 import { noteFrontmatter } from './noteFrontmatter'
 import { useExtraCatalog } from '@/composables/useExtraCatalog'
 import { useAuthStore } from '@/stores/auth'
@@ -40,10 +44,24 @@ const { t } = useI18n()
 const treeStore = useTreeStore()
 const openWindow = useOpenWindow()
 
-type Kind = 'markdown' | 'image' | 'diagram' | 'calendar' | 'layout' | 'discussion'
+type Kind = 'markdown' | 'image' | 'diagram' | 'calendar' | 'layout' | 'discussion' | 'document'
 const kind = ref<Kind>('markdown')
 const canLayout = ref(false)
+// A document converted in the browser: what the form knows of it is whether
+// its text is ready, and the title it has.
+const ConvertDocument = defineAsyncComponent(() => import('@/components/domain/ConvertDocument.vue'))
+const convertWords = useExtraCatalog('convert')
+const converter = shallowRef<PluginApp | null>(null)
+const documentEl = ref<{ note: (title: string, project: string) => Promise<string> } | null>(null)
+const documentReady = ref(false)
+const documentTitle = ref('')
+function onDocument(ready: boolean, title: string) {
+  documentReady.value = ready
+  documentTitle.value = title
+}
+
 onMounted(async () => {
+  void appForBridge('convert/1').then((a) => (converter.value = a))
   canLayout.value = (await appForType('layout')) !== null
   if (canLayout.value && props.startKind) kind.value = props.startKind
 })
@@ -179,6 +197,8 @@ async function submit() {
       content = frontmatter([['type', 'layout'], ...layoutStart()])
     } else if (kind.value === 'discussion') {
       content = frontmatter([['type', 'discussion']]) + `# ${title.value.trim() || slug.value}\n\n` + discussionBlock()
+    } else if (kind.value === 'document') {
+      content = await documentEl.value!.note(title.value.trim() || documentTitle.value || slug.value, project.value)
     } else {
       content = frontmatter()
       mode = 'edit'
@@ -255,8 +275,8 @@ async function submit() {
       {{ t('note_create.location_prefix') }} <span class="font-mono">{{ folder || t('note_create.root') }}/</span>
     </p>
 
-    <!-- Kind toggle -->
-    <div class="inline-flex h-control rounded border border-border overflow-hidden text-sm mb-4">
+    <!-- Kind toggle: on more lines where the kinds do not fit one -->
+    <div class="inline-flex flex-wrap rounded border border-border overflow-hidden text-sm mb-4 [&>button]:h-control [&>button]:whitespace-nowrap">
       <button
         type="button"
         class="px-3"
@@ -299,12 +319,27 @@ async function submit() {
         :class="kind === 'layout' ? 'bg-accent text-accent-fg' : 'hover:bg-surface-hover'"
         @click="kind = 'layout'"
       >{{ t('note_create.kind_layout') }}</button>
+      <button
+        v-if="converter && convertWords.ready.value"
+        type="button"
+        class="px-3"
+        data-kind-document
+        :class="kind === 'document' ? 'bg-accent text-accent-fg' : 'hover:bg-surface-hover'"
+        @click="kind = 'document'"
+      >{{ t('convert.kind') }}</button>
     </div>
 
     <form
       class="space-y-4"
       @submit.prevent="submit"
     >
+      <ConvertDocument
+        v-if="kind === 'document' && converter"
+        ref="documentEl"
+        :app="converter"
+        @chosen="(stem) => (name = stem)"
+        @ready="onDocument"
+      />
       <label class="block">
         <span class="text-sm text-text-muted">{{ t('note_create.name_label') }}</span>
         <input
@@ -334,7 +369,7 @@ async function submit() {
         <input
           v-model="title"
           type="text"
-          :placeholder="slug || t('note_create.title_placeholder')"
+          :placeholder="(kind === 'document' && documentTitle) || slug || t('note_create.title_placeholder')"
           class="mt-1 h-control py-0 w-full rounded bg-bg-elevated border border-border-input px-3 focus:outline-none focus:ring-2 focus:ring-focus"
         >
       </label>
@@ -461,7 +496,7 @@ async function submit() {
         <button
           type="submit"
           class="h-control px-3 rounded bg-accent text-accent-fg hover:bg-accent-hover disabled:opacity-50"
-          :disabled="!slug || creating"
+          :disabled="!slug || creating || (kind === 'document' && !documentReady)"
         >{{ creating ? t('note_create.submitting') : t('note_create.submit') }}</button>
         <button
           type="button"

@@ -211,7 +211,11 @@ An agent in a session works on the cards with its MCP token, as an
   that `memory_task_heartbeat` renews. A card held past its lease goes
   back to the top of the first column of `submitted` with the next move on
   its board, an agent's or a person's, before its columns are counted; at
-  the `[agents] max_attempts`-th attempt (3) it fails;
+  the `[agents] max_attempts`-th attempt (3) it fails. A card in a column
+  of `input-required`, `review` or `backlog` waits for a person: it stays in
+  its place, held by nobody, and no attempt fails. A person who moves it to
+  `submitted` gives it to the next agent, one who moves it to `working` to
+  the agent that takes it by its path;
 - `memory_task_update(path, column)` moves the card it holds to a column
   of `working`, `input-required`, `review` or `submitted` (which gives it
   back), with a `message` in the card; `memory_task_update(path,

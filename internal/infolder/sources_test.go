@@ -92,13 +92,17 @@ func token() string {
 type memSources struct {
 	mu       sync.Mutex
 	bindings []Binding
+	err      error
 	src      *memSource
 }
 
-func (s *memSources) Bindings() []Binding {
+func (s *memSources) Bindings() ([]Binding, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]Binding(nil), s.bindings...)
+	if s.err != nil {
+		return nil, s.err
+	}
+	return append([]Binding(nil), s.bindings...), nil
 }
 
 func (s *memSources) Session(_ context.Context, b Binding) (SourceSession, error) {
@@ -707,5 +711,92 @@ func TestValidFolder(t *testing.T) {
 		if ValidFolder(name) != want {
 			t.Errorf("%q: %v", name, !want)
 		}
+	}
+}
+
+// A source's folder and a local one whose names differ by case only: the
+// source's listing, and its end, leave the local files' rows alone.
+func TestSource_LocalFolderDiffersByCase(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "p/IN/NC/local.txt", "local")
+	f.scan(t)
+	if err := f.s.SetStatus("p", []string{"p/IN/NC/local.txt"}, StatusDone, ""); err != nil {
+		t.Fatal(err)
+	}
+	m := newMemSource(t)
+	m.put("a.txt", "a")
+	srcs := f.bind(t, m, Binding{Project: "p", Folder: "nc", Plugin: "mem", Source: "docs"})
+	f.check(t)
+	if r := f.files(t)["p/IN/NC/local.txt"]; r.Status != StatusDone {
+		t.Errorf("after the listing: %+v", r)
+	}
+	srcs.mu.Lock()
+	srcs.bindings = nil
+	srcs.mu.Unlock()
+	f.check(t)
+	if r := f.files(t)["p/IN/NC/local.txt"]; r.Status != StatusDone || len(f.files(t)) != 1 {
+		t.Errorf("after the unbind: %+v, %v", r, keys(f.files(t)))
+	}
+}
+
+// A source that names a file twice, as an archive with two files of one
+// name does, is listed all the same, the first one kept; in the changes
+// the last word on a file wins.
+func TestSource_FileNamedTwice(t *testing.T) {
+	f := newFixture(t)
+	b := Binding{Project: "p", Folder: "nc", Plugin: "mem", Source: "docs"}
+	twice := []RemoteFile{{Path: "a.txt", Size: 1, ETag: "e1"}, {Path: "a.txt", Size: 2, ETag: "e2"}}
+	if _, err := f.s.applyRemote(b, twice, true); err != nil {
+		t.Fatalf("a listing with a file twice: %v", err)
+	}
+	if err := f.s.SetStatus("p", []string{"p/IN/nc/a.txt"}, StatusDone, ""); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := f.s.applyRemote(b, twice, true); err != nil || changed {
+		t.Errorf("the same listing again: changed %v, %v", changed, err)
+	}
+	if r := f.files(t)["p/IN/nc/a.txt"]; r.ETag != "e1" || r.Status != StatusDone {
+		t.Errorf("a.txt %+v", r)
+	}
+	if _, err := f.s.applyRemote(b, []RemoteFile{
+		{Path: "a.txt", Deleted: true}, {Path: "a.txt", Size: 3, ETag: "e3"},
+		{Path: "b.txt", Size: 1, ETag: "b1"}, {Path: "b.txt", Deleted: true},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	rows := f.files(t)
+	if r, ok := rows["p/IN/nc/a.txt"]; !ok || r.ETag != "e3" || r.Status != StatusNew {
+		t.Errorf("removed and made again: %v %+v", ok, r)
+	}
+	if _, ok := rows["p/IN/nc/b.txt"]; ok {
+		t.Error("made and removed, b.txt is still there")
+	}
+}
+
+// Bindings that cannot be read are not bindings gone: the source's files
+// keep their rows, with what the pipelines did with them.
+func TestSource_BindingsThatDoNotRead(t *testing.T) {
+	f := newFixture(t)
+	m := newMemSource(t)
+	m.put("a.txt", "a")
+	srcs := f.bind(t, m, Binding{Project: "p", Folder: "nc", Plugin: "mem", Source: "docs"})
+	f.check(t)
+	if err := f.s.SetStatus("p", []string{"p/IN/nc/a.txt"}, StatusDone, ""); err != nil {
+		t.Fatal(err)
+	}
+	fail := func(err error) {
+		srcs.mu.Lock()
+		defer srcs.mu.Unlock()
+		srcs.err = err
+	}
+	fail(errors.New("the file does not read"))
+	f.check(t)
+	if st, err := f.s.SourceStates("p"); err != nil || len(st) != 1 || st[0].Status != "off" {
+		t.Errorf("states %+v %v", st, err)
+	}
+	fail(nil)
+	f.check(t)
+	if r := f.files(t)["p/IN/nc/a.txt"]; r.Status != StatusDone {
+		t.Errorf("a.txt %+v", r)
 	}
 }

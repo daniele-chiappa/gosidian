@@ -137,7 +137,8 @@ describe('DiscussionBlock (IMP-265)', () => {
       priority: 'high',
     })
     expect(w.findAll('[data-discussion-messages] li')).toHaveLength(2)
-    // A message of an agent, in the note of the day: read on from the last.
+    // A message of an agent, in the note of the day: read on from the last
+    // one read, not from one's own.
     api.fetch.mockResolvedValue(
       page({
         messages: [
@@ -153,8 +154,43 @@ describe('DiscussionBlock (IMP-265)', () => {
     )
     sse.listeners.get('note')!({ path: 'p/rag/2026-12-18.md' })
     await flushPromises()
-    expect(api.fetch).toHaveBeenLastCalledWith('p/rag.md', '20261218-104300.000-c3d4', 200)
+    expect(api.fetch).toHaveBeenLastCalledWith('p/rag.md', '20261218-104205.123-a1b2', 200)
     expect(w.findAll('[data-discussion-messages] li')).toHaveLength(3)
+  })
+
+  it('reads a message written just before its own', async () => {
+    api.fetch.mockResolvedValue(page())
+    const w = await mountDiscussion()
+    const message = (id: string, author: string) => ({ id, at: '2026-12-18T10:43:00Z', author, level: 50, text: `From ${author}` })
+    // An agent's message comes a moment before the person's: the answer to
+    // the person's arrives first, then the event of the note of the day.
+    const before = message('20261218-104259.900-aaaa', 'capo')
+    const own = message('20261218-104300.000-c3d4', 'alice')
+    api.post.mockResolvedValue({ message: own })
+    await w.find('[data-discussion-text]').setValue('Eccomi')
+    await w.find('[data-discussion-form]').trigger('submit')
+    await flushPromises()
+    api.fetch.mockImplementation(async (_p: string, since = '') =>
+      page({ messages: [before, own].filter((m) => m.id > since), next: own.id }),
+    )
+    sse.listeners.get('note')!({ path: 'p/rag/2026-12-18.md' })
+    await flushPromises()
+    expect(w.findAll('[data-discussion-messages] li').map((li) => li.attributes('data-id')).slice(1)).toEqual([before.id, own.id])
+  })
+
+  it('does not put the messages of the discussion shown before in the next one', async () => {
+    api.fetch.mockResolvedValue(page())
+    const w = await mountDiscussion()
+    let late: (p: unknown) => void = () => {}
+    api.fetch.mockReturnValueOnce(new Promise((r) => (late = r)))
+    sse.listeners.get('note')!({ path: 'p/rag/2026-12-18.md' })
+    const next = { ...page().messages[0]!, id: '20261218-110000.000-bbbb', text: 'Altro' }
+    api.fetch.mockResolvedValue(page({ path: 'p/altra.md', folder: 'p/altra', messages: [next], next: next.id }))
+    await w.setProps({ notePath: 'p/altra.md' })
+    await flushPromises()
+    late(page({ messages: [{ ...page().messages[0]!, id: '20261218-120000.000-cccc' }], next: '20261218-120000.000-cccc' }))
+    await flushPromises()
+    expect(w.findAll('[data-discussion-messages] li').map((li) => li.attributes('data-id'))).toEqual([next.id])
   })
 
   it('pauses for the chair level, and a closed discussion takes no message', async () => {

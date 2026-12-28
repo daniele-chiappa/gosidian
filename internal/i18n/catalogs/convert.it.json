@@ -1,0 +1,32 @@
+{
+  "convert": {
+    "kind": "Documento",
+    "intro": "Un PDF con testo, un documento Word, Excel o PowerPoint diventa una nota in markdown, convertito in questo browser. Non viene inviato da nessuna parte finché non crei la nota.",
+    "file_label": "Documento",
+    "stop": "Interrompi",
+    "loading": "Caricamento del convertitore…",
+    "converting": "Conversione di {name}…",
+    "facts": {
+      "pages": "{n} pagina | {n} pagine",
+      "tables": "{n} tabella | {n} tabelle",
+      "pictures": "{n} figura | {n} figure"
+    },
+    "preview": "Testo della nota",
+    "preview_cut": "Qui si vede solo l’inizio.",
+    "keep": "Conserva il documento come allegato, collegato dalla nota",
+    "keep_hint": "Se una pipeline del progetto converte i documenti che arrivano, di questo farà un’altra nota.",
+    "pdf_hint": "Di un PDF qui si legge solo il testo: titoli, tabelle e figure non vengono riconosciuti. Per averli, caricalo e convertilo sul server.",
+    "thin": "La pagina {pages} non ha testo da leggere e resta fuori: forse è una scansione, che la conversione del server legge. | Le pagine {pages} non hanno testo da leggere e restano fuori: forse sono scansioni, che la conversione del server legge.",
+    "missing": "{n} figura non si è potuta conservare, per il suo formato. | {n} figure non si sono potute conservare, per il loro formato.",
+    "too_long": "La nota supererebbe 1 MiB, il massimo che la web UI può scrivere. Carica il documento e convertilo sul server.",
+    "no_answer": "La pagina del convertitore non risponde. Il plugin può essere spento, o questo browser non lo raggiunge.",
+    "failed": {
+      "no_text": "Questo documento non ha testo da leggere: è una scansione, o è fatto di immagini. Caricalo e convertilo sul server, che legge il testo nelle immagini.",
+      "too_large": "Il documento supera {limit}, il massimo che si converte in questo browser. Caricalo e convertilo sul server.",
+      "timeout": "La conversione ha superato {limit} secondi ed è stata fermata. Carica il documento e convertilo sul server.",
+      "unsupported": "Qui si convertono solo documenti PDF, Word (docx), Excel (xlsx) e PowerPoint (pptx).",
+      "locked": "Il documento è protetto da una password.",
+      "unreadable": "Non è stato possibile convertire il documento in questo browser."
+    }
+  }
+}

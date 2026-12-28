@@ -67,6 +67,26 @@ A batch **closes** when nothing changed in its folder for 60 seconds, or
 at once when a file named `.done` appears in it (a marker that a copy
 script writes last; the server removes it when it can, and a marker it
 cannot remove counts once). A closed batch is what the `in` pipelines take.
+A server stopped just as a batch closes tells them at its next start, and
+no file or batch runs twice for it. A batch that closes while the pipelines
+are off on the server starts nothing later, when they are turned on.
+
+**A file the server cannot read** (its permissions, an error of the disk)
+has status `error` and says why, in the IN window, in the API and in
+`in.list` (`error: permission denied`). It does not hold its batch, which
+closes with the others: nobody knows how long the file will take, and the
+others have work to do. The run of a batch is told which files were left out
+(`trigger.left_out`), and the server's log says it. The file is tried again
+at every scan (one whose failed read took long, less often), and once it
+reads it is `new`, in the open batch of its folder: its pipelines start then.
+Set aside meanwhile, it stays set aside. A file that goes while it is read
+is no error.
+
+A folder the server cannot list shows as a row of its own, with why (`error:
+"folder: permission denied"`, `size: -1`). The files known in it stay as
+they were, those that arrive in it are seen once it opens, and the rest of
+the IN folder goes on. A file whose permissions close after the server read
+it is not noticed until a run asks for it.
 
 Files also arrive from a remote store through a plugin's source (below),
 and from the web UI and the REST API, uploaded (next).
@@ -206,7 +226,7 @@ time, with nothing on its disk.
 | `new` | arrived or changed, and no run took it yet |
 | `working` | a run took it |
 | `done` | the run that took it ended well, or the pipeline said so (`in.move`) |
-| `error` | the run that took it failed, or the pipeline said so |
+| `error` | the run that took it failed, or the pipeline said so; or the server cannot read it, and `error` says why |
 | `ignored` | set aside, by a pipeline or by hand |
 
 A file that changes is new again. The state of the files, with their hash

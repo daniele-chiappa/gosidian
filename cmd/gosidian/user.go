@@ -16,20 +16,15 @@ import (
 	"github.com/gosidian/gosidian/internal/config"
 	"github.com/gosidian/gosidian/internal/projects"
 	"github.com/gosidian/gosidian/internal/qrsvg"
-	"github.com/gosidian/gosidian/internal/statedir"
 	"github.com/gosidian/gosidian/internal/vault"
 	"github.com/gosidian/gosidian/internal/webauth"
 	"golang.org/x/term"
 )
 
 // runUserCmd implements `gosidian user <action>`: setup / add / disable /
-// list / status / totp-reset.
+// list / status / totp-reset / ldap-reset.
 func runUserCmd(args []string) {
-	if len(args) == 0 {
-		userUsage()
-		os.Exit(2)
-	}
-	action, rest := args[0], args[1:]
+	action, rest := cliAction("user", args, userUsage, "setup", "add", "disable", "list", "status", "totp-reset", "ldap-reset")
 	switch action {
 	case "setup":
 		userSetup(rest)
@@ -43,12 +38,8 @@ func runUserCmd(args []string) {
 		userStatus(rest)
 	case "totp-reset":
 		userTOTPReset(rest)
-	case "-h", "--help", "help":
-		userUsage()
-	default:
-		fmt.Fprintf(os.Stderr, "unknown user action %q\n\n", action)
-		userUsage()
-		os.Exit(2)
+	case "ldap-reset":
+		userLDAPReset(rest)
 	}
 }
 
@@ -68,6 +59,9 @@ Actions:
   status      Show whether the login is on, and the owner
   totp-reset  Clear a user's two-factor secret and recovery codes
               (lost authenticator; works while the server is running)
+  ldap-reset  Untie an LDAP account from its entry of the directory: the
+              next sign-in with its name ties it again (a directory made
+              again, or an entry deleted and created anew)
 
 The commands work with the server running: it re-reads the accounts on
 its next request. A fresh install gets its owner "admin" at the first
@@ -93,21 +87,11 @@ Disable options:
   --all              Remove every account instead
 
 totp-reset options:
-  --username <s>     Account to reset (required)`)
-}
+  --username <s>     Account to reset (required)
 
-// cliStateDir resolves the state dir like `serve` does (ADR-023):
-// --state-dir > GOSIDIAN_STATE_DIR > <vault>/.gosidian.
-func cliStateDir(vaultDir, stateDirFlag string) string {
-	abs, err := filepath.Abs(cliVaultDir(vaultDir))
-	if err != nil {
-		log.Fatalf("vault: %v", err)
-	}
-	sdir, _, err := statedir.Resolve(abs, stateDirFlag, os.Getenv(statedir.EnvVar))
-	if err != nil {
-		log.Fatalf("state dir: %v", err)
-	}
-	return sdir
+ldap-reset options:
+  --username <s>     Account to untie
+  --all              Untie every LDAP account instead`)
 }
 
 func openWebauth(vaultDir, stateDirFlag string) *webauth.Store {
@@ -121,13 +105,12 @@ func openWebauth(vaultDir, stateDirFlag string) *webauth.Store {
 
 func userSetup(args []string) {
 	fs := flag.NewFlagSet("user setup", flag.ExitOnError)
-	vaultDir := fs.String("vault", "", "vault directory")
-	stateDirFlag := fs.String("state-dir", "", "state dir (default <vault>/.gosidian; env GOSIDIAN_STATE_DIR)")
+	vaultDir, stateDirFlag := stateFlags(fs)
 	username := fs.String("username", "admin", "account username")
 	enableTOTP := fs.Bool("totp", false, "enable TOTP")
 	pwStdin := fs.Bool("password-stdin", false, "read password from stdin instead of prompt")
 	replace := fs.Bool("replace", false, "wipe EVERY account and start over with this owner (tokens and grants of the removed accounts stop working)")
-	_ = fs.Parse(args)
+	parseArgs(fs, args, 0)
 
 	store := openWebauth(*vaultDir, *stateDirFlag)
 	// Refuse before prompting for a password that would be thrown away.
@@ -240,17 +223,16 @@ func printRecoveryCodes(codes []string) {
 // accounts file on its next request (mtime check).
 func userTOTPReset(args []string) {
 	fs := flag.NewFlagSet("user totp-reset", flag.ExitOnError)
-	vaultDir := fs.String("vault", "", "vault directory")
-	stateDirFlag := fs.String("state-dir", "", "state dir (default <vault>/.gosidian; env GOSIDIAN_STATE_DIR)")
+	vaultDir, stateDirFlag := stateFlags(fs)
 	username := fs.String("username", "", "account to reset (required)")
-	_ = fs.Parse(args)
+	parseArgs(fs, args, 0)
 	if *username == "" {
 		log.Fatal("--username is required")
 	}
 
 	store := openWebauth(*vaultDir, *stateDirFlag)
 	if !store.Enabled() {
-		log.Fatal("auth disabled: no accounts provisioned")
+		log.Fatal("no accounts: `gosidian user setup` creates the owner")
 	}
 	u, ok := store.UserByUsername(*username)
 	if !ok {
@@ -268,18 +250,50 @@ func userTOTPReset(args []string) {
 	fmt.Println("goes through enrolment again (new QR, new recovery codes).")
 }
 
+// userLDAPReset implements `gosidian user ldap-reset`: the way back for the
+// accounts a directory refuses because its entries have new identifiers.
+// The next to sign in with the name has the account, so the name must be
+// the same person's.
+func userLDAPReset(args []string) {
+	fs := flag.NewFlagSet("user ldap-reset", flag.ExitOnError)
+	vaultDir, stateDirFlag := stateFlags(fs)
+	username := fs.String("username", "", "account to untie")
+	all := fs.Bool("all", false, "untie every LDAP account")
+	parseArgs(fs, args, 0)
+	if *all == (*username != "") {
+		log.Fatal("ldap-reset: say which account with --username <name>, or every LDAP account with --all")
+	}
+
+	store := openWebauth(*vaultDir, *stateDirFlag)
+	id := ""
+	if !*all {
+		u, ok := store.UserByUsername(*username)
+		if !ok {
+			log.Fatalf("user %q not found", *username)
+		}
+		if u.AuthSource != "ldap" {
+			log.Fatalf("ldap-reset: %q is not an LDAP account", *username)
+		}
+		id = u.ID
+	}
+	n, err := store.ForgetLDAPEntries(id)
+	if err != nil {
+		log.Fatalf("ldap-reset: %v", err)
+	}
+	fmt.Printf("%d account(s) untied from the directory's entry: the next sign-in with the name ties each again.\n", n)
+}
+
 // userAdd implements `gosidian user add`: a member or guest account, added
 // to the others (IMP-089). Like an account the owner creates from the web
 // UI, it must change its password at its first sign-in, and a member gets
 // its personal project when the server gives them.
 func userAdd(args []string) {
 	fs := flag.NewFlagSet("user add", flag.ExitOnError)
-	vaultDir := fs.String("vault", "", "vault directory")
-	stateDirFlag := fs.String("state-dir", "", "state dir (default <vault>/.gosidian; env GOSIDIAN_STATE_DIR)")
+	vaultDir, stateDirFlag := stateFlags(fs)
 	username := fs.String("username", "", "account username (required)")
 	roleFlag := fs.String("role", string(webauth.RoleMember), "member or guest")
 	pwStdin := fs.Bool("password-stdin", false, "read the first password from stdin instead of prompt")
-	_ = fs.Parse(args)
+	parseArgs(fs, args, 0)
 	if *username == "" {
 		log.Fatal("--username is required")
 	}
@@ -358,11 +372,10 @@ func userAdd(args []string) {
 // either it refuses: the bare command used to remove every account.
 func userDisable(args []string) {
 	fs := flag.NewFlagSet("user disable", flag.ExitOnError)
-	vaultDir := fs.String("vault", "", "vault directory")
-	stateDirFlag := fs.String("state-dir", "", "state dir (default <vault>/.gosidian; env GOSIDIAN_STATE_DIR)")
+	vaultDir, stateDirFlag := stateFlags(fs)
 	username := fs.String("username", "", "account to disable")
 	all := fs.Bool("all", false, "remove EVERY account and turn the login off")
-	_ = fs.Parse(args)
+	parseArgs(fs, args, 0)
 	switch {
 	case *all && *username != "":
 		log.Fatal("disable: --username or --all, not both")
@@ -408,13 +421,13 @@ func userDisable(args []string) {
 func userDisableAll(vaultDir, stateDirFlag string) {
 	store := openWebauth(vaultDir, stateDirFlag)
 	if !store.Enabled() {
-		fmt.Println("Auth already disabled.")
+		fmt.Println("No accounts.")
 		return
 	}
 	if err := store.Disable(); err != nil {
 		log.Fatalf("disable: %v", err)
 	}
-	fmt.Println("Auth disabled (no users provisioned).")
+	fmt.Println("Every account removed: nobody can sign in.")
 	fmt.Println("With the default config the web UI is now unusable — every data route")
 	fmt.Println("requires a token. Run `gosidian user setup` to provision an owner, or set")
 	fmt.Println("GOSIDIAN_OPEN_MODE=readonly to serve an anonymous read-only view of public")
@@ -425,9 +438,8 @@ func userDisableAll(vaultDir, stateDirFlag string) {
 // userList implements `gosidian user list`: one line per account.
 func userList(args []string) {
 	fs := flag.NewFlagSet("user list", flag.ExitOnError)
-	vaultDir := fs.String("vault", "", "vault directory")
-	stateDirFlag := fs.String("state-dir", "", "state dir (default <vault>/.gosidian; env GOSIDIAN_STATE_DIR)")
-	_ = fs.Parse(args)
+	vaultDir, stateDirFlag := stateFlags(fs)
+	parseArgs(fs, args, 0)
 
 	store := openWebauth(*vaultDir, *stateDirFlag)
 	users := store.ListUsers()
@@ -466,13 +478,12 @@ func userList(args []string) {
 
 func userStatus(args []string) {
 	fs := flag.NewFlagSet("user status", flag.ExitOnError)
-	vaultDir := fs.String("vault", "", "vault directory")
-	stateDirFlag := fs.String("state-dir", "", "state dir (default <vault>/.gosidian; env GOSIDIAN_STATE_DIR)")
-	_ = fs.Parse(args)
+	vaultDir, stateDirFlag := stateFlags(fs)
+	parseArgs(fs, args, 0)
 
 	store := openWebauth(*vaultDir, *stateDirFlag)
 	if !store.Enabled() {
-		fmt.Println("disabled")
+		fmt.Println("disabled  no accounts, nobody can sign in")
 		return
 	}
 	fmt.Printf("enabled  username=%s  totp=%v\n", store.Username(), store.TOTPEnabled())

@@ -59,7 +59,7 @@ func (s *Server) registerTaskTools() {
 	), s.handleTaskCreate)
 
 	s.impl.AddTool(mcp.NewTool("memory_task_claim",
-		mcp.WithDescription("Take a ready task as an outside agent (IMP-195): working, held by your token for [agents] lease (15 min), renewed by memory_task_heartbeat; an ended lease gives it back. With board: its next card, text (what done means there) and stale cards; a column at its wip limit refuses it. A run's agent takes none."),
+		mcp.WithDescription("Take a ready task as an outside agent (IMP-195): working, held by your token for [agents] lease (15 min), renewed by memory_task_heartbeat; an ended lease gives it back, unless it waits for a person. With board: its next card, text (what done means there) and stale cards; a column at its wip limit refuses it. A run's agent takes none."),
 		mcp.WithString("path", mcp.Description("The task's note.")),
 		mcp.WithString("board", mcp.Description("Or a board's note ([[p/board]]).")),
 	), s.handleTaskClaim)
@@ -193,6 +193,7 @@ func (s *Server) handleTasks(ctx context.Context, req mcp.CallToolRequest) (*mcp
 		Waits string `json:"waits,omitempty"`
 	}
 	rows := []row{}
+	waiting := fleet.Waiting(tasks)
 	for _, t := range tasks {
 		if team != "" && t.Team != team || board != "" && t.Board != board || role != "" && t.Assignee != role || !listed(t.Status) {
 			continue
@@ -202,6 +203,9 @@ func (s *Server) handleTasks(ctx context.Context, req mcp.CallToolRequest) (*mcp
 			// A task at work waits too: its run held, its objective's
 			// coordinator without budget.
 			r.Waits = waits[t.Path]
+		}
+		if r.Waits == "" && t.Resumes() && !waiting[t.Path] && (t.Team == "" || t.Assignee != teams[t.Team].Coordinator) {
+			r.Waits = "held by nobody: an agent takes it by its path, or submitted starts it again"
 		}
 		rows = append(rows, r)
 	}
@@ -382,6 +386,12 @@ func (s *Server) handleTaskCreate(ctx context.Context, req mcp.CallToolRequest) 
 	if res != nil {
 		return res, nil
 	}
+	above := fleet.Above(byPath, parent)
+	for _, d := range deps {
+		if o := fleet.WaitsForAbove(byPath, above, d); o != "" {
+			return mcp.NewToolResultErrorf("depends_on %s: the task would wait for %s, the objective it is under, which closes after it", d, o), nil
+		}
+	}
 	n.DependsOn = deps
 	// The sub-task of a card is a card of its board.
 	w := taskWrite{tok: tok}
@@ -544,7 +554,24 @@ func (s *Server) handleTaskClaim(ctx context.Context, req mcp.CallToolRequest) (
 	project, _, _ := strings.Cut(rel, "/")
 	now := time.Now()
 	lease := now.Add(s.taskLease())
+	var tasks []fleet.Task
+	if cur, _, err := s.fleetRead(rel); err == nil && cur.Resumes() {
+		if tasks, err = s.fleetTasks(project); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+	}
 	t, err := s.fleetUpdate(ctx, taskWrite{tok: tok}, rel, func(cur fleet.Task, content []byte) ([]byte, error) {
+		if cur.Status == fleet.Working && cur.LeaseOver(now) {
+			// The pipelines give it back too, in a project that runs some
+			// on its tasks. One that waits for a person is not taken.
+			var err error
+			if content, err = fleet.GiveBack(cur, content, s.taskMaxAttempts(), clock.Now()); err != nil {
+				return nil, err
+			}
+			if cur = fleet.ReadTask(rel, content); cur.Status == fleet.Failed {
+				return content, nil
+			}
+		}
 		deps := map[string]fleet.Task{}
 		for _, d := range cur.DependsOn {
 			if !strings.HasPrefix(d, project+"/") || path.Clean(d) != d {
@@ -554,8 +581,8 @@ func (s *Server) handleTaskClaim(ctx context.Context, req mcp.CallToolRequest) (
 				deps[d] = t
 			}
 		}
-		if w := cur.Waits(deps, now); w != "" {
-			return nil, fmt.Errorf("the task does not start: %s", w)
+		if err := claimable(cur, deps, tasks, now); err != nil {
+			return nil, err
 		}
 		return fleet.Set(content, map[string]any{fleet.KeyStatus: fleet.Working, fleet.KeyClaimedBy: holder,
 			fleet.KeyLeaseUntil: clock.NoteTime(lease), fleet.KeyAttempts: cur.Attempts + 1, fleet.KeyUpdated: clock.NoteTime(now)})
@@ -563,7 +590,29 @@ func (s *Server) handleTaskClaim(ctx context.Context, req mcp.CallToolRequest) (
 	if err != nil {
 		return taskError(err), nil
 	}
+	if t.Status == fleet.Failed {
+		return mcp.NewToolResultErrorf("the task failed: its last attempt's lease ended (attempt %d of %d); submitted again, it may be taken", t.Attempts, s.taskMaxAttempts()), nil
+	}
 	return taskResult(t, map[string]any{"lease_until": clock.NoteTime(lease)})
+}
+
+// claimable refuses the claim of t by its path, and says why: it waits for a
+// task of deps, for its holder or for a person, or it is closed. One a
+// person put back to working after the agent that asked let it go
+// (fleet.Task.Resumes) is taken like one submitted, unless it is an
+// objective whose sub-tasks are among tasks.
+func claimable(t fleet.Task, deps map[string]fleet.Task, tasks []fleet.Task, now time.Time) error {
+	if t.Resumes() && !fleet.Waiting(tasks)[t.Path] {
+		t.Status = fleet.Submitted
+	}
+	w := t.Waits(deps, now)
+	switch {
+	case w == "":
+		return nil
+	case fleet.AsksPerson(t.Status):
+		w += ", it waits for a person, who submits it for an agent to take it"
+	}
+	return fmt.Errorf("the task does not start: %s", w)
 }
 
 // claimCard takes the card at rel of board, or the board's next card when
@@ -605,8 +654,8 @@ func (s *Server) claimCard(ctx context.Context, board, rel string) (*mcp.CallToo
 	}
 	lease := now.Add(s.taskLease())
 	t, warning, err := s.moveCard(ctx, taskWrite{tok: tok}, b, cards, cur, "", fleet.Working, nil, func(c fleet.Task, content []byte, status string) ([]byte, error) {
-		if w := c.Waits(byPath, now); w != "" {
-			return nil, fmt.Errorf("the task does not start: %s", w)
+		if err := claimable(c, byPath, cards, now); err != nil {
+			return nil, err
 		}
 		return fleet.Set(content, map[string]any{fleet.KeyStatus: status, fleet.KeyClaimedBy: holder,
 			fleet.KeyLeaseUntil: clock.NoteTime(lease), fleet.KeyAttempts: c.Attempts + 1, fleet.KeyUpdated: clock.NoteTime(now)})

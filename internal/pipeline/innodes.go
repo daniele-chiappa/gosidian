@@ -124,7 +124,9 @@ func (e *Engine) INBatch(b infolder.Batch, files []infolder.File) {
 
 // batchInput is a batch run's trigger: the batch, and its files when they
 // fit in a run's input; otherwise files_listed is false and in.list with
-// batch: {{ trigger.batch }} reads them.
+// batch: {{ trigger.batch }} reads them. left_out are the files the batch
+// closed without, as they cannot be read: the first maxLeftOut of them, and
+// left_out_count says how many they are.
 func (e *Engine) batchInput(b infolder.Batch, files []infolder.File) map[string]any {
 	var bytes int64
 	list := make([]any, len(files))
@@ -132,7 +134,12 @@ func (e *Engine) batchInput(b infolder.Batch, files []infolder.File) map[string]
 		list[i] = inFileInput(f)
 		bytes += f.Size
 	}
-	in := map[string]any{"project": b.Project, "batch": b.ID, "dir": b.Dir, "count": len(files), "bytes": bytes, "files": list, "files_listed": true}
+	left := make([]any, 0, min(len(b.LeftOut), maxLeftOut))
+	for _, l := range b.LeftOut[:cap(left)] {
+		left = append(left, map[string]any{"file": l.Path, "error": l.Error})
+	}
+	in := map[string]any{"project": b.Project, "batch": b.ID, "dir": b.Dir, "count": len(files), "bytes": bytes, "files": list, "files_listed": true,
+		"left_out": left, "left_out_count": len(b.LeftOut)}
 	if raw, err := json.Marshal(in); err == nil && len(raw) > e.cfg.MaxInputBytes {
 		in["files"] = []any{}
 		in["files_listed"] = false
@@ -140,21 +147,38 @@ func (e *Engine) batchInput(b infolder.Batch, files []infolder.File) map[string]
 	return in
 }
 
+// maxLeftOut is how many of the files a batch left out its run is given.
+const maxLeftOut = 100
+
 func (e *Engine) startIN(p Pipeline, input map[string]any, key string, files []infolder.File) {
 	run, existing, err := e.Start(StartRequest{Path: p.Path, Trigger: TriggerIN, Input: input, Actor: "server", IdemKey: key})
 	if err != nil {
 		e.log.Warn("pipeline: an IN run", "pipeline", p.Path, "key", key, "err", err)
 		return
 	}
-	if existing || e.in == nil || p.Spec.Trigger.Leave {
+	if !existing && !p.Spec.Trigger.Leave {
+		e.takeFiles(run, files)
+	}
+}
+
+// takeFiles marks files working with run, which took them. The run works
+// already: a status it gave a file itself stays, and one that ended before
+// the mark leaves none working.
+func (e *Engine) takeFiles(run jobs.Run, files []infolder.File) {
+	if e.in == nil {
 		return
 	}
-	paths := make([]string, len(files))
-	for i, f := range files {
-		paths[i] = f.Path
+	paths := make([]string, 0, len(files))
+	for _, f := range files {
+		if now, err := e.in.Store().File(run.Project, f.Path); err != nil || now.Run != run.ID {
+			paths = append(paths, f.Path)
+		}
 	}
-	if err := e.in.SetStatus(p.Project, paths, infolder.StatusWorking, run.ID); err != nil {
+	if err := e.in.SetStatus(run.Project, paths, infolder.StatusWorking, run.ID); err != nil {
 		e.log.Warn("pipeline: marking the files of a run", "run", run.ID, "err", err)
+	}
+	if now, err := e.runner.Store().Run(run.ID); err == nil {
+		e.filesOfEnded(now)
 	}
 }
 
@@ -196,6 +220,9 @@ func inList(_ context.Context, env *Env, with map[string]any) (any, error) {
 		Limit:  int(number(with, "limit", infolder.DefaultLimit)),
 		Cursor: strings.TrimSpace(str(with, "cursor")),
 	}
+	// A batch's files are those its run was told of; status: error gives the
+	// ones that cannot be read too.
+	q.Readable = q.Batch != "" && q.Status == ""
 	if r, ok := with["recursive"].(bool); ok {
 		q.Shallow = !r
 	}
@@ -313,14 +340,8 @@ func (e *Engine) StartINFiles(pipelinePath string, files []infolder.File, actor 
 		if err != nil {
 			return run, err
 		}
-		if e.in != nil && !tr.Leave {
-			paths := make([]string, len(of))
-			for i, f := range of {
-				paths[i] = f.Path
-			}
-			if err := e.in.SetStatus(p.Project, paths, infolder.StatusWorking, run.ID); err != nil {
-				e.log.Warn("pipeline: marking the files of a run", "run", run.ID, "err", err)
-			}
+		if !tr.Leave {
+			e.takeFiles(run, of)
 		}
 		return run, nil
 	}

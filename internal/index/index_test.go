@@ -36,7 +36,7 @@ func TestIndex_UpsertAndBacklinks(t *testing.T) {
 	upsert(t, idx, "other.md", "Other", "# Other\nContent here")
 	upsert(t, idx, "hello.md", "Hello", "# Hello\nLinks to [[Other]] #demo")
 
-	backs, err := idx.Backlinks("other.md")
+	backs, err := idx.Backlinks("other.md", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestIndex_InboundResolution(t *testing.T) {
 		t.Errorf("outlink should be resolved to target.md, got %+v", outs)
 	}
 
-	backs, _ := idx.Backlinks("target.md")
+	backs, _ := idx.Backlinks("target.md", nil)
 	if len(backs) != 1 || backs[0].Path != "source.md" {
 		t.Errorf("backlinks = %+v, want [source.md]", backs)
 	}
@@ -219,7 +219,7 @@ func TestIndex_GraphData(t *testing.T) {
 	upsert(t, idx, "b.md", "B", "[[C]]")
 	upsert(t, idx, "c.md", "C", "leaf")
 
-	nodes, edges, err := idx.GraphData("", false)
+	nodes, edges, err := idx.GraphData("", false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func TestIndex_FragmentLinkResolution(t *testing.T) {
 			t.Errorf("fragment link %q should resolve to proj/bugs.md, got %q", o.Target, o.TargetPath)
 		}
 	}
-	backs, _ := idx.Backlinks("proj/bugs.md")
+	backs, _ := idx.Backlinks("proj/bugs.md", nil)
 	if len(backs) != 1 || backs[0].Path != "proj/plan.md" {
 		t.Errorf("backlinks = %+v, want [proj/plan.md]", backs)
 	}

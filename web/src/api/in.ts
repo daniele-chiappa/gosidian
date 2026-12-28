@@ -29,6 +29,9 @@ export interface INFile {
   /** "local", or the source of a source's folder: "<plugin>/<source>". */
   source: string
   batch?: string
+  /** Why the server cannot read it, in the system's words ("permission
+   *  denied"); "folder: …" for a folder it cannot list, whose size is -1. */
+  error?: string
   first_seen: string
   updated: string
 }

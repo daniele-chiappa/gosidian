@@ -4,16 +4,18 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
 	"log"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
-	"syscall"
+	"sync/atomic"
 	"time"
 
 	apiv1 "github.com/gosidian/gosidian/internal/api/v1"
@@ -43,6 +45,7 @@ import (
 	"github.com/gosidian/gosidian/internal/projectops"
 	"github.com/gosidian/gosidian/internal/projects"
 	"github.com/gosidian/gosidian/internal/scaffold"
+	"github.com/gosidian/gosidian/internal/secrets"
 	"github.com/gosidian/gosidian/internal/server"
 	"github.com/gosidian/gosidian/internal/server/events"
 	"github.com/gosidian/gosidian/internal/statedir"
@@ -86,6 +89,12 @@ func initLogger() {
 // version is injected at build time via -ldflags "-X main.version=...".
 var version = "dev"
 
+// runVersionCmd implements `gosidian version`.
+func runVersionCmd(args []string) {
+	parseArgs(flag.NewFlagSet("version", flag.ExitOnError), args, 0)
+	fmt.Println(version)
+}
+
 func main() {
 	// Before anything else reads local time: the zone of the times
 	// written into notes (IMP-208).
@@ -95,35 +104,34 @@ func main() {
 		log.Printf("TZ=%q: %v; note times stay in %s", os.Getenv("TZ"), tzErr, time.Local)
 	}
 
+	commands := map[string]func(args []string){
+		"token":        runTokenCmd,
+		"healthcheck":  runHealthcheckCmd,
+		"user":         runUserCmd,
+		"import-vault": runImportCmd,
+		"mirror":       runMirrorCmd,
+		"secret":       runSecretCmd,
+		"pipeline":     runPipelineCmd,
+		"plugin":       runPluginCmd,
+		"version":      runVersionCmd,
+	}
+	names := slices.Sorted(maps.Keys(commands))
 	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "token":
-			runTokenCmd(os.Args[2:])
+		name := os.Args[1]
+		switch name {
+		case "--version", "-version":
+			name = "version"
+		case "help":
+			os.Args[1] = "--help"
+		}
+		if run, ok := commands[name]; ok {
+			run(os.Args[2:])
 			return
-		case "healthcheck":
-			runHealthcheckCmd(os.Args[2:])
-			return
-		case "user":
-			runUserCmd(os.Args[2:])
-			return
-		case "import-vault":
-			runImportCmd(os.Args[2:])
-			return
-		case "mirror":
-			runMirrorCmd(os.Args[2:])
-			return
-		case "secret":
-			runSecretCmd(os.Args[2:])
-			return
-		case "pipeline":
-			runPipelineCmd(os.Args[2:])
-			return
-		case "plugin":
-			runPluginCmd(os.Args[2:])
-			return
-		case "version", "--version", "-version":
-			os.Stdout.WriteString(version + "\n")
-			return
+		}
+		// A misspelt command started a server.
+		if !strings.HasPrefix(os.Args[1], "-") {
+			usageError("unknown command %q%s: the commands are %s; without one, and with options alone, gosidian starts the server",
+				name, meant(name, names), strings.Join(names, ", "))
 		}
 	}
 
@@ -132,7 +140,18 @@ func main() {
 	dbPath := flag.String("db", "", "path to SQLite index file (default: <state-dir>/index.db)")
 	stateDir := flag.String("state-dir", "", "directory for machine-owned state — credentials, config, project flags, audit log, index (default: <vault>/.gosidian; env GOSIDIAN_STATE_DIR). Setting it moves those files out of the vault root, migrating them once at boot.")
 	mcpAddr := flag.String("mcp-addr", "", "Optional standalone MCP (HTTP+SSE) listen address (e.g. 127.0.0.1:8765). Deprecated: MCP is always served on the web port at /mcp (Streamable HTTP) and /mcp/sse (HTTP+SSE). Set this only when a separate listener is required for backward compatibility.")
+	flag.Usage = func() {
+		fmt.Fprintf(os.Stderr, "Usage: gosidian [options]              start the server\n"+
+			"       gosidian <command> [arguments]  one of %s\n\nOptions of the server:\n", strings.Join(names, ", "))
+		flag.PrintDefaults()
+	}
 	flag.Parse()
+	if arg := flag.Arg(0); flag.NArg() > 0 {
+		if _, ok := commands[arg]; ok {
+			usageError("%q after an option: a command goes first, gosidian %s [arguments]", arg, arg)
+		}
+		usageError("unexpected argument %q: the server takes options alone", arg)
+	}
 
 	// Env var overrides: CLI > env > default.
 	// Apply only when the flag is still at its default (user didn't pass it).
@@ -288,24 +307,23 @@ func main() {
 	// The same names are the authors of the git commits (IMP-222).
 	authors := &authorNames{tokens: tokenStore, accounts: webauthStore}
 	wireAuthors(idx, auditLog, authors)
-	// The marks the pipelines put on notes (IMP-188), in the state dir; a
-	// note renamed or deleted takes them along.
 	// The calendar links (IMP-240, F3), off unless [calendar] feeds.
 	var calFeeds *calfeed.Store
 	if cfg.Calendar.Feeds {
 		if calFeeds, err = calfeed.Open(filepath.Join(sdir, "calendar-feeds.json")); err != nil {
 			log.Fatalf("calendar links: %v", err)
 		}
-		wireCalendarFeeds(calFeeds, auditLog)
+		followNotes("calendar links", calFeeds, auditLog)
 		log.Printf("calendar links: on (%s<secret>.ics, %d reads an hour per link)", apiv1.FeedPath, cfg.Calendar.FeedRequestsPerHour)
 	}
+	// The marks the pipelines put on notes (IMP-188).
 	marksStore, err := marks.Open(filepath.Join(sdir, "marks.db"))
 	if err != nil {
 		log.Fatalf("marks: %v", err)
 	}
 	defer marksStore.Close()
 	marksStore.SetLimits(marks.Limits{Sets: cfg.Pipelines.MaxMarkSets, Marks: cfg.Pipelines.MaxMarks, Label: cfg.Pipelines.MaxMarkLabel, Text: cfg.Pipelines.MaxMarkText})
-	wireMarks(marksStore, auditLog)
+	followNotes("marks", marksStore, auditLog)
 
 	// v2.2: global TOTP policy from config. Backward-compat: if the mode
 	// resolves to "off" (the default) but an account already has a secret
@@ -513,13 +531,16 @@ func main() {
 	metrics.NotesGauge.Set(float64(scan.Notes))
 	log.Printf("scan complete in %s: %d notes, %d re-indexed, %d dropped",
 		time.Since(scanStart).Round(time.Millisecond), scan.Notes, scan.Reindexed, scan.Dropped)
+	logShut(scan.Shut)
 	// What the scan read and parsed, on every core, is garbage now: back to
 	// the system at once, where the scavenger would take minutes. On 5,087
 	// notes it kept 1.5-5.6 MiB of a server at rest of about 21.
 	debug.FreeOSMemory()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// What a second signal would cut.
+	var waiting atomic.Value
+	waiting.Store("the start")
+	ctx := stopOnSignals(func() string { return waiting.Load().(string) })
 
 	syncer.SetProjects(projectsStore)
 	syncer.SetStateDir(v.StateDirInside())
@@ -548,13 +569,11 @@ func main() {
 		if cfg.Git.Enabled {
 			syncer.TriggerCommitFor(rel)
 		}
-		if eventsHub != nil {
-			eventsHub.Publish(events.TopicTree, map[string]any{
-				"action": "fs_change",
-				"source": "watcher",
-				"path":   rel,
-			})
-		}
+		eventsHub.Publish(events.TopicTree, map[string]any{
+			"action": "fs_change",
+			"source": "watcher",
+			"path":   rel,
+		})
 	}
 	if cfg.Git.Enabled {
 		if syncer.Status().Healthy {
@@ -643,29 +662,29 @@ func main() {
 	// actions, on with either of them; [pipelines] enabled governs only the
 	// pipelines.
 	var runner *jobs.Runner
-	startJobs := func() {}
-	stopRunner := func(_ time.Duration, before func()) { before() }
 	if cfg.Automations.Enabled || cfg.Pipelines.Enabled {
-		runner, startJobs, stopRunner = openRunner(ctx, cfg, sdir)
+		runner = openRunner(cfg, sdir)
+		// Deferred, so after the last git commit: the runs its commit
+		// pipelines start are queued for the next start.
+		defer runner.Store().Close()
 	}
+	// The work that goes on while the server runs. It starts together, once
+	// every part is wired and the whole configuration accepted: a step, or a
+	// batch of an IN folder, that came before would find a part missing, and
+	// a start that ends refusing its configuration must do no work.
+	var background []func()
+	later := func(work func()) { background = append(background, work) }
 	// The automations of database notes (IMP-127 iteration 3): after the
 	// scan, so the first run sees every row.
 	if cfg.Automations.Enabled {
-		loc := time.Local
-		if tz := cfg.Automations.Timezone; tz != "" {
-			l, err := time.LoadLocation(tz)
-			if err != nil {
-				log.Fatalf("automations.timezone: %v", err)
-			}
-			loc = l
-		}
+		loc := timeZone("automations", cfg.Automations.Timezone)
 		engine, err := automation.New(mcpServer.AutomationHost(), automation.NewStore(filepath.Join(sdir, "automations.json")), loc, slog.Default())
 		if err != nil {
 			log.Printf("automations: %v; off until it is fixed", err)
 		} else {
 			engine.SetRunner(runner)
 			mcpServer.SetAutomations(engine)
-			go engine.Start(ctx, cfg.Automations.Interval)
+			later(func() { engine.Start(ctx, cfg.Automations.Interval) })
 			log.Printf("automations: enabled (every %s, time zone %s, state %s)", cfg.Automations.Interval, loc, filepath.Join(sdir, "automations.json"))
 		}
 	}
@@ -701,7 +720,8 @@ func main() {
 	// The plugins' registry, once the pipelines are on: its bindings of
 	// the sources follow a project's rename too.
 	var pluginReg *plugins.Registry
-	projectops.SetRenameHook(func(from, to string) {
+	secretsPath := filepath.Join(sdir, secrets.FileName)
+	projectops.SetRenameHook(func(from, to string, since time.Time) {
 		if err := inFolders.Store().ProjectRenamed(from, to); err != nil {
 			log.Printf("IN folders: the rename of %s to %s: %v", from, to, err)
 		}
@@ -709,6 +729,10 @@ func main() {
 			if err := pluginReg.ProjectRenamed(from, to); err != nil {
 				log.Printf("plugins: the sources bound to %s, renamed %s: %v", from, to, err)
 			}
+		}
+		// With the pipelines off, or no key, the secrets follow it too.
+		if err := secrets.ProjectRenamed(secretsPath, from, to, since); err != nil {
+			log.Printf("secrets: the ones of %s, renamed %s: %v", from, to, err)
 		}
 	})
 	// A project deleted forgets the state of its IN folder and its bound
@@ -722,33 +746,33 @@ func main() {
 				log.Printf("plugins: the sources bound to %s, deleted: %v", name, err)
 			}
 		}
+		switch names, err := secrets.ProjectRemoved(secretsPath, name); {
+		case err != nil:
+			log.Printf("secrets: the ones of %s, deleted: %v", name, err)
+		case len(names) > 0:
+			log.Printf("secrets: %s, deleted, no longer has %s; restored, it needs them assigned again", name, strings.Join(names, ", "))
+		}
 	})
-	go inFolders.Run(ctx)
+	later(func() { inFolders.Run(ctx) })
 	// The pipelines (IMP-166, ADR-035): after the scan, like the
 	// automations; off unless [pipelines] enabled.
 	if cfg.Pipelines.Enabled {
-		pluginReg = startPipelines(ctx, cfg, sdir, runner, mcpServer, inFolders, syncer)
-		var chatOrigins func() []string
-		if c := mcpServer.Chat(); c != nil {
-			wireChat(c, auditLog)
-			chatOrigins = c.FrameOrigins
-		}
+		pluginReg = startPipelines(ctx, later, cfg, sdir, runner, mcpServer, projectsStore, inFolders, syncer)
+		chat := mcpServer.Chat()
+		wireChat(chat, auditLog)
 		// The SPA frames the bots' pages and the plugins' apps (IMP-226).
-		reg := pluginReg
 		apiv1.SetFrameSources(func() []string {
-			var out []string
-			if chatOrigins != nil {
-				out = append(out, chatOrigins()...)
-			}
-			if reg != nil {
-				out = append(out, reg.AppOrigins()...)
-			}
-			return out
+			return slices.Concat(chat.FrameOrigins(), pluginReg.AppOrigins())
 		})
 	}
-	// The job runner starts with its executors registered (the automations'
-	// above, the pipelines' in startPipelines) and the plugins' limits set.
-	startJobs()
+	// The job runner takes back at once the steps the last process left
+	// running, and fails one whose kind has no executor: the automations'
+	// is registered above, the pipelines' in startPipelines.
+	stepsEnded := make(chan struct{})
+	if runner != nil {
+		later(func() { runner.Start(ctx); close(stepsEnded) })
+		log.Printf("job runner: on (%d workers, retention %s, state %s)", max(cfg.Pipelines.Workers, 1), cfg.Pipelines.Retention, filepath.Join(sdir, "jobs.db"))
+	}
 	// A token owned by a web account is narrowed on every request to what
 	// that account may currently read and write (BUG-055): the resolver maps
 	// the token's owner id to its live role; a disabled account fails closed.
@@ -822,9 +846,8 @@ func main() {
 	apiv1.SetI18n(i18nCfg.DefaultLang, i18nCfg.EnabledLangs)
 	// The iterations of the boards (IMP-216 phase 2): the server closes
 	// each at its end, every 5 minutes, with the pipelines and the
-	// automations on or off; after the pipelines, which it starts, and the
-	// language its review is written in.
-	go mcpServer.RunIterations(ctx, 5*time.Minute)
+	// automations on or off.
+	later(func() { mcpServer.RunIterations(ctx, 5*time.Minute) })
 	apiv1.OpenMode = cfg.Webauth.OpenMode == "readonly"
 	apiv1.SelfImproveEnabled = cfg.SelfImprove.Enabled
 	apiv1.SelfImproveProject = cfg.SelfImprove.TargetProject
@@ -843,7 +866,7 @@ func main() {
 				Password: cfg.SelfImprove.SMTPPassword,
 			},
 		}, slog.Default())
-		go digester.Start(ctx, cfg.SelfImprove.DigestInterval)
+		later(func() { digester.Start(ctx, cfg.SelfImprove.DigestInterval) })
 		log.Printf("self-improve: digest scheduler enabled (interval=%s)", cfg.SelfImprove.DigestInterval)
 	}
 
@@ -905,6 +928,9 @@ func main() {
 	// GOSIDIAN_SPA_MODE flag was retired alongside the HTMX
 	// templates and per-page handlers — see docs/migration-v2.md.
 
+	for _, work := range background {
+		go work()
+	}
 	if legacySwitch != nil {
 		log.Printf("MCP legacy listener on %s (DEPRECATED — clients should use %s/mcp)", *mcpAddr, *addr)
 		legacySwitch.Ready(mcpServer.Handler(""))
@@ -912,28 +938,72 @@ func main() {
 	webSwitch.Ready(srv)
 	log.Printf("listening on %s (web + MCP at /mcp, legacy SSE at /mcp/sse)", *addr)
 
+	waiting.Store("the open requests and the running steps, which the next start takes back")
 	<-ctx.Done()
 	log.Printf("shutting down")
-	// The runner puts its steps down first: a step a pipeline was writing
-	// lands before the last git commit, which comes before the jobs
-	// database closes, so that the runs it starts are there at the next
-	// start.
-	stopRunner(3*time.Second, func() {
-		if cfg.Git.Enabled {
-			syncer.Flush()
-		}
-	})
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	// Both listeners close first; the event streams and long polls end only
-	// then, so their clients reconnect to the next process (BUG-069).
-	server.Shutdown(shutdownCtx, func() {
-		eventsHub.Close(shutdownCtx)
-		mcpServer.CloseStreams()
-		if e := mcpServer.Pipelines(); e != nil {
-			e.CloseStreams()
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		// Both listeners close first; the event streams and long polls end
+		// only then, so their clients reconnect to the next process (BUG-069).
+		server.Shutdown(shutdownCtx, func() {
+			eventsHub.Close(shutdownCtx)
+			mcpServer.CloseStreams()
+			if e := mcpServer.Pipelines(); e != nil {
+				e.CloseStreams()
+			}
+		}, inflight, httpSrv, legacyMCPSrv)
+	}()
+	if runner != nil {
+		select {
+		case <-stepsEnded:
+		case <-time.After(3 * time.Second):
+			log.Printf("job runner: steps still running at shutdown, the next start takes them back")
 		}
-	}, inflight, httpSrv, legacyMCPSrv)
+	}
+	<-served
+	// The last commit comes when nothing writes any more: it has the notes
+	// of the last requests and of the steps just put down. Its push can take
+	// longer than all the rest.
+	if cfg.Git.Enabled {
+		waiting.Store("the last git commit and its push: the next commit takes along what they leave")
+		syncer.Flush()
+	}
+}
+
+// maxShutLines is how many folders and notes closed to the server the log
+// names at the start: a vault copied with another owner has one per note.
+const maxShutLines = 20
+
+// logShut names in the log what the scan could not read for its permissions
+// (vault.ScanStats.Shut).
+func logShut(shut []vault.Shut) {
+	for i, s := range shut {
+		if i == maxShutLines {
+			log.Printf("scan: and %d more that cannot be read", len(shut)-i)
+			return
+		}
+		kept := "nothing of it was in the index"
+		if s.Notes > 0 {
+			kept = fmt.Sprintf("the index keeps the %d note(s) it had there, as they were", s.Notes)
+		}
+		log.Printf("scan: %s cannot be read, skipped (%v): %s; give it to the server's user and restart", s.Path, s.Err, kept)
+	}
+}
+
+// timeZone is the zone tz of the section's timezone, the server's for "". One
+// that does not exist is fatal.
+func timeZone(section, tz string) *time.Location {
+	if tz == "" {
+		return time.Local
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		log.Fatalf("%s.timezone: %v", section, err)
+	}
+	return loc
 }
 
 // serveHTTP runs srv in the background; any error other than a clean

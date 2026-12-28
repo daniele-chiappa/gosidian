@@ -61,7 +61,7 @@ func checkBoards(_ context.Context, l *Linter, project string) ([]Issue, error) 
 			boards[n.Path] = nil
 		}
 		if n.is(fleet.TaskType) {
-			if t := fleet.ReadTask(n.Path, n.Content); t.Board != "" {
+			if t := fleet.TaskOf(n.Path, n.fm.Fields()); t.Board != "" {
 				cards = append(cards, t)
 			}
 		}

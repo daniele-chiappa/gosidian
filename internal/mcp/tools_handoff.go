@@ -246,11 +246,12 @@ func (s *Server) handoffCandidates(project, status string) ([]index.QueryHit, er
 		Projects: []string{project},
 		Folders:  []string{project + "/handoffs/**"},
 		Where:    []index.FieldCond{{Field: "type", Op: index.OpEq, Values: []string{"handoff"}}},
+		Sort:     "path",
 	}
 	if status != "all" {
 		opts.Where = append(opts.Where, index.FieldCond{Field: "status", Op: index.OpEq, Values: []string{status}})
 	}
-	return s.everyHit(opts)
+	return s.index.QueryAll(opts)
 }
 
 func (s *Server) handleClaimHandoff(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

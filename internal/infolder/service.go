@@ -57,9 +57,14 @@ type Service struct {
 	mu       sync.Mutex
 	sink     Sink
 	onChange func(project string)
-	markers  map[string]bool // the markers seen, by absolute path
+	markers  map[string]bool                 // the markers seen, by absolute path
+	retries  map[string]map[string]time.Time // when to try again the files that cannot be read, by project and path
 	locks    map[string]*sync.Mutex
 	wake     chan string
+
+	// The reads of the disk; a test puts its errors in their place.
+	open func(p string) (io.ReadCloser, error)
+	walk func(rel string, fn func(vault.INEntry) error, failed func(vault.INEntry, error) error) error
 
 	// The sources (sources.go).
 	src           Sources
@@ -103,8 +108,12 @@ func Open(dbPath string, v *vault.Vault, projects func() []string, opts Options)
 	if err != nil {
 		return nil, err
 	}
-	return &Service{store: st, v: v, projects: projects, opts: opts,
-		markers: map[string]bool{}, locks: map[string]*sync.Mutex{}, wake: make(chan string, 16),
+	open := func(p string) (io.ReadCloser, error) {
+		f, _, err := v.INOpen(p)
+		return f, err
+	}
+	return &Service{store: st, v: v, projects: projects, opts: opts, open: open, walk: v.INWalkPast,
+		markers: map[string]bool{}, retries: map[string]map[string]time.Time{}, locks: map[string]*sync.Mutex{}, wake: make(chan string, 16),
 		wakeSrc: make(chan string, 16), infos: map[string]SourceInfo{}, firstTry: map[string]time.Time{},
 		firstErr: map[string]string{}, remoteMarkers: map[string]map[string]bool{}, client: remoteClient()}, nil
 }
@@ -215,11 +224,12 @@ func (s *Service) Scan(project string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.hash(project); err != nil {
+	hashed, err := s.hash(project)
+	if err != nil {
 		return err
 	}
 	closed, err := s.closeBatches(project)
-	if changed || closed {
+	if changed || hashed || closed {
 		s.changed(project)
 	}
 	return err
@@ -241,9 +251,22 @@ func (s *Service) reconcile(project string) (bool, error) {
 		return ok
 	}
 	disk := map[string]vault.INEntry{}
-	err = s.v.INWalk(root, func(e vault.INEntry) error {
+	broken := map[string]string{} // what the walk could not list, and why
+	err = s.walk(root, func(e vault.INEntry) error {
 		if !inRemote(e.Path) {
 			disk[e.Path] = e
+		}
+		return nil
+	}, func(e vault.INEntry, err error) error {
+		why := whyUnread(err)
+		if why == "" {
+			return err
+		}
+		if !inRemote(e.Path) {
+			if e.Dir {
+				why = folderError + why
+			}
+			disk[e.Path], broken[e.Path] = e, why
 		}
 		return nil
 	})
@@ -265,7 +288,6 @@ func (s *Service) reconcile(project string) (bool, error) {
 	}
 	changed := false
 	now := s.opts.Now()
-	touched := map[string]bool{} // the groups whose batch changed
 
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
@@ -274,35 +296,38 @@ func (s *Service) reconcile(project string) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
-	batchOf := func(group string) (string, error) {
-		b, ok := open[group]
-		if !ok {
-			b = Batch{ID: newID(), Project: project, Dir: group, Opened: now}
-			if _, err := tx.Exec(`INSERT INTO batches (id, project, dir, opened, last_change) VALUES (?, ?, ?, ?, ?)`,
-				b.ID, project, group, nanos(now), nanos(now)); err != nil {
-				return "", err
-			}
-			open[group] = b
-		}
-		touched[group] = true
-		return b.ID, nil
-	}
+	j := newJoining(tx, project, open, now)
 	for p, e := range disk {
 		r, known := rows[p]
-		if known && r.Size == e.Size && r.Modified.Equal(e.ModTime.UTC()) {
+		if why := broken[p]; why != "" {
+			// A file known already stays as it is: hash says of one still to
+			// read why it cannot be.
+			if known && (r.Size >= 0 || r.Error == why) {
+				continue
+			}
+			changed = true
+			s.opts.Log.Warn("IN: cannot be read", "path", p, "err", why)
+			if _, err := tx.Exec(`INSERT INTO files (`+fileCols+`) VALUES (?, ?, ?, ?, ?, '', ?, '', ?, '', ?, ?, '', ?)
+				ON CONFLICT (project, path) DO UPDATE SET error = excluded.error, updated = excluded.updated`,
+				project, p, dirOf(root+"/", p), e.Size, nanos(e.ModTime), StatusError, SourceLocal, nanos(now), nanos(now), why); err != nil {
+				return false, err
+			}
+			continue
+		}
+		if known && r.Size == e.Size && sameTime(r.Modified, e.ModTime) {
 			continue
 		}
 		changed = true
 		dir := dirOf(root+"/", p)
-		id, err := batchOf(groupOf(dir))
+		id, err := j.batch(groupOf(dir))
 		if err != nil {
 			return false, err
 		}
 		if known {
-			_, err = tx.Exec(`UPDATE files SET size = ?, mtime = ?, sha256 = '', status = ?, run = '', batch = ?, updated = ? WHERE project = ? AND path = ?`,
+			_, err = tx.Exec(`UPDATE files SET size = ?, mtime = ?, sha256 = '', error = '', status = ?, run = '', batch = ?, updated = ? WHERE project = ? AND path = ?`,
 				e.Size, nanos(e.ModTime), StatusNew, id, nanos(now), project, p)
 		} else {
-			_, err = tx.Exec(`INSERT INTO files (`+fileCols+`) VALUES (?, ?, ?, ?, ?, '', ?, '', ?, ?, ?, ?, '')`,
+			_, err = tx.Exec(`INSERT INTO files (`+fileCols+`) VALUES (?, ?, ?, ?, ?, '', ?, '', ?, ?, ?, ?, '', '')`,
 				project, p, dir, e.Size, nanos(e.ModTime), StatusNew, SourceLocal, id, nanos(now), nanos(now))
 		}
 		if err != nil {
@@ -311,64 +336,105 @@ func (s *Service) reconcile(project string) (bool, error) {
 	}
 	for p := range rows {
 		if _, ok := disk[p]; !ok {
+			if inside(p, broken) {
+				continue // nobody can say whether it is still there
+			}
 			changed = true
 			if _, err := tx.Exec(`DELETE FROM files WHERE project = ? AND path = ?`, project, p); err != nil {
 				return false, err
 			}
 		}
 	}
-	for g := range touched {
-		if _, err := tx.Exec(`UPDATE batches SET last_change = ? WHERE id = ?`, nanos(now), open[g].ID); err != nil {
-			return false, err
-		}
-	}
-	return changed, tx.Commit()
+	return changed, j.commit()
 }
 
 // hash computes the SHA-256 of the files of a project that have none. A
-// file that changed while it was read keeps none, for the next scan.
-func (s *Service) hash(project string) error {
-	rows, err := s.store.db.Query(`SELECT path, size, mtime FROM files WHERE project = ? AND sha256 = '' AND source = ?`, project, SourceLocal)
+// file that changed while it was read keeps none, for the next scan; one
+// that cannot be read says why, and is tried again at each scan. It reports
+// whether a file cannot be read any more, or can again.
+func (s *Service) hash(project string) (bool, error) {
+	// A hash next to an error is a downgraded version's, which knew no errors.
+	rows, err := s.store.db.Query(`SELECT path, size, mtime, status, error FROM files WHERE project = ? AND source = ? AND size >= 0 AND (sha256 = '' OR error != '')`, project, SourceLocal)
 	if err != nil {
-		return err
+		return false, err
 	}
 	type todo struct {
 		path        string
 		size, mtime int64
+		status, why string
 	}
 	var list []todo
 	for rows.Next() {
 		var t todo
-		if err := rows.Scan(&t.path, &t.size, &t.mtime); err != nil {
+		if err := rows.Scan(&t.path, &t.size, &t.mtime, &t.status, &t.why); err != nil {
 			rows.Close()
-			return err
+			return false, err
 		}
 		list = append(list, t)
 	}
 	rows.Close()
+	// A commit is a sync of the disk: small files are written together, big
+	// ones as they come.
+	var sums, back []hashed
+	var bad []unread
+	s.mu.Lock()
+	wait := s.retries[project]
+	s.mu.Unlock()
+	retries := map[string]time.Time{}
+	last := time.Now()
 	for _, t := range list {
+		if at := wait[t.path]; t.why != "" && s.opts.Now().Before(at) {
+			retries[t.path] = at
+			continue
+		}
+		start := time.Now()
 		sum, e, err := s.sum(t.path)
 		if err != nil {
-			continue // gone or unreadable: the next scan sees it
+			why := whyUnread(err)
+			if why == "" {
+				continue
+			}
+			if after := retryFactor * time.Since(start); after > s.opts.Every {
+				retries[t.path] = s.opts.Now().Add(after)
+			}
+			if why != t.why {
+				s.opts.Log.Warn("IN: cannot be read", "path", t.path, "err", why)
+			}
+			if why != t.why || t.status == StatusNew {
+				bad = append(bad, unread{path: t.path, why: why, size: t.size, mtime: t.mtime})
+			}
+			continue
 		}
 		if e.Size != t.size || nanos(e.ModTime) != t.mtime {
 			continue
 		}
-		s.store.mu.Lock()
-		_, err = s.store.db.Exec(`UPDATE files SET sha256 = ? WHERE project = ? AND path = ? AND size = ? AND mtime = ?`,
-			sum, project, t.path, t.size, t.mtime)
-		s.store.mu.Unlock()
-		if err != nil {
-			return err
+		h := hashed{path: t.path, size: t.size, mtime: t.mtime, sum: sum}
+		if t.why != "" {
+			back = append(back, h)
+			continue
+		}
+		sums = append(sums, h)
+		if len(sums) == hashBatch || time.Since(last) > time.Second {
+			if err := s.store.setSums(project, sums); err != nil {
+				return false, err
+			}
+			sums, last = sums[:0], time.Now()
 		}
 	}
-	return nil
+	s.mu.Lock()
+	s.retries[project] = retries
+	s.mu.Unlock()
+	return len(bad)+len(back) > 0, errors.Join(s.store.setSums(project, sums),
+		s.store.setErrors(project, bad, s.opts.Now()), s.readAgain(project, back))
 }
+
+// hashBatch is how many files' hashes are written in one transaction.
+const hashBatch = 500
 
 // sum is the SHA-256 of a file of an IN folder, and the file as it was
 // after the read.
 func (s *Service) sum(p string) (string, vault.INEntry, error) {
-	f, _, err := s.v.INOpen(p)
+	f, err := s.open(p)
 	if err != nil {
 		return "", vault.INEntry{}, err
 	}
@@ -385,13 +451,59 @@ func (s *Service) sum(p string) (string, vault.INEntry, error) {
 }
 
 // closeBatches closes the open batches of a project whose folder was quiet
-// for Quiet, or whose marker appeared, once all their files have a hash,
-// and tells the sink.
+// for Quiet, or whose marker appeared, once all their files have a hash or
+// cannot be read, and tells the sink of them, and of those a stop left
+// closed and not told.
 func (s *Service) closeBatches(project string) (bool, error) {
 	// The disk's scan and a source's check both close batches: under the
 	// project's lock, none closes a batch a file is joining.
 	unlock := s.lock(project)
 	defer unlock()
+	closed, err := s.closeQuiet(project)
+	return closed, errors.Join(err, s.tell(project))
+}
+
+// tell tells the sink of the batches of a project closed and not told yet.
+// A batch counts as told after the sink is: a stop in between tells it
+// again, and the pipelines start no run twice for the same batch, or for the
+// same file with the same content; the other way round its runs would be
+// lost. The caller holds the project's lock, so nobody else tells it.
+func (s *Service) tell(project string) error {
+	sink := s.sinkOf()
+	if sink == nil {
+		return nil
+	}
+	list, err := s.store.batches(`project = ? AND to_tell = 1`, project)
+	if err != nil {
+		return err
+	}
+	for _, b := range list {
+		files, err := s.batchFiles(b.ID, project)
+		if err != nil {
+			return err
+		}
+		if b.LeftOut, err = s.store.leftOut(b.ID); err != nil {
+			return err
+		}
+		if len(files) > 0 { // else all gone, or in a later batch
+			sink.INBatch(b, files)
+		}
+		if err := s.store.told(b.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) sinkOf() Sink {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sink
+}
+
+// closeQuiet is closeBatches' closing. A batch closed while nobody is told
+// of the batches (the pipelines off in the server) is told to nobody later.
+func (s *Service) closeQuiet(project string) (bool, error) {
 	open, err := s.store.openBatches(project)
 	if err != nil {
 		return false, err
@@ -403,6 +515,17 @@ func (s *Service) closeBatches(project string) (bool, error) {
 		return false, err
 	}
 	for _, b := range open {
+		// A local file waits for its hash; a remote one has its version. One
+		// that cannot be read is not waited for: nobody knows how long it
+		// takes, and the others have work to do. Before the marker is looked
+		// at: seen now, it would not count when the hash is there.
+		var unhashed int
+		if err := s.store.db.QueryRow(`SELECT count(*) FROM files WHERE batch = ? AND sha256 = '' AND error = '' AND source = ?`, b.ID, SourceLocal).Scan(&unhashed); err != nil {
+			return closedAny, err
+		}
+		if unhashed > 0 {
+			continue
+		}
 		first, _, _ := strings.Cut(b.Dir, "/")
 		_, isRemote := remote[first]
 		var marker string
@@ -416,21 +539,14 @@ func (s *Service) closeBatches(project string) (bool, error) {
 		if !fresh && now.Sub(b.LastChange) < s.opts.Quiet {
 			continue
 		}
-		// A local file waits for its hash; a remote one has its version.
-		var unhashed int
-		if err := s.store.db.QueryRow(`SELECT count(*) FROM files WHERE batch = ? AND sha256 = '' AND source = ?`, b.ID, SourceLocal).Scan(&unhashed); err != nil {
-			return closedAny, err
-		}
-		if unhashed > 0 {
-			continue
-		}
 		var files int
 		var bytes int64
-		if err := s.store.db.QueryRow(`SELECT count(*), coalesce(sum(max(size, 0)), 0) FROM files WHERE batch = ?`, b.ID).Scan(&files, &bytes); err != nil {
+		if err := s.store.db.QueryRow(`SELECT count(*), coalesce(sum(max(size, 0)), 0) FROM files WHERE batch = ? AND error = ''`, b.ID).Scan(&files, &bytes); err != nil {
 			return closedAny, err
 		}
 		s.store.mu.Lock()
-		res, err := s.store.db.Exec(`UPDATE batches SET closed = ?, files = ?, bytes = ? WHERE id = ? AND closed = 0`, nanos(now), files, bytes, b.ID)
+		res, err := s.store.db.Exec(`UPDATE batches SET closed = ?, files = ?, bytes = ?, to_tell = ? WHERE id = ? AND closed = 0`,
+			nanos(now), files, bytes, files > 0 && s.sinkOf() != nil, b.ID)
 		s.store.mu.Unlock()
 		if err != nil {
 			return closedAny, err
@@ -442,21 +558,12 @@ func (s *Service) closeBatches(project string) (bool, error) {
 			_ = os.Remove(marker) // a read-only folder keeps it: it was seen
 		}
 		closedAny = true
-		b.Closed, b.Files, b.Bytes = now, files, bytes
-		if files == 0 {
-			continue // all gone before it closed
-		}
-		s.mu.Lock()
-		sink := s.sink
-		s.mu.Unlock()
-		if sink == nil {
-			continue
-		}
-		list, err := s.batchFiles(b.ID, project)
-		if err != nil {
+		if left, err := s.store.leftOut(b.ID); err != nil {
 			return closedAny, err
+		} else if len(left) > 0 {
+			s.opts.Log.Warn("IN: a batch closed without the files that cannot be read", "project", project, "folder", b.Dir,
+				"batch", b.ID, "files", files, "left_out", len(left), "first", left[0].Path, "err", left[0].Error)
 		}
-		sink.INBatch(b, list)
 	}
 	return closedAny, nil
 }
@@ -480,9 +587,10 @@ func (s *Service) markerAppeared(abs string) bool {
 	return true
 }
 
+// batchFiles are the files of a batch that can be read.
 func (s *Service) batchFiles(id, project string) ([]File, error) {
 	var out []File
-	q := Query{Batch: id, Limit: MaxLimit}
+	q := Query{Batch: id, Readable: true, Limit: MaxLimit}
 	for {
 		page, err := s.store.List(project, q)
 		if err != nil {
@@ -496,10 +604,14 @@ func (s *Service) batchFiles(id, project string) ([]File, error) {
 	}
 }
 
-// Batch returns a batch with its files.
+// Batch returns a batch with its files, but those that cannot be read,
+// which its LeftOut names.
 func (s *Service) Batch(id string) (Batch, []File, error) {
 	b, err := s.store.Batch(id)
 	if err != nil {
+		return Batch{}, nil, err
+	}
+	if b.LeftOut, err = s.store.leftOut(id); err != nil {
 		return Batch{}, nil, err
 	}
 	files, err := s.batchFiles(id, b.Project)

@@ -122,9 +122,13 @@ export function createOfficeBridge(deps: OfficeBridgeDeps) {
     // are checked again without it.
     for (let tries = 0; tries <= ops.length; tries++) {
       try {
+        const asked = etag
         const r = await deps.edit(deps.path, { etag, ops, save: false })
-        if (r.changed) rebased = true
-        etag = r.etag
+        // Not after a save that came meanwhile: its version is the newer.
+        if (etag === asked) {
+          if (r.changed) rebased = true
+          etag = r.etag
+        }
         post({
           type: 'team',
           team: r.view,
@@ -159,8 +163,10 @@ export function createOfficeBridge(deps: OfficeBridgeDeps) {
     if (!editing || !deps.edit || ops.length === 0 || draft.saving) return false
     tell({ saving: true, error: '' })
     try {
-      const r = await deps.edit(deps.path, { etag, ops, save: true })
-      ops = []
+      const sent = [...ops]
+      const r = await deps.edit(deps.path, { etag, ops: sent, save: true })
+      // What the page changed while the save was on its way stays a draft.
+      ops = ops.filter((op) => !sent.includes(op))
       rebased = false
       etag = r.etag
       tell({ saving: false, savedAt: Date.now(), error: '' })

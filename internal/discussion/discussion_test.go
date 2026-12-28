@@ -304,3 +304,42 @@ func TestPeopleDiscussion(t *testing.T) {
 		}
 	}
 }
+
+// What came while a role's agent was answering is not seen yet: its
+// message names the one that woke it, and what follows that one counts,
+// its own messages aside. A message of its own that answers nothing, or
+// written by a resident's session, hides what came before it.
+func TestSince_WhatCameWhileTheAgentAnswered(t *testing.T) {
+	msgs := []Message{
+		{ID: "1", Author: "bob", Person: true},
+		{ID: "2", Author: "bob", Person: true},
+		{ID: "3", Author: "dev", By: "run:x", Re: "1"},
+		{ID: "4", Author: "capo", By: "run:y"},
+	}
+	ids := func(msgs []Message) string {
+		var out []string
+		for _, m := range msgs {
+			out = append(out, m.ID)
+		}
+		return strings.Join(out, " ")
+	}
+	if got := ids(Since(msgs, "dev")); got != "2 4" {
+		t.Errorf("a run's answer: %q, want 2 4", got)
+	}
+	msgs[2].By = "laptop"
+	if got := ids(Since(msgs, "dev")); got != "4" {
+		t.Errorf("a session's answer: %q, want 4", got)
+	}
+	msgs[2].By, msgs[2].Re = "run:x", "0"
+	if got := ids(Since(msgs, "dev")); got != "4" {
+		t.Errorf("an answer to a message not read: %q, want 4", got)
+	}
+}
+
+// A time that keeps longer than any note may live keeps them all.
+func TestParse_KeepForever(t *testing.T) {
+	s, problems := Parse("topic: x\nmessages: {keep: 999999d}\n", "p/d.md")
+	if len(problems) > 0 || s.Messages.Keep < 50*365*24*time.Hour {
+		t.Errorf("keep = %s, %v", s.Messages.Keep, problems)
+	}
+}

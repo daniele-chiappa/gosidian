@@ -222,11 +222,17 @@ function sayMoved(row: ViewRow, to: string) {
 async function moveCard(row: ViewRow, to: string, before?: string) {
   const from = groupOf(row)
   if (before === row.path || to === '' || !canMove(row)) return
+  const seen = row.fields[field.value] ?? null
   if (to !== from && ready.value && cancelsRun(row, to)) {
     const ok = await confirmAction(t('board.card.cancel_run', { title: row.title, column: label(to) }), {
       confirmLabel: t('board.card.cancel_run_ok'),
     })
     if (!ok) return
+    // The view may have come again while the question waited: its card, not
+    // the one of before, which would show beside it.
+    const now = rows.value.find((r) => r.path === row.path)
+    if (!now || !canMove(now)) return
+    row = now
   }
   const inTo = rows.value.filter((r) => groupOf(r) === to && r.path !== row.path)
   let at = before ? inTo.findIndex((r) => r.path === before) : -1
@@ -234,7 +240,6 @@ async function moveCard(row: ViewRow, to: string, before?: string) {
     if (at < 0) at = inTo.length
     if (rows.value.filter((r) => groupOf(r) === to).indexOf(row) === at) return
   }
-  const seen = row.fields[field.value] ?? null
   const body: PatchFrontmatterBody = { expect: { [field.value]: seen } }
   if (to !== from) body.set = { [field.value]: to }
   if (at >= 0) body.at = at
@@ -268,14 +273,16 @@ async function moveCard(row: ViewRow, to: string, before?: string) {
   else row.fields[field.value] = back
 }
 
-/** nudge moves a card one place up (-1) or down (+1) its column. */
+/** nudge moves a card up (-1) or down (+1) its column, past the next card
+ *  shown: past one the iteration's switch hides, nothing seemed to move. */
 function nudge(row: ViewRow, by: -1 | 1) {
   if (!isCards.value) return
   const col = groupOf(row)
   const inCol = rows.value.filter((r) => groupOf(r) === col)
-  const i = inCol.indexOf(row)
-  if (i + by < 0 || i + by >= inCol.length) return
-  void moveCard(row, col, by < 0 ? inCol[i - 1]?.path : inCol[i + 2]?.path)
+  const seen = shown(inCol)
+  const next = seen[seen.indexOf(row) + by]
+  if (!next) return
+  void moveCard(row, col, by < 0 ? next.path : inCol[inCol.indexOf(next) + 1]?.path)
 }
 
 async function move(row: ViewRow, to: string) {

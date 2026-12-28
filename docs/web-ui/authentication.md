@@ -342,6 +342,45 @@ creation, no password stored in gosidian.
    that does not answer: one deadline holds for the whole round, set on
    the socket, so it covers the TLS handshakes of `ldaps://` and StartTLS
    too, and a directory's sign-in ends at the same one.
+4. **One account per person.** An account stands for an entry of the
+   directory, not for the name typed: see below. In another case, the name
+   of a local account signs in to nothing: the directory creates no account
+   beside it.
+
+### The account and the directory's entry
+
+At a sign-in gosidian writes on the account which entry of the directory it
+stands for: the identifier the directory gives the entry for good
+(`entryUUID`, Active Directory's `objectGUID`, or `nsUniqueId`), or its DN
+when the service account can read none of the three. From then on:
+
+- **a new name for the same entry** (someone renamed, or a filter that takes
+  the e-mail address as well as the name) signs in to the same account, with
+  its second factor, and not at all when that account is disabled. The
+  account keeps the name it had in gosidian;
+- **a name given again to someone else** does not open the account of the
+  person who had it. The newcomer is refused with "invalid credentials", and
+  the audit log says why: "the name belongs to the account of another
+  entry of the directory". Once the owner disables the old account, the newcomer's
+  next sign-in makes them one of their own, a guest with no grants, and the
+  old one is kept as `<name>~disabled-<day>`. If the first person still uses
+  that account under a new name, give the newcomer another name in the
+  directory, or a local account;
+- **an entry deleted and created anew** has another identifier, and to
+  gosidian is another person, and so is everyone after the directory is made
+  again from an export without the identifiers. `gosidian user ldap-reset
+  --username <name>` (or `--all`) unties the account from its entry, and the
+  next sign-in with its name ties it again. Until then whoever has that name
+  in the directory gets the account, so check that it is the same person;
+- **with the DN alone** a name given again is recognised only if the new
+  entry has another DN, and an entry moved in the tree needs the
+  `ldap-reset` above. Let the service account read `entryUUID`.
+
+An account of v2.197.0 or earlier is found by its name, whatever the case and
+the spaces, until its next sign-in ties it to its entry. Two enabled accounts
+whose names differ by case alone, which older versions made, stay as they
+are, each with its spelling, until the owner disables one of them: the log
+names the two at every sign-in.
 
 ### Configuration
 

@@ -210,3 +210,59 @@ func TestRunner_ReconcileFreesARunThatIsGone(t *testing.T) {
 		t.Fatalf("tick: %+v, want the freed row handed off with the others", got)
 	}
 }
+
+// stoppingHost is a server that stops while it reads the rows of the
+// database at stop.
+type stoppingHost struct {
+	*syncHost
+	stop string
+}
+
+func (h *stoppingHost) Rows(db Database, r Rule, now time.Time) ([]Row, error) {
+	if db.Path == h.stop {
+		panic("the server stops")
+	}
+	return h.syncHost.Rows(db, r, now)
+}
+
+// An action queued by a tick the server did not finish is not queued again
+// by the next process.
+func TestRunner_ATickCutShortFiresOnce(t *testing.T) {
+	rome, _ := time.LoadLocation("Europe/Rome")
+	now := time.Date(2026, 10, 5, 8, 0, 0, 0, rome)
+	h := &stoppingHost{syncHost: &syncHost{fakeHost: demoHost(t)}, stop: "demo/other.md"}
+	h.dbs = append(h.dbs, Database{Path: h.stop, Project: "demo", Rules: h.dbs[0].Rules})
+	e, r := newRunnerEngine(t, h, &now)
+	func() {
+		defer func() { _ = recover() }()
+		e.Tick("")
+	}()
+	queued, err := r.Store().Runs(jobs.RunFilter{Kind: Kind})
+	if err != nil || len(queued) != 1 {
+		t.Fatalf("runs queued before the stop: %d, %v; want 1", len(queued), err)
+	}
+	waitFor(t, func() bool { return h.calls() == 1 }, "the first action's handoff")
+
+	h.dbs = h.dbs[:1]
+	next, err := New(h, e.store, rome, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.SetClock(func() time.Time { return now })
+	next.SetRunner(r)
+	if runs := next.Tick(""); len(runs) != 0 {
+		t.Errorf("the next process fired %+v again", runs)
+	}
+}
+
+// An action the server went down with counts its tries as one that failed.
+func TestCrashed_TriesAsAFailedAction(t *testing.T) {
+	e := &Engine{}
+	why := errors.New("the server went down")
+	if out := e.Crashed(jobs.Run{}, jobs.Step{Attempt: actionAttempts - 1}, why); out.Status != jobs.Queued || out.RetryAt.IsZero() || out.Error != why.Error() {
+		t.Errorf("with a try left: %+v", out)
+	}
+	if out := e.Crashed(jobs.Run{}, jobs.Step{Attempt: actionAttempts}, why); out.Status != jobs.Failed || out.Error != why.Error() {
+		t.Errorf("at the last try: %+v", out)
+	}
+}

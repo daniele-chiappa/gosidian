@@ -62,8 +62,12 @@ type File struct {
 	Source   string    `json:"source"`
 	// ETag is a remote file's version, as its source gives it (IMP-172
 	// phase 2); "" for a local file.
-	ETag      string    `json:"etag,omitempty"`
-	Batch     string    `json:"batch,omitempty"`
+	ETag  string `json:"etag,omitempty"`
+	Batch string `json:"batch,omitempty"`
+	// Error is why the server cannot read the file ("permission denied"), ""
+	// when it can; "folder: …" when it is a folder that cannot be listed,
+	// which stands here for what it holds, with size -1.
+	Error     string    `json:"error,omitempty"`
 	FirstSeen time.Time `json:"first_seen"`
 	Updated   time.Time `json:"updated"`
 }
@@ -92,6 +96,15 @@ type Batch struct {
 	Closed     time.Time `json:"closed,omitzero"`
 	Files      int       `json:"files"`
 	Bytes      int64     `json:"bytes"`
+	// LeftOut are its files that could not be read when it closed, and that
+	// Files and Bytes do not count: each joins a later batch once it reads.
+	LeftOut []LeftOut `json:"left_out,omitempty"`
+}
+
+// LeftOut is a file a batch closed without, and why.
+type LeftOut struct {
+	Path  string `json:"path"`
+	Error string `json:"error"`
 }
 
 const schema = `
@@ -110,7 +123,8 @@ CREATE TABLE IF NOT EXISTS files (
 	updated    INTEGER NOT NULL,
 	PRIMARY KEY (project, path)
 );
-CREATE INDEX IF NOT EXISTS files_dir ON files(project, dir);
+CREATE INDEX IF NOT EXISTS files_folder ON files(project, dir, path, status, size);
+DROP INDEX IF EXISTS files_dir; -- of the versions before files_folder
 CREATE INDEX IF NOT EXISTS files_run ON files(run) WHERE run != '';
 CREATE INDEX IF NOT EXISTS files_batch ON files(batch) WHERE batch != '';
 CREATE TABLE IF NOT EXISTS batches (
@@ -140,6 +154,11 @@ CREATE TABLE IF NOT EXISTS sources (
 // added since, each with what makes it.
 var migrations = []struct{ table, column, ddl string }{
 	{"files", "etag", `ALTER TABLE files ADD COLUMN etag TEXT NOT NULL DEFAULT ''`},
+	// Why a file cannot be read.
+	{"files", "error", `ALTER TABLE files ADD COLUMN error TEXT NOT NULL DEFAULT ''`},
+	// A batch closed and not told to the sink yet: 0 for the ones closed by a
+	// version without the column, which count as told.
+	{"batches", "to_tell", `ALTER TABLE batches ADD COLUMN to_tell INTEGER NOT NULL DEFAULT 0`},
 	// The ticket of an upload opened through MCP (IMP-172 phase 5b): its
 	// SHA-256, and the token that minted it.
 	{"uploads", "ticket_hash", `ALTER TABLE uploads ADD COLUMN ticket_hash TEXT NOT NULL DEFAULT ''`},
@@ -158,7 +177,8 @@ func migrate(db *sql.DB) error {
 			}
 		}
 	}
-	return nil
+	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS batches_to_tell ON batches(project) WHERE to_tell = 1`)
+	return err
 }
 
 // Store is in.db. Writes are serialized: SQLite has one writer.
@@ -206,6 +226,11 @@ func fromNanos(n int64) time.Time {
 	return time.Unix(0, n).UTC()
 }
 
+// sameTime reports whether two times are the same as in.db holds them: the
+// Unix epoch reads back as no time, and one out of an int64's nanoseconds
+// as another.
+func sameTime(a, b time.Time) bool { return nanos(a) == nanos(b) }
+
 // fileOf completes a row with what its path says.
 func fileOf(f File) File {
 	f.Name = path.Base(f.Path)
@@ -214,14 +239,14 @@ func fileOf(f File) File {
 	return f
 }
 
-const fileCols = `project, path, dir, size, mtime, sha256, status, run, source, batch, first_seen, updated, etag`
+const fileCols = `project, path, dir, size, mtime, sha256, status, run, source, batch, first_seen, updated, etag, error`
 
 type scanner interface{ Scan(dest ...any) error }
 
 func scanFile(r scanner) (File, error) {
 	var f File
 	var mtime, first, updated int64
-	if err := r.Scan(&f.Project, &f.Path, &f.Dir, &f.Size, &mtime, &f.SHA256, &f.Status, &f.Run, &f.Source, &f.Batch, &first, &updated, &f.ETag); err != nil {
+	if err := r.Scan(&f.Project, &f.Path, &f.Dir, &f.Size, &mtime, &f.SHA256, &f.Status, &f.Run, &f.Source, &f.Batch, &first, &updated, &f.ETag, &f.Error); err != nil {
 		return File{}, err
 	}
 	f.Modified, f.FirstSeen, f.Updated = fromNanos(mtime), fromNanos(first), fromNanos(updated)
@@ -279,6 +304,8 @@ type Query struct {
 	Kinds  []string
 	Status string
 	Batch  string
+	// Readable leaves out the files that cannot be read.
+	Readable bool
 	// Limit caps the page: default 500, at most 5000.
 	Limit int
 	// Cursor is the Next of the page before.
@@ -298,9 +325,11 @@ const (
 	MaxLimit     = 5000
 )
 
-func escapeLike(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(s)
+// under is the condition on a column that holds what is under the folder
+// dir, at any depth, with its two arguments: a range, which tells names
+// apart by case as the disk does (LIKE does not) and reads the index.
+func under(col, dir string) (cond string, from, to string) {
+	return "(" + col + " > ? AND " + col + " < ?)", dir + "/", dir + "0" // '0' follows '/'
 }
 
 // List returns a page of the files of a project that q selects.
@@ -329,8 +358,9 @@ func (s *Store) List(project string, q Query) (Page, error) {
 		where = append(where, "dir = ?")
 		args = append(args, folder)
 	case folder != "":
-		where = append(where, `(dir = ? OR dir LIKE ? ESCAPE '\')`)
-		args = append(args, folder, escapeLike(folder)+"/%")
+		cond, from, to := under("dir", folder)
+		where = append(where, "(dir = ? OR "+cond+")")
+		args = append(args, folder, from, to)
 	case q.Shallow:
 		where = append(where, "dir = ''")
 	}
@@ -341,6 +371,9 @@ func (s *Store) List(project string, q Query) (Page, error) {
 	if q.Batch != "" {
 		where = append(where, "batch = ?")
 		args = append(args, q.Batch)
+	}
+	if q.Readable {
+		where = append(where, "error = ''")
 	}
 	stmt := `SELECT ` + fileCols + ` FROM files WHERE ` + strings.Join(where, " AND ") + ` ORDER BY path LIMIT ?`
 	var page Page
@@ -403,8 +436,9 @@ func (s *Store) Folders(project, folder string) ([]Folder, error) {
 	stmt := `SELECT dir, count(*), coalesce(sum(max(size, 0)), 0), coalesce(sum(status = 'new'), 0) FROM files WHERE project = ? AND dir != ''`
 	args := []any{project}
 	if folder != "" {
-		stmt += ` AND dir LIKE ? ESCAPE '\'`
-		args = append(args, escapeLike(folder)+"/%")
+		cond, from, to := under("dir", folder)
+		stmt += " AND " + cond
+		args = append(args, from, to)
 	}
 	rows, err := s.db.Query(stmt+` GROUP BY dir`, args...)
 	if err != nil {
@@ -521,6 +555,24 @@ func (s *Store) RunEnded(run string, ok bool, now time.Time) ([]string, error) {
 	return projects, err
 }
 
+// WorkingRuns are the runs that have files working.
+func (s *Store) WorkingRuns() ([]string, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT run FROM files WHERE status = ? AND run != ''`, StatusWorking)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // Moved follows a move inside a project's IN folder: the file at from, or
 // the files under the folder from, now at to. Status, hash and run stay.
 func (s *Store) Moved(project, from, to string, now time.Time) error {
@@ -531,7 +583,8 @@ func (s *Store) Moved(project, from, to string, now time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query(`SELECT path FROM files WHERE project = ? AND (path = ? OR path LIKE ? ESCAPE '\')`, project, from, escapeLike(from)+"/%")
+	cond, lo, hi := under("path", from)
+	rows, err := tx.Query(`SELECT path FROM files WHERE project = ? AND (path = ? OR `+cond+`)`, project, from, lo, hi)
 	if err != nil {
 		return err
 	}
@@ -563,7 +616,8 @@ func (s *Store) Moved(project, from, to string, now time.Time) error {
 func (s *Store) Removed(project, p string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.Exec(`DELETE FROM files WHERE project = ? AND (path = ? OR path LIKE ? ESCAPE '\')`, project, p, escapeLike(p)+"/%")
+	cond, from, to := under("path", p)
+	_, err := s.db.Exec(`DELETE FROM files WHERE project = ? AND (path = ? OR `+cond+`)`, project, p, from, to)
 	return err
 }
 
@@ -640,20 +694,41 @@ func (s *Store) Batch(id string) (Batch, error) {
 
 // openBatches returns the open batches of a project, by folder.
 func (s *Store) openBatches(project string) (map[string]Batch, error) {
-	rows, err := s.db.Query(`SELECT `+batchCols+` FROM batches WHERE project = ? AND closed = 0`, project)
+	list, err := s.batches(`project = ? AND closed = 0`, project)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]Batch{}
+	for _, b := range list {
+		out[b.Dir] = b
+	}
+	return out, nil
+}
+
+// batches returns the batches that meet cond, in the order they closed.
+func (s *Store) batches(cond string, args ...any) ([]Batch, error) {
+	rows, err := s.db.Query(`SELECT `+batchCols+` FROM batches WHERE `+cond+` ORDER BY closed, opened, dir`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]Batch{}
+	var out []Batch
 	for rows.Next() {
 		b, err := scanBatch(rows)
 		if err != nil {
 			return nil, err
 		}
-		out[b.Dir] = b
+		out = append(out, b)
 	}
 	return out, rows.Err()
+}
+
+// told records that the sink was told of a batch.
+func (s *Store) told(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE batches SET to_tell = 0 WHERE id = ?`, id)
+	return err
 }
 
 // dirOf is the folder of the file at the vault-relative path p, relative
@@ -732,12 +807,13 @@ func (s *Store) dropSource(project, folder string) error {
 		return err
 	}
 	defer tx.Rollback()
-	prefix := escapeLike(INPrefix(project, folder))
-	if _, err := tx.Exec(`DELETE FROM files WHERE project = ? AND path LIKE ? ESCAPE '\'`, project, prefix+"%"); err != nil {
+	cond, from, to := under("path", project+"/IN/"+folder)
+	if _, err := tx.Exec(`DELETE FROM files WHERE project = ? AND `+cond, project, from, to); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM batches WHERE project = ? AND closed = 0 AND (dir = ? OR dir LIKE ? ESCAPE '\')`,
-		project, folder, escapeLike(folder)+"/%"); err != nil {
+	cond, from, to = under("dir", folder)
+	if _, err := tx.Exec(`DELETE FROM batches WHERE project = ? AND closed = 0 AND (dir = ? OR `+cond+`)`,
+		project, folder, from, to); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM sources WHERE project = ? AND folder = ?`, project, folder); err != nil {
@@ -749,8 +825,8 @@ func (s *Store) dropSource(project, folder string) error {
 // folderFiles returns the files under a folder of a project's IN folder,
 // by path.
 func (s *Store) folderFiles(project, folder string) (map[string]File, error) {
-	rows, err := s.db.Query(`SELECT `+fileCols+` FROM files WHERE project = ? AND path LIKE ? ESCAPE '\'`,
-		project, escapeLike(INPrefix(project, folder))+"%")
+	cond, from, to := under("path", project+"/IN/"+folder)
+	rows, err := s.db.Query(`SELECT `+fileCols+` FROM files WHERE project = ? AND `+cond, project, from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -769,8 +845,9 @@ func (s *Store) folderFiles(project, folder string) (map[string]File, error) {
 // hasUnder reports whether the store holds a file under the folder p.
 func (s *Store) hasUnder(project, p string) (bool, error) {
 	var n int
-	err := s.db.QueryRow(`SELECT count(*) FROM (SELECT 1 FROM files WHERE project = ? AND path LIKE ? ESCAPE '\' LIMIT 1)`,
-		project, escapeLike(p)+"/%").Scan(&n)
+	cond, from, to := under("path", p)
+	err := s.db.QueryRow(`SELECT count(*) FROM (SELECT 1 FROM files WHERE project = ? AND `+cond+` LIMIT 1)`,
+		project, from, to).Scan(&n)
 	return n > 0, err
 }
 
@@ -778,4 +855,81 @@ func (s *Store) hasUnder(project, p string) (bool, error) {
 // root of a project's IN folder.
 func INPrefix(project, folder string) string {
 	return project + "/IN/" + folder + "/"
+}
+
+// hashed is the SHA-256 of a file as it was when it was read.
+type hashed struct {
+	path, sum   string
+	size, mtime int64
+}
+
+// setErrors writes why files cannot be read, on those still as they were
+// tried: one that was new has status error with it, and another status
+// (set aside) stays.
+func (s *Store) setErrors(project string, bad []unread, now time.Time) error {
+	if len(bad) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.Prepare(`UPDATE files SET error = ?, status = CASE status WHEN 'new' THEN 'error' ELSE status END, updated = ?
+		WHERE project = ? AND path = ? AND size = ? AND mtime = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, f := range bad {
+		if _, err := stmt.Exec(f.why, nanos(now), project, f.path, f.size, f.mtime); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// leftOut are the files of a batch that cannot be read.
+func (s *Store) leftOut(batch string) ([]LeftOut, error) {
+	rows, err := s.db.Query(`SELECT path, error FROM files WHERE batch = ? AND error != '' ORDER BY path`, batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LeftOut
+	for rows.Next() {
+		var l LeftOut
+		if err := rows.Scan(&l.Path, &l.Error); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// setSums writes the hashes of files that are still as they were read.
+func (s *Store) setSums(project string, sums []hashed) error {
+	if len(sums) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.Prepare(`UPDATE files SET sha256 = ? WHERE project = ? AND path = ? AND size = ? AND mtime = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, h := range sums {
+		if _, err := stmt.Exec(h.sum, project, h.path, h.size, h.mtime); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

@@ -480,3 +480,43 @@ func TestLastSection(t *testing.T) {
 		t.Fatalf("none: %q", got)
 	}
 }
+
+// A report cut inside a code block closes it: the sections after it are
+// sections, not code, and the last report is the last.
+func TestAppendSection_ClosesAnOpenCodeBlock(t *testing.T) {
+	note := AppendSection([]byte("---\ntitle: t\n---\n\n# t\n"), "Report", "Il primo:\n\n~~~~go\nx := ```\n~~~\n[cut]")
+	note = AppendSection(note, "2026-10-25 17:00 — submitted", "Di nuovo.")
+	note = AppendSection(note, "Report", "Il secondo.")
+	if got := LastSection(note, "Report"); got != "Il secondo." {
+		t.Errorf("the last report: %q\n%s", got, note)
+	}
+	if !strings.Contains(string(note), "[cut]\n~~~~\n\n## 2026-10-25") {
+		t.Errorf("the note:\n%s", note)
+	}
+	// The task's own text may leave one open too.
+	note = AppendSection([]byte("# t\n\n```sh\nmake\n"), "Report", "Fatto.")
+	if got := LastSection(note, "Report"); got != "Fatto." {
+		t.Errorf("after an open text: %q\n%s", got, note)
+	}
+}
+
+// A title YAML would read as something else is still the task's title.
+func TestTaskRender_TitlesYAMLReadsOtherwise(t *testing.T) {
+	at := time.Date(2026, 10, 25, 9, 30, 10, 0, time.UTC)
+	for title, want := range map[string]string{"- la lista": "- la lista", "? e poi": "? e poi", "null": "null", "~": "~", "true": "true",
+		"2026-12-24": "2026-12-24", "007": "007", "1e3": "1e3", "Una riga\ne un'altra": "Una riga e un'altra", "Una riga\ndue": "Una riga due", "Fai la pagina": "Fai la pagina"} {
+		c := NewTask{Title: title, Team: "p/squadra.md", Assignee: "dev"}.Render("p", at)
+		if err := frontmatter.YAMLError(parser.ExtractFrontmatterRaw(c)); err != nil {
+			t.Errorf("%q: %v", title, err)
+		}
+		if got := ReadTask("p/tasks/a.md", c); got.Title != want || got.Status != Submitted {
+			t.Errorf("%q reads as %q, %s", title, got.Title, got.Status)
+		}
+		if title == want && !strings.Contains(string(c), "\n# "+want+"\n") {
+			t.Errorf("%q: the heading:\n%s", title, c)
+		}
+	}
+	if got := yamlString("Fai la pagina"); got != "Fai la pagina" {
+		t.Errorf("quoted for nothing: %s", got)
+	}
+}

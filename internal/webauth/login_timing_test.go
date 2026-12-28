@@ -72,7 +72,7 @@ type countingLDAP struct {
 	rounds int
 }
 
-func (c *countingLDAP) Authenticate(username, password string) error {
+func (c *countingLDAP) Authenticate(username, password string) ([]string, error) {
 	c.rounds++
 	return c.fakeLDAP.Authenticate(username, password)
 }

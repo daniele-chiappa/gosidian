@@ -178,7 +178,7 @@ watch(draft, (src) => {
   checkTimer = setTimeout(async () => {
     const mine = ++checkSeq
     try {
-      const r = await checkPipeline(src)
+      const r = await checkPipeline(src, props.path)
       if (mine === checkSeq) problems.value = r.ok ? [] : [r.problem ?? '']
     } catch {
       if (mine === checkSeq) problems.value = []
@@ -197,20 +197,30 @@ const form = ref<'' | 'start' | 'resume'>('')
 const formText = ref('')
 const selected = computed(() => runs.value.find((r) => r.id === runId.value) ?? null)
 
+/** Only the last list asked for shows; `wanted` waits for the one that has it. */
+let runsGen = 0
+let wanted = ''
 /** The last runs, and the one shown: `want` (a run just started) when the
  *  list has it, else the one shown when it is still there, else the last.
  *  A run that changes is read by the watcher of runId; the same one, here.
  *  Both read it at the mount and after a start: twice the same request. */
 async function loadRuns(want?: string) {
   if (!enabled.value) return
+  if (want) wanted = want
+  const mine = ++runsGen
   try {
-    runs.value = await listRuns({ pipeline: props.path, limit: 10 })
+    const list = await listRuns({ pipeline: props.path, limit: 10 })
+    // An older list may lack the run just started, and went back to the one
+    // before for good; the newer list shows it, whoever asked for it.
+    if (mine !== runsGen) return
+    runs.value = list
     const has = (id?: string) => !!id && runs.value.some((r) => r.id === id)
-    const id = has(want) ? want! : has(runId.value) ? runId.value : (runs.value[0]?.id ?? '')
+    const id = has(wanted) ? wanted : has(runId.value) ? runId.value : (runs.value[0]?.id ?? '')
+    wanted = ''
     if (id !== runId.value) runId.value = id
     else await loadRun()
   } catch (e) {
-    runError.value = errorText(e, t, t('pipeline_editor.runs'))
+    if (mine === runsGen) runError.value = errorText(e, t, t('pipeline_editor.runs'))
   }
 }
 

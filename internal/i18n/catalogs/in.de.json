@@ -1,0 +1,10 @@
+{
+  "in": {
+    "unread": {
+      "file": "Der Server kann sie nicht lesen: {reason}. Er versucht es bei jeder Prüfung erneut; ihr Stapel läuft inzwischen ohne sie weiter.",
+      "folder": "Der Server kann diesen Ordner nicht öffnen: {reason}. Er versucht es bei jeder Prüfung erneut; neue Dateien darin sind so lange nicht zu sehen.",
+      "denied": "Zugriff verweigert",
+      "disk": "Lesefehler des Datenträgers"
+    }
+  }
+}

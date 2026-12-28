@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -11,9 +12,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
-	"time"
 
 	"github.com/gosidian/gosidian/internal/chatbot"
 	"github.com/gosidian/gosidian/internal/config"
@@ -24,6 +25,7 @@ import (
 	"github.com/gosidian/gosidian/internal/metrics"
 	"github.com/gosidian/gosidian/internal/pipeline"
 	"github.com/gosidian/gosidian/internal/plugins"
+	"github.com/gosidian/gosidian/internal/projects"
 	"github.com/gosidian/gosidian/internal/secrets"
 )
 
@@ -46,20 +48,14 @@ func openSecrets(sdir string) (*secrets.Store, error) {
 }
 
 // openRunner opens jobs.db and makes the job runner (IMP-166), for the
-// pipelines' runs and the automations' actions. The returned start starts
-// it, once every kind has its executor and the plugins their limits: it
-// takes back at once the steps the last process left running, and one
-// whose kind had no executor yet failed. The returned stop waits for the
-// runner to put down its steps (ctx must be done), calls before while the
-// jobs database is still open, and closes it.
-func openRunner(ctx context.Context, cfg *config.Config, sdir string) (*jobs.Runner, func(), func(time.Duration, func())) {
+// pipelines' runs and the automations' actions.
+func openRunner(cfg *config.Config, sdir string) *jobs.Runner {
 	pc := cfg.Pipelines
-	dbPath := filepath.Join(sdir, "jobs.db")
-	store, err := jobs.Open(dbPath)
+	store, err := jobs.Open(filepath.Join(sdir, "jobs.db"))
 	if err != nil {
 		log.Fatalf("job runner: %v", err)
 	}
-	runner := jobs.NewRunner(store, jobs.Options{
+	return jobs.NewRunner(store, jobs.Options{
 		Workers:            pc.Workers,
 		InteractiveWorkers: pc.InteractiveWorkers,
 		Lease:              pc.StepTimeout,
@@ -69,46 +65,20 @@ func openRunner(ctx context.Context, cfg *config.Config, sdir string) (*jobs.Run
 		Gate: jobs.NewGate(nil),
 		Fair: pc.FairOn(),
 	})
-	done := make(chan struct{})
-	start := func() {
-		go func() { runner.Start(ctx); close(done) }()
-		log.Printf("job runner: on (%d workers, retention %s, state %s)", max(pc.Workers, 1), pc.Retention, dbPath)
-	}
-	// stop waits up to d for the steps to end, then calls before (the last
-	// git commit: the runs of its commit pipelines are queued for the next
-	// start) while the jobs database is still open, and closes it.
-	return runner, start, func(d time.Duration, before func()) {
-		select {
-		case <-done:
-		case <-time.After(d):
-			log.Printf("job runner: steps still running at shutdown, the next start takes them back")
-		}
-		before()
-		_ = store.Close()
-	}
 }
 
-// startPipelines builds the engine on runner and the MCP server and starts
-// the schedules, the plugins and the bots.
-func startPipelines(ctx context.Context, cfg *config.Config, sdir string, runner *jobs.Runner, mcpServer *mcpsrv.Server, in *infolder.Service, syncer *gitsync.Sync) *plugins.Registry {
+// startPipelines builds the engine on runner and the MCP server, and leaves
+// to later the schedules, the tasks, the plugins' checks and the bots.
+func startPipelines(ctx context.Context, later func(func()), cfg *config.Config, sdir string, runner *jobs.Runner, mcpServer *mcpsrv.Server, ps *projects.Store, in *infolder.Service, syncer *gitsync.Sync) *plugins.Registry {
 	pc := cfg.Pipelines
-	loc := time.Local
-	tz := pc.Timezone
-	if tz == "" {
-		tz = cfg.Automations.Timezone
-	}
-	if tz != "" {
-		l, err := time.LoadLocation(tz)
-		if err != nil {
-			log.Fatalf("pipelines.timezone: %v", err)
-		}
-		loc = l
-	}
+	loc := timeZone("pipelines", cmp.Or(pc.Timezone, cfg.Automations.Timezone))
 	store := runner.Store()
 	// A nil *secrets.Store must not become a non-nil interface.
 	var sec pipeline.Secrets
 	switch s, err := openSecrets(sdir); {
 	case err == nil:
+		s.SetSince(projectSince(ps))
+		later(func() { logUnassigned(s, pc) })
 		sec = s
 	case errors.Is(err, secrets.ErrNoKey):
 		log.Printf("pipelines: no %s, the nodes that need a secret fail", secrets.EnvVar)
@@ -119,24 +89,21 @@ func startPipelines(ctx context.Context, cfg *config.Config, sdir string, runner
 	for _, p := range pc.LLM {
 		providers = append(providers, pipeline.Provider{Name: p.Name, BaseURL: p.BaseURL, APIKeySecret: p.APIKeySecret, APIKeyEnv: p.APIKeyEnv, Model: p.Model, Resources: p.Resources})
 	}
-	publicURL := pc.PublicURL
-	if publicURL == "" {
-		publicURL = cfg.OAuth.Issuer
-	}
-	interactive := pc.InteractiveWorkers
+	publicURL := strings.TrimSuffix(cmp.Or(pc.PublicURL, cfg.OAuth.Issuer), "/")
 	mcpServer.SetPipelinesSwitch(true)
 	engine := pipeline.New(mcpServer.PipelineHost(), runner, pipeline.Config{
 		MaxInputBytes:  pc.MaxInputBytes,
 		MaxOutputBytes: pc.MaxOutputBytes,
 		MaxLLMTokens:   pc.MaxLLMTokens,
 		MaxWait:        pc.MaxWait,
+		MaxRetryAfter:  pc.MaxRetryAfter,
 		StarlarkSteps:  pc.StarlarkSteps,
 		MaxRunDepth:    pc.MaxRunDepth,
 		MaxRunChildren: pc.MaxRunChildren,
 		MaxListItems:   pc.MaxListItems,
 		MaxChunkMeta:   pc.MaxChunkMeta,
 		HTTPAllowlist:  pc.HTTPAllowlist,
-		PublicURL:      strings.TrimSuffix(publicURL, "/"),
+		PublicURL:      publicURL,
 		Providers:      providers,
 		Location:       loc,
 		FileTicketTTL:  pc.StepTimeout,
@@ -199,24 +166,27 @@ func startPipelines(ctx context.Context, cfg *config.Config, sdir string, runner
 	if cs, ok := sec.(chatbot.Secrets); ok {
 		chatSecrets = cs
 	}
-	chat, err := chatbot.New(mcpServer.ChatHost(), reg, store, chatSecrets, sdir, chatbot.Options{GosidianURL: strings.TrimSuffix(publicURL, "/"), Logger: slog.Default()})
+	chat, err := chatbot.New(mcpServer.ChatHost(), reg, store, chatSecrets, sdir, chatbot.Options{GosidianURL: publicURL, Logger: slog.Default()})
 	if err != nil {
 		log.Fatalf("chat: %v", err)
 	}
 	mcpServer.SetChat(chat)
-	go chat.Start(ctx)
+	later(func() { chat.Start(ctx) })
 	if len(reg.Names()) > 0 {
-		go reg.Start(ctx, pluginCheckEvery)
+		later(func() { reg.Start(ctx, pluginCheckEvery) })
 	}
-	go engine.StartSchedules(ctx)
+	// What the last process left undone as runs ended; beside the start, as
+	// a run that ends now calls its callback.
+	later(engine.Recover)
+	later(func() { engine.StartSchedules(ctx) })
 	// The tasks of the teams of agents (IMP-195).
-	go engine.StartTasks(ctx)
+	later(func() { engine.StartTasks(ctx) })
 	names := make([]string, 0, len(providers))
 	for _, p := range providers {
 		names = append(names, p.Name)
 	}
 	log.Printf("pipelines: enabled (%d interactive workers, step timeout %s, time zone %s, llm %v, plugins %v, http allowlist %d)",
-		interactive, pc.StepTimeout, loc, names, reg.Names(), len(pc.HTTPAllowlist))
+		pc.InteractiveWorkers, pc.StepTimeout, loc, names, reg.Names(), len(pc.HTTPAllowlist))
 	return reg
 }
 
@@ -287,27 +257,36 @@ func (g gitCommitter) CommitNow(ctx context.Context, message, tag string) (pipel
 // --- gosidian secret ---
 
 func runSecretCmd(args []string) {
-	if len(args) == 0 {
-		secretUsage()
-		os.Exit(2)
+	action, rest := cliAction("secret", args, secretUsage, "set", "assign", "unassign", "list", "delete")
+	fs := flag.NewFlagSet("secret "+action, flag.ExitOnError)
+	vaultDir, stateDirFlag := stateFlags(fs)
+	takes := 1
+	switch action {
+	case "list":
+		takes = 0
+	case "assign", "unassign":
+		takes = anyArgs
 	}
-	fs := flag.NewFlagSet("secret "+args[0], flag.ExitOnError)
-	vaultDir := fs.String("vault", "", "vault directory")
-	stateDirFlag := fs.String("state-dir", "", "state dir (default <vault>/.gosidian; env GOSIDIAN_STATE_DIR)")
-	action := args[0]
-	if action == "-h" || action == "--help" || action == "help" {
-		secretUsage()
-		return
-	}
-	pos := parseArgs(fs, args[1:])
-	store, err := openSecrets(cliStateDir(*vaultDir, *stateDirFlag))
+	all := fs.Bool("all-projects", false, "assign: to every project, those to come too")
+	pos := parseArgs(fs, rest, takes)
+	sdir := cliStateDir(*vaultDir, *stateDirFlag)
+	store, err := openSecrets(sdir)
 	if err != nil {
 		log.Fatalf("secrets: %v", err)
 	}
+	ps, err := projects.Open(filepath.Join(sdir, "projects.json"))
+	if err != nil {
+		log.Fatalf("projects: %v", err)
+	}
+	store.SetSince(projectSince(ps))
+	whose := secretProjects{store: store, sdir: sdir, vault: cliVaultDir(*vaultDir)}
 	switch action {
 	case "set":
 		if len(pos) != 1 {
 			log.Fatal("usage: gosidian secret set <name>   (the value on standard input)")
+		}
+		if secrets.Reserved(pos[0]) {
+			log.Fatalf("set: the names chat.* are gosidian's own, no note could use %s: choose another name", pos[0])
 		}
 		value, err := readSecretValue(os.Stdin)
 		if err != nil {
@@ -317,47 +296,27 @@ func runSecretCmd(args []string) {
 			log.Fatalf("set: %v", err)
 		}
 		fmt.Printf("Secret %s saved.\n", pos[0])
+		if list, err := store.List(); err == nil && slices.ContainsFunc(list, func(e secrets.Entry) bool { return e.Name == pos[0] && e.Unassigned() }) {
+			fmt.Printf("It is of no project yet. For the notes of one to use it: gosidian secret assign %s <project>\n", pos[0])
+		}
 	case "list":
-		list, err := store.List()
-		if err != nil {
-			log.Fatalf("list: %v", err)
+		whose.list()
+	case "assign":
+		if len(pos) == 0 || *all == (len(pos) > 1) {
+			log.Fatal("usage: gosidian secret assign <name> <project>...   (or --all-projects in place of the projects)")
 		}
-		if len(list) == 0 {
-			fmt.Println("(no secrets)")
-			return
+		whose.assign(pos[0], pos[1:], *all)
+	case "unassign":
+		if len(pos) == 0 || *all {
+			log.Fatal("usage: gosidian secret unassign <name> [<project>...]   (without a project, from all it has)")
 		}
-		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "NAME\tUPDATED")
-		for _, e := range list {
-			fmt.Fprintf(w, "%s\t%s\n", e.Name, cliTime(e.Updated))
-		}
-		_ = w.Flush()
+		whose.unassign(pos[0], pos[1:])
 	case "delete":
 		if len(pos) != 1 {
 			log.Fatal("usage: gosidian secret delete <name>")
 		}
-		if err := store.Delete(pos[0]); err != nil {
-			log.Fatalf("delete: %v", err)
-		}
-		fmt.Printf("Secret %s deleted.\n", pos[0])
-	default:
-		fmt.Fprintf(os.Stderr, "unknown secret action %q\n\n", action)
-		secretUsage()
-		os.Exit(2)
+		whose.delete(pos[0])
 	}
-}
-
-// parseArgs parses fs from args and returns the positional arguments,
-// wherever they sit among the flags: the flag package stops at the first
-// one (secret set name --vault /vault), like tokenID does for an id.
-func parseArgs(fs *flag.FlagSet, args []string) []string {
-	_ = fs.Parse(args)
-	var pos []string
-	for fs.NArg() > 0 {
-		pos = append(pos, fs.Arg(0))
-		_ = fs.Parse(fs.Args()[1:])
-	}
-	return pos
 }
 
 // readSecretValue reads a value from r: its first line, so a value never
@@ -384,8 +343,17 @@ headers of http.request), sealed with AES-GCM under GOSIDIAN_SECRETS_KEY
 Actions:
   set <name>      Save a secret; the value is read from standard input
                   (echo "$KEY" | gosidian secret set openrouter)
-  list            List the secrets (names only, never values)
+  assign <name> <project>...
+                  Let the notes of these projects use a secret: a pipeline or
+                  a bot uses only the ones of its project. --all-projects in
+                  place of the projects: of every one, those to come too
+  unassign <name> [<project>...]
+                  Take a secret from these projects, or from all it has
+  list            List the secrets and who uses them (never the values)
   delete <name>   Delete a secret
+
+A secret the server's configuration names (api_key_secret, token_secret)
+needs no project. The names chat.* are gosidian's own.
 
 Options:
   --vault <dir>      Vault directory (default: $GOSIDIAN_VAULT)
@@ -395,17 +363,17 @@ Options:
 // --- gosidian pipeline token ---
 
 func runPipelineCmd(args []string) {
-	if len(args) < 2 || args[0] != "token" {
-		pipelineUsage()
-		os.Exit(2)
-	}
-	action := args[1]
+	_, rest := cliAction("pipeline", args, pipelineUsage, "token")
+	action, rest := cliAction("pipeline token", rest, pipelineUsage, "create", "list", "revoke")
 	fs := flag.NewFlagSet("pipeline token "+action, flag.ExitOnError)
-	vaultDir := fs.String("vault", "", "vault directory")
-	stateDirFlag := fs.String("state-dir", "", "state dir (default <vault>/.gosidian; env GOSIDIAN_STATE_DIR)")
+	vaultDir, stateDirFlag := stateFlags(fs)
 	ref := fs.String("pipeline", "", "the pipeline note, vault-relative (gosidian/pipelines/arrivals.md)")
 	name := fs.String("name", "", "who uses the token (the service)")
-	pos := parseArgs(fs, args[2:])
+	takes := 0
+	if action == "revoke" {
+		takes = 1
+	}
+	pos := parseArgs(fs, rest, takes)
 	vault := cliVaultDir(*vaultDir)
 	store, err := jobs.Open(filepath.Join(cliStateDir(vault, *stateDirFlag), "jobs.db"))
 	if err != nil {
@@ -465,10 +433,6 @@ func runPipelineCmd(args []string) {
 			log.Fatalf("revoke: %v", err)
 		}
 		fmt.Printf("Run token %s revoked.\n", pos[0])
-	default:
-		fmt.Fprintf(os.Stderr, "unknown pipeline token action %q\n\n", action)
-		pipelineUsage()
-		os.Exit(2)
 	}
 }
 

@@ -31,10 +31,7 @@ func (r *Router) confirmPassword(w http.ResponseWriter, user *RequestUser, passw
 	}
 	err := r.deps.Auth.WebAuth.CheckPassword(user.ID, password)
 	if errors.Is(err, webauth.ErrNotLocalAccount) {
-		err = webauth.ErrInvalidCredentials
-		if r.deps.Auth.LDAP != nil && r.deps.Auth.LDAP.Authenticate(user.Username, password) == nil {
-			err = nil
-		}
+		err = r.deps.Auth.WebAuth.ConfirmLDAP(user.ID, password, r.deps.Auth.LDAP)
 	}
 	if err != nil {
 		r.loginLimiter.registerFail(acct)

@@ -113,7 +113,7 @@ func TestCalendar_ToolGetAndNotices(t *testing.T) {
 	if len(note.Calendars) != 1 || note.Calendars[0].Events != 2 || !strings.Contains(note.Calendars[0].Text, "Lesson [lesson] — every week on Mon, Thu") {
 		t.Errorf("calendars = %+v", note.Calendars)
 	}
-	back, err := s.index.Backlinks("p/programme.md")
+	back, err := s.index.Backlinks("p/programme.md", nil)
 	if err != nil || len(back) != 1 || back[0].Path != "p/courses.md" {
 		t.Errorf("backlinks of the event's note: %+v %v", back, err)
 	}

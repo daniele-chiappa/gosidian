@@ -10,7 +10,7 @@ import (
 
 // The marks follow their notes through the audit log (IMP-188): a note,
 // a folder or a project renamed takes them along, deleted loses them.
-func TestWireMarks(t *testing.T) {
+func TestFollowNotes_Marks(t *testing.T) {
 	dir := t.TempDir()
 	al, err := audit.Open(filepath.Join(dir, "audit.jsonl"))
 	if err != nil {
@@ -21,7 +21,7 @@ func TestWireMarks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	wireMarks(m, al)
+	followNotes("marks", m, al)
 	put := func(p string) {
 		t.Helper()
 		if err := m.Put(marks.Set{Path: p, Name: "cut", Hash: "h", Marks: []marks.Mark{{Color: "red"}}}); err != nil {

@@ -209,6 +209,10 @@ type Server struct {
 	// discussionListen holds when each resident role of a discussion last
 	// waited on it (IMP-265), for the web UI.
 	discussionListen sync.Map
+	// tasksRead are the tasks of each project as they were last read
+	// (readTask), replaced whole at each listing.
+	tasksMu   sync.Mutex
+	tasksRead map[string]map[string]readTask
 	// discussionSeen holds when each person last had a discussion open in
 	// the web UI (listenKey(path, person)): a mention does not tell who
 	// is looking at it.

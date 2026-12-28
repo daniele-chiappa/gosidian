@@ -301,6 +301,10 @@ type QueryOptions struct {
 	// first, for a reader that needs every match (the automations).
 	Offset int
 	Fields []string
+	// View is what the reader sees: the conditions on links follow them as
+	// it does. It takes no note out of the result, which Projects and
+	// Exclude do.
+	View *View
 }
 
 // SortKey is one key of a sort: a field or path, title, modified; its
@@ -420,29 +424,30 @@ func (i *Index) Query(opts QueryOptions) ([]QueryHit, int, error) {
 	if len(opts.ThenBy) >= MaxSortKeys {
 		return nil, 0, fmt.Errorf("%w: sort: at most %d keys", ErrBadQuery, MaxSortKeys)
 	}
-	i.mu.Lock()
-	defer i.mu.Unlock()
-
+	// Before the transaction, which holds a connection, as querySQL takes
+	// others: queries that each held one and waited for a second would stop
+	// them all. What it reads (which list to start from, and the links that a
+	// limited reader sees elsewhere) can so be one write older.
 	where, args, err := i.querySQL(opts)
 	if err != nil {
 		return nil, 0, err
 	}
-	var total int
-	if err := i.db.QueryRow(`SELECT COUNT(*) FROM notes n WHERE 1=1`+where, args...).Scan(&total); err != nil {
+	// One snapshot for the count, the notes and their fields, with no lock:
+	// a query neither waits for a write nor makes one wait.
+	tx, err := i.db.Begin()
+	if err != nil {
 		return nil, 0, err
 	}
-	if total == 0 {
-		return nil, 0, nil
-	}
-
+	defer tx.Rollback()
 	order, sortArgs := sortSQL(opts.SortKeys())
 	limit := opts.Limit
 	if limit <= 0 {
 		limit = 50
 	}
 	q := `SELECT n.id, n.path, n.title, n.mtime FROM notes n WHERE 1=1` + where + ` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
-	all := append(append(append([]any{}, args...), sortArgs...), limit, max(opts.Offset, 0))
-	rows, err := i.db.Query(q, all...)
+	offset := max(opts.Offset, 0)
+	all := append(append(append([]any{}, args...), sortArgs...), limit, offset)
+	rows, err := tx.Query(q, all...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -464,13 +469,21 @@ func (i *Index) Query(opts QueryOptions) ([]QueryHit, int, error) {
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
+	// The last page says how many there are: only a full one, or one past the
+	// end, leaves them to count.
+	total := offset + len(hits)
+	if len(hits) == limit || len(hits) == 0 && offset > 0 {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM notes n WHERE 1=1`+where, args...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
+	}
 
 	if len(opts.Fields) > 0 && len(ids) > 0 {
 		keys := make([]any, 0, len(opts.Fields))
 		for _, k := range opts.Fields {
 			keys = append(keys, k)
 		}
-		frows, err := i.db.Query(`SELECT note_id, key, value, source FROM note_fields WHERE note_id IN (`+placeholders(len(ids))+
+		frows, err := tx.Query(`SELECT note_id, key, value, source FROM note_fields WHERE note_id IN (`+placeholders(len(ids))+
 			`) AND key IN (`+placeholders(len(keys))+`) ORDER BY rowid`, append(ids, keys...)...)
 		if err != nil {
 			return nil, 0, err
@@ -501,12 +514,32 @@ func (i *Index) Query(opts QueryOptions) ([]QueryHit, int, error) {
 	return hits, total, nil
 }
 
+// queryAllPage is how many notes QueryAll reads at a time: their ids are
+// parameters of one statement, and SQLite takes 32,766.
+var queryAllPage = 10000
+
+// QueryAll returns every note matching the conditions, sorted, whatever
+// Limit and Offset say; with an error, those read before it.
+func (i *Index) QueryAll(opts QueryOptions) ([]QueryHit, error) {
+	opts.Limit, opts.Offset = queryAllPage, 0
+	var out []QueryHit
+	for {
+		hits, total, err := i.Query(opts)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, hits...)
+		if opts.Offset += opts.Limit; opts.Offset >= total {
+			return out, nil
+		}
+	}
+}
+
 // querySQL is the WHERE of a query on alias n, after "WHERE 1=1": its
 // scope (projects, folders, paths), then its conditions. A value is tested
 // note by note when the query starts from a few notes (the notes that link
 // to one, a list of paths) or when more notes have it than the scope holds
 // (commonValue); otherwise SQLite starts from the notes that have it.
-// Called with i.mu held.
 func (i *Index) querySQL(opts QueryOptions) (string, []any, error) {
 	scope, scopeArgs := scopeClause(opts.Projects, opts.Exclude)
 	if len(opts.Folders) > 0 {
@@ -537,8 +570,9 @@ func (i *Index) querySQL(opts QueryOptions) (string, []any, error) {
 		return driven || i.commonValue(scope, scopeArgs, sub, args)
 	}
 	where, args := scope, slices.Clone(scopeArgs)
+	moved := func(field string, paths []string) (string, error) { return i.movedSources(field, paths, opts.View) }
 	for _, c := range opts.Where {
-		sqlc, cargs, err := condSQL(c, common)
+		sqlc, cargs, err := condSQL(c, common, moved)
 		if err != nil {
 			return "", nil, err
 		}
@@ -601,8 +635,10 @@ func argsKey(prefix string, args []any) string {
 // condSQL renders one condition as a test on alias n: eq and in as the notes
 // that have the value, or as a test of each note when common says so (it
 // gets the FROM … WHERE of the notes with the value and its arguments; nil
-// never does); the others as an EXISTS on the note's fields.
-func condSQL(c FieldCond, common func(sub string, args []any) bool) (string, []any, error) {
+// never does); the others as an EXISTS on the note's fields. moved gives a
+// link condition the notes that satisfy it for the reader alone
+// (movedSources); nil, none.
+func condSQL(c FieldCond, common func(sub string, args []any) bool, moved func(field string, paths []string) (string, error)) (string, []any, error) {
 	field := strings.TrimSpace(c.Field)
 	if field == "" {
 		return "", nil, fmt.Errorf("%w: every condition needs a field", ErrBadQuery)
@@ -629,7 +665,14 @@ func condSQL(c FieldCond, common func(sub string, args []any) bool) (string, []a
 		return "", nil, fmt.Errorf("%w: %s on path: a condition on the path takes eq, ne or in", ErrBadQuery, op)
 	}
 	if c.Link {
-		return linkCondSQL(field, op, c.Values)
+		var also string
+		if moved != nil {
+			var err error
+			if also, err = moved(field, c.Values); err != nil {
+				return "", nil, err
+			}
+		}
+		return linkCondSQL(field, op, c.Values, also)
 	}
 	has := `EXISTS (SELECT 1 FROM note_fields f WHERE f.note_id = n.id AND f.key = ?`
 	one := func() (string, error) {
@@ -713,9 +756,10 @@ func condSQL(c FieldCond, common func(sub string, args []any) bool) (string, []a
 }
 
 // linkCondSQL renders a link condition (FieldCond.Link): the note links to
-// one of paths from field, or from anywhere for the pseudo-field links. ne
-// keeps the notes that link to none of them.
-func linkCondSQL(field, op string, paths []string) (string, []any, error) {
+// one of paths from field, or from anywhere for the pseudo-field links, or it
+// is in also, a JSON list of ids ("", none). ne keeps the notes that link to
+// none of them.
+func linkCondSQL(field, op string, paths []string, also string) (string, []any, error) {
 	if len(paths) == 0 {
 		return "", nil, fmt.Errorf("%w: %s on %q needs a note", ErrBadQuery, op, field)
 	}
@@ -733,6 +777,10 @@ func linkCondSQL(field, op string, paths []string) (string, []any, error) {
 	if field != LinksField {
 		s += ` AND l.field = ?`
 		args = append(args, field)
+	}
+	if also != "" {
+		s += ` UNION ALL SELECT value FROM json_each(?)`
+		args = append(args, also)
 	}
 	s += `)`
 	switch op {

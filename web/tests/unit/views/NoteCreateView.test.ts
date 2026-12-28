@@ -11,8 +11,24 @@ vi.mock('@/api/attach', () => ({ attachFile: vi.fn() }))
 const query = vi.hoisted(() => ({ run: vi.fn(async (_body: unknown) => ({ notes: [] as unknown[], count: 0 })) }))
 vi.mock('@/api/query', () => ({ runQuery: query.run }))
 // The app a plugin offers for a page layout (IMP-226): none unless a test says.
-const apps = vi.hoisted(() => ({ forType: vi.fn(async (_type: string): Promise<unknown> => null) }))
-vi.mock('@/composables/pluginApps', () => ({ appForType: apps.forType }))
+const apps = vi.hoisted(() => ({ forType: vi.fn(async (_type: string): Promise<unknown> => null), forBridge: vi.fn(async (_bridge: string): Promise<unknown> => null) }))
+vi.mock('@/composables/pluginApps', () => ({ appForType: apps.forType, appForBridge: apps.forBridge }))
+// The document's part of the form has tests of its own (ConvertDocument).
+const converted = vi.hoisted(() => ({ note: vi.fn(async (_title: string, _project: string) => 'the text') }))
+vi.mock('@/components/domain/ConvertDocument.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    __esModule: true, // an async component takes the default of a module only
+    default: defineComponent({
+      props: { app: { type: Object, required: true } },
+      emits: ['chosen', 'ready'],
+      setup(_, { expose, emit }) {
+        expose({ note: converted.note })
+        return () => h('i', { 'data-convert': '', onClick: () => (emit('chosen', 'verbale'), emit('ready', true, 'Il verbale')) })
+      },
+    }),
+  }
+})
 vi.mock('@/stores/tree', async (orig) => ({
   ...(await orig<typeof import('@/stores/tree')>()),
   useTreeStore: () => ({ refresh: vi.fn() }),
@@ -224,6 +240,50 @@ describe('NoteCreateView, a calendar (IMP-240, F2)', () => {
     expect(openWindow).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'calendar', key: 'calendar:p/turni.md#0', props: { path: 'p/turni.md', index: 0 } }),
     )
+    w.unmount()
+  })
+})
+
+describe('NoteCreateView, a document converted in the browser (IMP-254)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.mocked(createNote).mockReset().mockResolvedValue(made('p/verbale.md'))
+    apps.forType.mockReset().mockResolvedValue(null)
+    apps.forBridge.mockReset().mockResolvedValue({ bridge: 'convert/1', status: 'ok' })
+    converted.note.mockClear()
+  })
+  // The kind waits for its words, a chunk of their own.
+  const button = (w: ReturnType<typeof mountForm>['w']) =>
+    vi.waitFor(() => {
+      const b = w.find('[data-kind-document]')
+      expect(b.exists()).toBe(true)
+      return b
+    })
+
+  it('offers it only when a plugin has an app for it', async () => {
+    const { w } = mountForm()
+    await button(w)
+    expect(apps.forBridge).toHaveBeenCalledWith('convert/1')
+    w.unmount()
+    apps.forBridge.mockResolvedValue(null)
+    const none = mountForm().w
+    await flushPromises()
+    expect(none.find('[data-kind-document]').exists()).toBe(false)
+    none.unmount()
+  })
+
+  it('makes the note once the document is ready, named after it, with its title', async () => {
+    const { w, openWindow } = mountForm()
+    await (await button(w)).trigger('click')
+    const part = await vi.waitFor(() => w.get('[data-convert]'))
+    expect(w.find('button[type="submit"]').attributes('disabled')).toBeDefined()
+    await part.trigger('click')
+    expect((w.find('input[type="text"]').element as HTMLInputElement).value).toBe('verbale')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(converted.note).toHaveBeenCalledWith('Il verbale', 'p')
+    expect(vi.mocked(createNote).mock.calls).toEqual([['p/verbale.md', 'the text']])
+    expect(openWindow).toHaveBeenCalled()
     w.unmount()
   })
 })

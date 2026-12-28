@@ -10,7 +10,8 @@ import (
 
 // checkChats reports the ```chat blocks (IMP-191) that do not read as a
 // bot, on the line of their problem, the notes type: chat without exactly
-// one block, and a block whose pipeline is no note of the project.
+// one block, a block whose pipeline is no note of the project, and one that
+// names a secret the project does not have.
 func checkChats(_ context.Context, l *Linter, project string) ([]Issue, error) {
 	notes, err := l.notesInProject(project)
 	if err != nil {
@@ -53,6 +54,15 @@ func checkChats(_ context.Context, l *Linter, project string) ([]Issue, error) {
 					Message: fmt.Sprintf("the bot at line %d: pipeline %s is no note of the project", b.Line, spec.Pipeline),
 					FixHint: hint,
 				})
+			}
+			if len(problems) == 0 && l.checkSecret != nil {
+				for _, p := range spec.SecretProblems(func(name string) error { return l.checkSecret(project, name) }) {
+					issues = append(issues, Issue{
+						Severity: SeverityWarning, File: n.Path, Line: b.Line, Rule: "chat-invalid",
+						Message: fmt.Sprintf("the bot at line %d: %s", b.Line, p.Msg),
+						FixHint: "name a secret of this project, or ask the owner of the server to assign it (docs/chat.md)",
+					})
+				}
 			}
 		}
 	}

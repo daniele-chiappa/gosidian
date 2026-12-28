@@ -67,7 +67,13 @@ type Host interface {
 
 // Secrets resolves the name of a secret to its value.
 type Secrets interface {
+	// Get is for a name of the server's configuration: any secret.
 	Get(name string) (string, error)
+	// GetFor is for a name of a note of project, in a run that began at
+	// started: only the project's secrets.
+	GetFor(project, name string, started time.Time) (string, error)
+	// CheckFor is the error GetFor would give now.
+	CheckFor(project, name string) error
 }
 
 // Provider is a language model service with an OpenAI-compatible API
@@ -93,6 +99,9 @@ type Config struct {
 	MaxLLMTokens int
 	// MaxWait is the longest a wait.call may wait; default 7 days.
 	MaxWait time.Duration
+	// MaxRetryAfter is the longest wait a service gets by asking for it
+	// with Retry-After; default an hour.
+	MaxRetryAfter time.Duration
 	// StarlarkSteps caps a starlark script; default 10 million.
 	StarlarkSteps uint64
 	// MaxRunDepth is how many runs may start each other in a chain
@@ -222,6 +231,12 @@ type Engine struct {
 	queueLong queueEpisodes
 	// tasks is the state of the task trigger (IMP-195).
 	tasks taskLoop
+	// summaries is held while a runs note is read and written: two runs
+	// that end together both count.
+	summaries sync.Mutex
+	// settled says that the counts the last process may have written were
+	// looked up (settleCounts); under summaries.
+	settled bool
 }
 
 // New is an engine acting through host, running on runner (which it
@@ -235,6 +250,9 @@ func New(host Host, runner *jobs.Runner, cfg Config, secrets Secrets, logger *sl
 	}
 	if cfg.MaxWait <= 0 {
 		cfg.MaxWait = 7 * 24 * time.Hour
+	}
+	if cfg.MaxRetryAfter <= 0 {
+		cfg.MaxRetryAfter = time.Hour
 	}
 	if cfg.StarlarkSteps == 0 {
 		cfg.StarlarkSteps = 10_000_000
@@ -638,7 +656,19 @@ func (e *Engine) scope(run jobs.Run, steps []jobs.Step) scope {
 	return sc
 }
 
+// tokensUsed are the LLM tokens a run's steps used: those their outputs
+// report, or those the runner counted, when a try that failed after
+// spending is among them.
 func tokensUsed(steps []jobs.Step) int {
+	n := 0
+	for _, st := range steps {
+		n += max(usageIn(decode(st.Output)), int(st.Tokens))
+	}
+	return n
+}
+
+// usageIn sums the usage.total_tokens an output holds, at any depth.
+func usageIn(v any) int {
 	n := 0
 	var walk func(v any)
 	walk = func(v any) {
@@ -660,9 +690,7 @@ func tokensUsed(steps []jobs.Step) int {
 			}
 		}
 	}
-	for _, st := range steps {
-		walk(decode(st.Output))
-	}
+	walk(v)
 	return n
 }
 
@@ -709,35 +737,10 @@ func (e *Engine) Step(ctx context.Context, run jobs.Run, st jobs.Step, steps []j
 			at = hold.Until
 		}
 		e.KickTasks()
-		out := jobs.Outcome{Status: jobs.Queued, Held: true, Error: err.Error(), RetryAt: at}
-		var fw FailedWith
-		if errors.As(err, &fw) {
-			// What it spent before it was held counts.
-			if b, merr := json.Marshal(fw.Output); merr == nil && len(b) <= e.cfg.MaxOutputBytes {
-				e.addTaskCost(run, b)
-				out.Output = b
-			}
-		}
-		return out
+		return jobs.Outcome{Status: jobs.Queued, Held: true, Error: err.Error(), RetryAt: at, Output: e.failedOutput(run, err)}
 	}
 	if err != nil {
-		if st.Attempt < node.Retry.Attempts {
-			delay := node.Retry.Backoff << (st.Attempt - 1)
-			var ra RetryAfter
-			if errors.As(err, &ra) && ra.After > delay {
-				delay = ra.After
-			}
-			return jobs.Outcome{Status: jobs.Queued, Error: err.Error(), RetryAt: e.now().Add(delay)}
-		}
-		var fw FailedWith
-		if errors.As(err, &fw) {
-			if b, merr := json.Marshal(fw.Output); merr == nil && len(b) <= e.cfg.MaxOutputBytes {
-				// What a failed step spent counts too (IMP-195).
-				e.addTaskCost(run, b)
-				return jobs.Outcome{Status: jobs.Failed, Error: err.Error(), Output: b}
-			}
-		}
-		return jobs.Outcome{Status: jobs.Failed, Error: err.Error()}
+		return e.failed(run, node, st, err)
 	}
 	b, err := json.Marshal(out)
 	if err != nil {
@@ -748,6 +751,47 @@ func (e *Engine) Step(ctx context.Context, run jobs.Run, st jobs.Step, steps []j
 	}
 	e.addTaskCost(run, b)
 	return jobs.Outcome{Status: jobs.Done, Output: b}
+}
+
+// failed is how a try of a step that failed with err ends: the step tries
+// again later while its retry has tries left.
+func (e *Engine) failed(run jobs.Run, node *Node, st jobs.Step, err error) jobs.Outcome {
+	if st.Attempt < node.Retry.Attempts {
+		delay := node.Retry.Backoff << (st.Attempt - 1)
+		var ra RetryAfter
+		if errors.As(err, &ra) && ra.After > delay {
+			delay = ra.After
+		}
+		return jobs.Outcome{Status: jobs.Queued, Error: err.Error(), RetryAt: e.now().Add(delay), Output: e.failedOutput(run, err)}
+	}
+	return jobs.Outcome{Status: jobs.Failed, Error: err.Error(), Output: e.failedOutput(run, err)}
+}
+
+// Crashed fails a try the server went down with as any other
+// (jobs.Executor).
+func (e *Engine) Crashed(run jobs.Run, st jobs.Step, err error) jobs.Outcome {
+	if spec, serr := SpecOf(run); serr == nil {
+		if node, ok := spec.Node(st.Name); ok {
+			return e.failed(run, node, st, err)
+		}
+	}
+	return jobs.Outcome{Status: jobs.Failed, Error: err.Error()}
+}
+
+// failedOutput is what a step that failed, is tried again or is held gave
+// all the same (FailedWith), nil for nothing. What it spent counts for the
+// run's task (IMP-195), whatever comes after.
+func (e *Engine) failedOutput(run jobs.Run, err error) json.RawMessage {
+	var fw FailedWith
+	if !errors.As(err, &fw) {
+		return nil
+	}
+	b, merr := json.Marshal(fw.Output)
+	if merr != nil || len(b) > e.cfg.MaxOutputBytes {
+		return nil
+	}
+	e.addTaskCost(run, b)
+	return b
 }
 
 func (e *Engine) runOnce(ctx context.Context, env *Env, t Type, node *Node, sc scope) (any, error) {
@@ -789,6 +833,8 @@ func (e *Engine) runEach(ctx context.Context, env *Env, t Type, node *Node, sc s
 		isc["item"], isc["index"] = it, float64(i)
 		env.Scope = isc
 		v, err := e.runOnce(ctx, env, t, node, isc)
+		// The next element has what this one left of the run's cap.
+		env.tokens += usageIn(v)
 		if err != nil {
 			var wait WaitFor
 			if errors.As(err, &wait) {
@@ -1022,36 +1068,49 @@ func (e *Engine) skips(node *Node, sc scope) (bool, error) {
 	return false, nil
 }
 
+// The parts of a run's end (jobs.Ending). All are safe to do twice but the
+// count, which sees to it itself, and the callback.
+const (
+	endFiles    = "files"    // the files of IN it took
+	endCount    = "count"    // the day's line of the pipeline's runs note
+	endCallback = "callback" // its callback_url
+	endParent   = "parent"   // the run that waits for it
+	endChildren = "children" // the runs it waited for
+	endTriggers = "triggers" // the pipelines on run that take its end
+	endTask     = "task"     // the task it held
+)
+
 // Ended writes the day's line of the pipeline's runs note, calls the
 // run's callback and starts the pipelines on run that take its end
 // (jobs.Executor).
-func (e *Engine) Ended(run jobs.Run, steps []jobs.Step) {
+func (e *Engine) Ended(run jobs.Run, steps []jobs.Step, end *jobs.Ending) {
 	e.tickets.dropRun(run.ID)
-	if e.in != nil {
-		// The files the run took, and left working, are done or not.
-		if err := e.in.RunEnded(run.ID, run.Status == jobs.Done); err != nil {
-			e.log.Warn("pipeline: the IN files of a run", "run", run.ID, "err", err)
-		}
-	}
-	if err := e.summarize(run); err != nil {
-		e.log.Warn("pipeline: the runs note", "run", run.ID, "pipeline", run.Ref, "err", err)
-	}
+	end.Do(endFiles, func() { e.filesOfEnded(run) })
+	e.count(run, end)
 	if run.CallbackURL != "" {
-		if err := e.callback(run, steps); err != nil {
-			e.log.Warn("pipeline: the callback", "run", run.ID, "url", run.CallbackURL, "err", err)
-		}
+		// At least once: the receiver may have the summary of a run whose
+		// callback a stop cut short, and gets it again.
+		end.Once(endCallback, func() {
+			if err := e.callback(run, steps); err != nil {
+				e.log.Warn("pipeline: the callback", "run", run.ID, "url", run.CallbackURL, "err", err)
+			}
+		})
 	}
 	// pipeline.run (IMP-186): a parent waits for this run, and this run's
 	// own children wait for nobody once it ended without them.
-	e.endedChild(run, steps)
-	if run.Status != jobs.Done {
-		e.stopChildren(run)
+	if run.Trigger == TriggerPipeline {
+		end.Later(endParent, func() { e.endedChild(run, steps) })
 	}
-	e.startOnRun(run, steps)
-	// The run's writes go to its task before the task is given back: the
-	// next attempt may start at once.
-	e.forgetRunWrites(run)
-	e.taskRunEnded(run)
+	if run.Status != jobs.Done {
+		end.Do(endChildren, func() { e.stopChildren(run) })
+	}
+	end.Do(endTriggers, func() { e.startOnRun(run, steps) })
+	end.Do(endTask, func() {
+		// The run's writes go to its task before the task is given back:
+		// the next attempt may start at once.
+		e.forgetRunWrites(run)
+		e.taskRunEnded(run)
+	})
 }
 
 // OnAttachment starts the ingest pipelines of a project that take a

@@ -134,12 +134,11 @@ func (h pipelineHost) Pipelines(project string) ([]pipeline.Pipeline, error) {
 	opts := index.QueryOptions{
 		Where: []index.FieldCond{{Field: "type", Op: index.OpEq, Values: []string{pipeline.NoteType}}},
 		Sort:  "path",
-		Limit: index.QueryMaxLimit,
 	}
 	if project != "" {
 		opts.Projects = []string{project}
 	}
-	hits, _, err := h.s.index.Query(opts)
+	hits, err := h.s.index.QueryAll(opts)
 	if err != nil {
 		return nil, err
 	}

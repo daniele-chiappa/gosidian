@@ -27,6 +27,15 @@ func authorsIndex(t *testing.T) *Index {
 	return idx
 }
 
+// replayed is the table the events make, in order.
+func replayed(events ...AuthorEvent) AuthorTable {
+	t := AuthorTable{}
+	for _, e := range events {
+		t.Apply(e)
+	}
+	return t
+}
+
 func authorFields(t *testing.T, idx *Index, path string) (string, string) {
 	t.Helper()
 	hits, _, err := idx.Query(QueryOptions{Paths: []string{path}, Fields: []string{CreatedByField, ModifiedByField}, Limit: 1})
@@ -48,7 +57,7 @@ func TestAuthors_Rebuild(t *testing.T) {
 	ev := func(min int, action, path, to, by string) AuthorEvent {
 		return AuthorEvent{TS: t0.Add(time.Duration(min) * time.Minute), Action: action, Path: path, To: to, By: by}
 	}
-	err := idx.RebuildAuthors([]AuthorEvent{
+	err := idx.RebuildAuthors(replayed(
 		ev(0, AuthorCreate, "p/a.md", "", "claude-cli (admin)"),
 		ev(1, AuthorUpdate, "p/a.md", "", "daniele"),
 		ev(2, AuthorAppend, "p/b.md", "", "odoo-agent (admin)"), // no create seen: no creator
@@ -57,7 +66,7 @@ func TestAuthors_Rebuild(t *testing.T) {
 		ev(5, AuthorDelete, "p/gone.md", "", "x"),
 		ev(6, AuthorCreate, "q/docs/old.md", "", "daniele"),
 		ev(7, AuthorRename, "q/docs/old.md", "q/docs/report.md", "claude-cli (admin)"),
-	})
+	))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +198,7 @@ func TestAuthors_DeleteAFolder(t *testing.T) {
 	}
 	check(idx, "recorded")
 	idx = authorsIndex(t)
-	if err := idx.RebuildAuthors(events); err != nil {
+	if err := idx.RebuildAuthors(replayed(events...)); err != nil {
 		t.Fatal(err)
 	}
 	check(idx, "rebuilt")

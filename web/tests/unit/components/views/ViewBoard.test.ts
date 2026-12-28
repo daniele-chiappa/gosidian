@@ -609,6 +609,25 @@ describe('ViewBoard, the head and the stale cards (IMP-216 phase 2)', () => {
     expect(titles(w, 'Pronto')).toEqual(['A', 'B'])
   })
 
+  it('moves a card past the next one shown when only the iteration shows', async () => {
+    patch.mockResolvedValue({} as never)
+    const v = withState()
+    v.rows![2]!.fields.column = 'Pronto' // A of the iteration, B not, C of it
+    const w = mountBoard(v)
+    await headReady(w)
+    await w.find('[data-only-iteration]').trigger('click')
+    const key = (path: string, k: string) => w.find(`li[data-card="${path}"]`).trigger('keydown', { key: k, altKey: true })
+    const shownCards = () => column(w, 'Pronto').findAll('li[data-card]').map((li) => li.attributes('data-card'))
+    await key('p/tasks/c.md', 'ArrowUp')
+    await flushPromises()
+    expect(patch).toHaveBeenLastCalledWith('p/tasks/c.md', { at: 0, expect: { column: 'Pronto' } })
+    expect(shownCards()).toEqual(['p/tasks/c.md', 'p/tasks/a.md'])
+    await key('p/tasks/c.md', 'ArrowDown')
+    await flushPromises()
+    expect(patch).toHaveBeenLastCalledWith('p/tasks/c.md', { at: 1, expect: { column: 'Pronto' } })
+    expect(shownCards()).toEqual(['p/tasks/a.md', 'p/tasks/c.md'])
+  })
+
   it('makes a new iteration of the board when none is in progress', async () => {
     const { createNote } = await import('@/api/notes')
     vi.mocked(createNote).mockResolvedValue({ path: 'p/iterations/sprint-1.md' } as never)
@@ -690,6 +709,26 @@ describe('ViewBoard, the cards of a team (IMP-216 phase 3)', () => {
     answerConfirm(confirmQueue[0]!.id, true)
     await flushPromises()
     expect(patch).toHaveBeenCalledWith('p/tasks/c.md', { set: { column: 'Pronto' }, expect: { column: 'Analisi' } })
+  })
+
+  it('moves the card once when the board is drawn again before the answer', async () => {
+    patch.mockResolvedValue({} as never)
+    const held = () => {
+      const v = withState()
+      v.rows![2]!.fields.claimed_by = 'run-abc'
+      return v
+    }
+    const w = mountBoard(held())
+    await headReady(w)
+    await moveWithMenu(w, 'p/tasks/c.md', 'Pronto')
+    // The run writes in its task while the question waits.
+    await w.setProps({ view: held() })
+    answerConfirm(confirmQueue[0]!.id, true)
+    await flushPromises()
+    expect(patch).toHaveBeenCalledTimes(1)
+    const cardsIn = (value: string) => column(w, value).findAll('li[data-card]').map((li) => li.attributes('data-card'))
+    expect(cardsIn('Pronto')).toEqual(['p/tasks/a.md', 'p/tasks/b.md', 'p/tasks/c.md'])
+    expect(cardsIn('Analisi')).toEqual([])
   })
 
   it('asks nothing for a card an agent in a session holds', async () => {

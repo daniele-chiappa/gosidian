@@ -11,6 +11,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/gosidian/gosidian/internal/audit"
 	"github.com/gosidian/gosidian/internal/plugins"
 )
 
@@ -134,6 +135,10 @@ func TestPluginToolCall(t *testing.T) {
 	}
 	if got.Result.Project != "rc" || !strings.HasPrefix(got.Result.Caller, "web") || got.Result.Access != "read" || got.Result.Args["days"] != float64(7) {
 		t.Errorf("context: %+v", got.Result)
+	}
+	if last, _ := f.auditLog.TailFiltered(audit.TailOpts{Limit: 1}); len(last) != 1 || last[0].Action != audit.ActionPluginCall || last[0].Source != audit.SourceHTTP ||
+		last[0].Actor != "web:owner" || last[0].UserID != f.owner.ID || last[0].Path != "rc" || last[0].To != "watch_context" {
+		t.Errorf("audit: %+v", last)
 	}
 	// A text result that is JSON is read as such, one that is not comes as
 	// text; no arguments are an empty object.

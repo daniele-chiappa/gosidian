@@ -97,16 +97,20 @@ a note naming it (and the likely intended argument, e.g. `Project` →
   `projects: [project]`; given together, the two are merged and the
   result says so). Ranking weighs the title most, then the
   frontmatter (tags, description, aliases), then the body, with small
-  bounded boosts for backlinks, `importance`, recent edits and the
-  `pinned` tag (`status:archived` sinks). Each hit carries `score`
+  bounded boosts for backlinks (those of the notes the token reads),
+  `importance`, recent edits and the `pinned` tag (`status:archived`
+  sinks). Each hit carries `score`
   (relative to the best hit, 1 = best) and `why`. The search is lexical:
   `any_of` passes up to 8 alternative phrasings (synonyms, IT/EN
   translations) that are searched alongside `query` and fused by
   reciprocal rank — the agent supplies the vocabulary, the server stays
   deterministic. Each word also matches its English inflections ("retry"
-  finds "retries"). When the notes with every word are fewer than the
-  limit, the notes with one of the query's less common words (in at most
-  10% of the notes) follow them, marked `partial: without "…"` in `why`
+  finds "retries"). For a token that does not read every note, how common
+  a word is and how long a note usually is are counted on the notes it
+  reads: the others change neither its hits nor their order. When the
+  notes with every word are fewer than the limit, the notes with one of
+  the query's less common words (in at most 10% of the notes) follow
+  them, marked `partial: without "…"` in `why`
   and scored never above the last full hit; with `any_of`, the partial
   hits of each phrasing follow a fusion that falls short. The web UI's
   search and the `[[` suggestions do the same. Project and access filters
@@ -208,7 +212,10 @@ a note naming it (and the likely intended argument, e.g. `Project` →
   keys its links come from (absent when they are in the body only), an
   outlink its key in `field`. A link to a note of a project the token
   does not read has an empty `resolvedPath`, as one to a note that is not
-  there, unless the project is public or the global one
+  there, unless the project is public or the global one; a name that such
+  a note answers first reaches the next note the token may learn of, here
+  and in every tool that follows links (see
+  [Multi-project](../vault/multi-project.md#scoped-tokens))
 
 ## Versions of a note
 
@@ -357,7 +364,8 @@ The limits are settings ([configuration](../configuration.md)).
   `global-private` notes a project references, for private→public
   promotion (see [Global projects](../vault/global-projects.md)); a
   token that does not read `global-private` gets a `note` saying it was
-  not checked
+  not checked, and one that does not read the whole vault, that
+  `also_used_by` names only the projects it reads
 
 ## Attachments
 
@@ -548,7 +556,9 @@ All but `memory_create_team` are in the `core` profile.
   (`column?`, `for?`, `done_by?`, `iteration?`), at the bottom of a column
   of `backlog` or `submitted`
 - `memory_task_claim(path | board)` — an outside agent takes a ready
-  task, or the board's next card, with a lease of `[agents] lease`
+  task, or the board's next card, with a lease of `[agents] lease`. One
+  that waits for a person keeps its state when the lease ends, held by
+  nobody ([agents](../agents.md#outside-agents))
 - `memory_task_heartbeat(path)` — renews the lease
 - `memory_task_update(path, status | column | iteration, message?)` —
   `working`, `input-required`, `review`, or `submitted` to give it back; a
@@ -653,7 +663,8 @@ All but `memory_create_team` are in the `core` profile.
   reference notes under `skills/<slug>/`), `pipeline-invalid` (a
   `type: pipeline` note the server would refuse to run: no ```` ```pipeline ````
   block, YAML that does not parse, an unknown node type, a reference to
-  a node that does not run before; [pipelines](../pipelines.md)),
+  a node that does not run before, or that would fail at a node for a
+  secret its project does not have; [pipelines](../pipelines.md)),
   `diagram-invalid` (a ```` ```diagram ```` block that does not read as a
   diagram of the format, on the line of the problem, or a `type: diagram`
   note without exactly one block; [diagrams](../diagrams.md)),
@@ -671,7 +682,9 @@ All but `memory_create_team` are in the `core` profile.
   whose board is no board of the project or whose column is not its
   state's, as a note edited by hand leaves it, or, in a project with
   cards, a database of the tasks that lost the fields the cards need;
-  [boards](../board.md)). Zero `severity:error` on a coherent vault.
+  [boards](../board.md)), `task-cycle` (open tasks whose `depends_on` go
+  round in a circle, one issue a circle with its tasks named;
+  [agents](../agents.md#a-task)). Zero `severity:error` on a coherent vault.
 - `memory_self_improve(category, title, friction, confidence, …)` —
   *experimental, opt-in, off by default*: record a structured insight
   about gosidian's own ergonomics (see

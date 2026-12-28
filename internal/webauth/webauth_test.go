@@ -134,11 +134,11 @@ func TestTOTPResolution(t *testing.T) {
 
 type fakeLDAP struct{ ok map[string]string }
 
-func (f *fakeLDAP) Authenticate(username, password string) error {
+func (f *fakeLDAP) Authenticate(username, password string) ([]string, error) {
 	if p, ok := f.ok[username]; ok && p == password {
-		return nil
+		return []string{"entryUUID:" + username, "dn:uid=" + username}, nil
 	}
-	return errors.New("ldap: invalid credentials")
+	return nil, errors.New("ldap: invalid credentials")
 }
 
 func (f *fakeLDAP) Decoy(string) {}
@@ -328,11 +328,9 @@ func writeFile(path string, data []byte) error {
 // into it.
 type ldapProvisionsLocal struct{ store *Store }
 
-func (l ldapProvisionsLocal) Authenticate(username, _ string) error {
-	if _, err := l.store.AddUser(username, "local-password", RoleOwner); err != nil {
-		return err
-	}
-	return nil
+func (l ldapProvisionsLocal) Authenticate(username, _ string) ([]string, error) {
+	_, err := l.store.AddUser(username, "local-password", RoleOwner)
+	return []string{"dn:uid=" + username}, err
 }
 
 func (ldapProvisionsLocal) Decoy(string) {}

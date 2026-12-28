@@ -44,6 +44,11 @@ type zipCaps struct {
 // does no harm.
 const ratioFloor = 100 << 20
 
+// maxTotal is the most the sizes of a zip's files, or of an upload's, may
+// add up to, whatever the caps: checked as they are summed, so that the sum
+// cannot go around.
+const maxTotal = 1 << 62
+
 // maxRefused is how many of the files a zip left out an answer names.
 const maxRefused = 20
 
@@ -132,15 +137,15 @@ func unpack(zipAbs, outAbs, outRel string, caps zipCaps) (entries []zipEntry, ig
 			refused = appendRefused(refused, name, "twice in the zip")
 			continue
 		}
+		if f.UncompressedSize64 > maxTotal-total {
+			return nil, ignored, refused, fmt.Errorf("%w: the zip says its files are more than 4 EiB", ErrTooLarge)
+		}
 		seen[name] = true
 		list = append(list, todo{f, name})
 		total += f.UncompressedSize64
 	}
 	if caps.MaxEntries > 0 && len(list) > caps.MaxEntries {
 		return nil, ignored, refused, fmt.Errorf("%w: the zip holds %d files, at most %d", ErrTooLarge, len(list), caps.MaxEntries)
-	}
-	if total > uint64(1<<62) {
-		return nil, ignored, refused, fmt.Errorf("%w: the zip says its files are more than 4 EiB", ErrTooLarge)
 	}
 	if caps.MaxBytes > 0 && int64(total) > caps.MaxBytes {
 		return nil, ignored, refused, fmt.Errorf("%w: the zip's files are %d bytes, at most %d", ErrTooLarge, total, caps.MaxBytes)

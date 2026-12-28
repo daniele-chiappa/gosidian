@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,25 +13,12 @@ import (
 	"github.com/gosidian/gosidian/internal/webauth"
 )
 
-// The CLI's failures end in log.Fatal: they run in a child process, the
-// test binary itself started again with the user command to run.
-func TestMain(m *testing.M) {
-	if args := os.Getenv("GOSIDIAN_TEST_USER_CMD"); args != "" {
-		runUserCmd(strings.Split(args, "\x1f"))
-		os.Exit(0)
-	}
-	os.Exit(m.Run())
-}
-
 // runUserChild runs `gosidian user <args>` in a child process and returns
 // its output and whether it succeeded.
 func runUserChild(t *testing.T, stdin string, args ...string) (string, bool) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^$")
-	cmd.Env = append(os.Environ(), "GOSIDIAN_TEST_USER_CMD="+strings.Join(args, "\x1f"))
-	cmd.Stdin = strings.NewReader(stdin)
-	out, err := cmd.CombinedOutput()
-	return string(out), err == nil
+	out, code := runGosidian(t, nil, stdin, append([]string{"user"}, args...)...)
+	return out, code == 0
 }
 
 // runUser runs `gosidian user <args>` in this process with stdin, and
@@ -166,10 +152,41 @@ func TestUserCLI_Refusals(t *testing.T) {
 	}
 }
 
+// ldap-reset unties one LDAP account or all of them, and no local one.
+func TestUserLDAPReset(t *testing.T) {
+	vaultDir, stateDir := cliVault(t)
+	path := filepath.Join(stateDir, "auth.json")
+	s := openAccounts(t, stateDir)
+	for _, name := range []string{"ada", "ben", "cy"} {
+		if _, err := s.AddLDAPUser(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tied := strings.ReplaceAll(string(data), `"auth_source": "ldap"`, `"auth_source": "ldap", "ldap_entry": "entryUUID:1"`)
+	if err := os.WriteFile(path, []byte(tied), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out := runUser(t, "", "ldap-reset", "--vault", vaultDir, "--username", "ada"); !strings.HasPrefix(out, "1 account(s)") {
+		t.Errorf("one account: %q", out)
+	}
+	if out := runUser(t, "", "ldap-reset", "--vault", vaultDir, "--all"); !strings.HasPrefix(out, "2 account(s)") {
+		t.Errorf("the others: %q", out)
+	}
+	for _, args := range [][]string{{"--username", "root"}, {"--username", "nobody"}, {"--username", "ada", "--all"}, {}} {
+		if out, ok := runUserChild(t, "", append([]string{"ldap-reset", "--vault", vaultDir}, args...)...); ok {
+			t.Errorf("%v accepted: %q", args, out)
+		}
+	}
+}
+
 // disable --all is the old disable: every account goes.
 func TestUserDisableAll(t *testing.T) {
 	vaultDir, stateDir := cliVault(t)
-	if out, ok := runUserChild(t, "", "disable", "--vault", vaultDir, "--all"); !ok || !strings.Contains(out, "Auth disabled") {
+	if out, ok := runUserChild(t, "", "disable", "--vault", vaultDir, "--all"); !ok || !strings.Contains(out, "Every account removed: nobody can sign in") {
 		t.Fatalf("ok=%v %q", ok, out)
 	}
 	if openAccounts(t, stateDir).Enabled() {

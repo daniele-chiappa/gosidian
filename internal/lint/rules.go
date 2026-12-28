@@ -42,6 +42,7 @@ var allRules = []ruleSpec{
 	{name: "chat-invalid", defaultSeverity: SeverityWarning, fn: checkChats},
 	{name: "team-invalid", defaultSeverity: SeverityWarning, fn: checkTeams},
 	{name: "board-invalid", defaultSeverity: SeverityWarning, fn: checkBoards},
+	{name: "task-cycle", defaultSeverity: SeverityWarning, fn: checkTaskCycles},
 	{name: "discussion-invalid", defaultSeverity: SeverityWarning, fn: checkDiscussions},
 }
 
@@ -556,7 +557,7 @@ func checkOrphanNote(ctx context.Context, l *Linter, project string) ([]Issue, e
 		if isOrphanExempt(n.Path) {
 			continue
 		}
-		bl, err := l.index.Backlinks(n.Path)
+		bl, err := l.index.Backlinks(n.Path, l.view())
 		if err != nil {
 			return nil, err
 		}
@@ -564,8 +565,7 @@ func checkOrphanNote(ctx context.Context, l *Linter, project string) ([]Issue, e
 		if err != nil {
 			return nil, err
 		}
-		linked := slices.ContainsFunc(bl, func(b index.Backlink) bool { return l.knows(b.Path) })
-		if !linked && len(outs) == 0 {
+		if len(bl) == 0 && len(outs) == 0 {
 			issues = append(issues, Issue{
 				Severity: SeverityInfo,
 				File:     n.Path,
@@ -1017,7 +1017,7 @@ func checkStatusIncoherent(ctx context.Context, l *Linter, project string) ([]Is
 	// brings a view of the plans database into hot.md.
 	if len(views.FindBlocks(hotBody.Content)) > 0 || len(views.EmbedOffsets(hotBody.Content)) > 0 {
 		inProject := func(o index.QueryOptions) ([]index.QueryHit, int, error) {
-			o.Projects = []string{project}
+			o.Projects, o.View = []string{project}, l.view()
 			return l.index.Query(o)
 		}
 		load := func(p string) ([]byte, bool) {

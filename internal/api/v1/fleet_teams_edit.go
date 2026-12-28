@@ -80,15 +80,9 @@ func (r *Router) handleFleetTeamEdit(w http.ResponseWriter, req *http.Request) {
 		WriteError(w, http.StatusUnauthorized, CodeAuthTokenInvalid, "no user in context")
 		return
 	}
-	rel := strings.TrimPrefix(req.URL.Path, "/api/v1/fleet/teams/")
-	clean, err := r.deps.Vault.Rel(rel)
-	if err != nil || rel == "" || path.Ext(clean) != ".md" {
-		WriteError(w, http.StatusBadRequest, CodeValidationFormat, "invalid path: a team is a markdown note")
-		return
-	}
 	p := user.principal()
-	if !r.canSee(p, clean) {
-		WriteError(w, http.StatusNotFound, CodeNotFound, "note not found")
+	clean, ok := r.teamPath(w, req, p)
+	if !ok {
 		return
 	}
 	if denyGuestWrite(w, user) || r.denyWriteProject(w, p, projectOf(clean)) {
@@ -142,8 +136,9 @@ func (r *Router) handleFleetTeamEdit(w http.ResponseWriter, req *http.Request) {
 		return r.deps.Vault.Load(p)
 	}
 	eng := r.officeEngine()
-	out.View = r.officeView(clean, over[clean], eng, load)
-	r.officeRooms(&out.View, p, eng, load)
+	tasks := r.projectTasks(project)
+	out.View = r.officeView(clean, over[clean], eng, load, tasks)
+	r.officeRooms(&out.View, p, eng, load, tasks)
 	out.View.ETag, out.View.Editable = note.ETag(), true
 	out.Problems = officeSaveProblems(out.View, line)
 	if !body.Save {
@@ -178,8 +173,8 @@ func (r *Router) handleFleetTeamEdit(w http.ResponseWriter, req *http.Request) {
 	r.publishNoteEvent(events.TopicNote, clean, "update", fresh)
 	out.Saved, out.ETag, out.Changed = true, fresh.ETag(), false
 	out.Creates = append([]string{}, created...)
-	out.View = r.officeView(clean, fresh, eng, r.deps.Vault.Load)
-	r.officeRooms(&out.View, p, eng, r.deps.Vault.Load)
+	out.View = r.officeView(clean, fresh, eng, r.deps.Vault.Load, tasks)
+	r.officeRooms(&out.View, p, eng, r.deps.Vault.Load, tasks)
 	out.View.ETag, out.View.Editable = fresh.ETag(), true
 	out.Problems = officeSaveProblems(out.View, line)
 	w.Header().Set("ETag", quoteETag(fresh.ETag()))
@@ -196,7 +191,7 @@ func (r *Router) officeEditEnv(clean string) fleet.EditEnv {
 		OpenTasks: func(role string) []string {
 			if open == nil {
 				open = map[string][]string{}
-				for _, t := range r.teamTasks(project, clean) {
+				for _, t := range r.projectTasks(project)(clean, func(string) bool { return false }) {
 					if !fleet.Ended(t.task.Status) {
 						open[t.task.Assignee] = append(open[t.task.Assignee], t.task.Path)
 					}

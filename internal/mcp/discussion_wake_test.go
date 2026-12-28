@@ -471,3 +471,68 @@ func TestDiscussion_MentionTells(t *testing.T) {
 		t.Error("seen: a note that is no discussion")
 	}
 }
+
+// What a person writes while an agent answers reaches the agent's next
+// call: its answer comes after that message in the note.
+func TestDiscussion_AMessageDuringAnAnswerIsNotLost(t *testing.T) {
+	answering, goOn := make(chan struct{}, 4), make(chan struct{})
+	s, agent := wakeServer(t, "limits: {cooldown: 0s}\n", func(string) string {
+		answering <- struct{}{}
+		<-goOn
+		return "Fatto."
+	})
+	ctx := context.Background()
+	if _, _, err := s.DiscussionPost(ctx, "bob", false, "p/rag.md", "@dev scrivi il piano.", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	<-answering
+	if _, _, err := s.DiscussionPost(ctx, "bob", false, "p/rag.md", "Aggiungi anche le date.", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	close(goOn)
+	waitDiscussionFor(t, s, func(p discussion.Page) bool { return len(p.Messages) == 3 })
+	if _, _, err := s.DiscussionPost(ctx, "bob", false, "p/rag.md", "@dev e allora?", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitDiscussionFor(t, s, func(p discussion.Page) bool { return len(p.Messages) == 5 })
+	if p := agent.promptsOf("dev"); len(p) != 2 || !strings.Contains(p[1], "Aggiungi anche le date.") || strings.Contains(p[1], "Fatto.") {
+		t.Errorf("the second prompt lacks what came during the first answer:\n%s", p[len(p)-1])
+	}
+}
+
+// The limits count every message they are about, however many the day has.
+func TestDiscussion_LimitsPastTheLastMessages(t *testing.T) {
+	s, _ := wakeServer(t, "limits: {max_turns: 250, per_agent: 1, cooldown: 0s}\n", func(string) string { return "NO REPLY" })
+	ctx := context.Background()
+	now := time.Now()
+	fill := func(first discussion.Message, n int) {
+		t.Helper()
+		d, err := s.loadDiscussion("p/rag.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := discussion.NewDay("p/rag.md", now)
+		for i := range n + 1 {
+			m := discussion.Message{Author: "capo", Level: discussion.LevelChair, Text: "x"}
+			if i == 0 {
+				m = first
+			}
+			m.ID, m.At = fmt.Sprintf("%s-000000.%03d-0000", now.Format("20060102"), i), now
+			body = append(body, discussion.Render(m)...)
+		}
+		day := discussion.DayPath(d.spec.Messages.Folder, now)
+		_, werr := s.writeNote(ctx, nil, noteWrite{rel: day, mode: writeUpsert, automation: true, content: fixedContent(body)})
+		if werr != nil {
+			t.Fatal(werr.msg)
+		}
+	}
+	fill(discussion.Message{Author: "dev", Level: discussion.LevelMember, Text: "x"}, 220)
+	if _, wake, err := s.DiscussionPost(ctx, "bob", false, "p/rag.md", "@dev ancora?", "", ""); err != nil || !strings.Contains(wake.(DiscussionWake).Held["dev"], "per_agent") {
+		t.Errorf("per_agent, past 220 messages: %+v, %v", wake, err)
+	}
+	fill(discussion.Message{Author: "bob", Person: true, Text: "x"}, 260)
+	discussionPost(t, s, ctx, "p/rag.md", "capo", "@dev tocca a te")
+	if d, err := s.loadDiscussion("p/rag.md"); err != nil || d.status != discussion.StatusPaused {
+		t.Errorf("max_turns 250, after 261 turns: %s, %v", d.status, err)
+	}
+}

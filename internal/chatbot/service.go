@@ -24,6 +24,7 @@ import (
 
 	"github.com/gosidian/gosidian/internal/jobs"
 	"github.com/gosidian/gosidian/internal/plugins"
+	"github.com/gosidian/gosidian/internal/secrets"
 )
 
 // The tools of a chat plugin (docs/chat.md).
@@ -76,9 +77,12 @@ type Tokens interface {
 	RevokeToken(id string) error
 }
 
-// Secrets are gosidian's secrets.
+// Secrets are gosidian's secrets: Get, Set and Delete for the ones the bots
+// keep there (chat.*), GetFor for the ones a bot's note names, which must be
+// its project's (secrets.ErrRefused).
 type Secrets interface {
 	Get(name string) (string, error)
+	GetFor(project, name string, started time.Time) (string, error)
 	Set(name, value string) error
 	Delete(name string) error
 }
@@ -395,6 +399,12 @@ func (s *Service) Reconcile(ctx context.Context) {
 		s.opts.Logger.Warn("chat: listing the bots", "err", err)
 		return
 	}
+	names := map[string]string{} // the bot each note names
+	for _, n := range notes {
+		if spec, _, ok := FromNote(n.Path, n.Content); ok {
+			names[n.Path] = State{Bot: spec.Name, Plugin: spec.Plugin}.key()
+		}
+	}
 	seen := map[string]bool{}
 	for _, n := range notes {
 		spec, problems, ok := FromNote(n.Path, n.Content)
@@ -402,7 +412,9 @@ func (s *Service) Reconcile(ctx context.Context) {
 			continue
 		}
 		st := State{Bot: spec.Name, Plugin: spec.Plugin, Note: n.Path, Project: n.Project}
-		if seen[st.key()] {
+		// The bot is of the note that has it already, while it names it.
+		old, has := s.state(st.key())
+		if seen[st.key()] || has && old.Note != n.Path && names[old.Note] == st.key() {
 			s.opts.Logger.Warn("chat: two notes name the same bot", "bot", st.key(), "note", n.Path)
 			continue
 		}
@@ -440,6 +452,10 @@ func (s *Service) ConfigureNote(ctx context.Context, notePath string) (State, er
 		return State{}, errors.New("the note has no ```chat block")
 	}
 	st := State{Bot: spec.Name, Plugin: spec.Plugin, Note: n.Path, Project: n.Project}
+	if old, ok := s.state(st.key()); ok && old.Note != n.Path && s.names(old.Note, st.key()) {
+		// Not which note: it may be of a project the caller does not read.
+		return State{}, fmt.Errorf("another note has the bot %s: give this one another name", st.key())
+	}
 	if len(problems) > 0 {
 		s.setError(st, "the ```chat block: "+problems[0].String())
 	} else {
@@ -447,6 +463,16 @@ func (s *Service) ConfigureNote(ctx context.Context, notePath string) (State, er
 	}
 	got, _ := s.state(st.key())
 	return got, nil
+}
+
+// names says whether the note at notePath names the bot key now.
+func (s *Service) names(notePath, key string) bool {
+	n, err := s.host.Note(notePath)
+	if err != nil {
+		return false
+	}
+	spec, _, ok := FromNote(n.Path, n.Content)
+	return ok && State{Bot: spec.Name, Plugin: spec.Plugin}.key() == key
 }
 
 func (s *Service) state(key string) (State, bool) {
@@ -520,7 +546,14 @@ func (s *Service) configure(ctx context.Context, n Note, spec Spec) {
 	args, err := s.configureArgs(n, spec, &st)
 	if err != nil {
 		var nr notReady
-		st.Configured, st.Error, st.NotReady = false, err.Error(), errors.As(err, &nr)
+		st.NotReady = errors.As(err, &nr)
+		if errors.Is(err, secrets.ErrRefused) {
+			// The plugin may still have the bot, with the value: it would
+			// let in who holds it until it restarts. Not taken out now, it
+			// waits for the plugin (NotReady) and is tried again.
+			st.NotReady = !s.withdraw(ctx, st, err.Error())
+		}
+		st.Configured, st.Error = false, err.Error()
 		s.put(st)
 		return
 	}
@@ -587,17 +620,17 @@ func (s *Service) configureArgs(n Note, spec Spec, st *State) (map[string]any, e
 	}
 	keys := []any{}
 	for _, k := range spec.Access.Keys {
-		v, err := s.secrets.Get(k.Secret)
+		v, err := s.secrets.GetFor(n.Project, k.Secret, time.Time{})
 		if err != nil {
-			return nil, fmt.Errorf("key %s: the secret %q: %v (gosidian secret set %s)", k.Name, k.Secret, err, k.Secret)
+			return nil, fmt.Errorf("access.keys, %s: %w", k.Name, err)
 		}
 		keys = append(keys, map[string]any{"name": k.Name, "key": v, "origins": k.Origins})
 	}
 	access["keys"] = keys
 	if spec.Access.Signed != "" {
-		v, err := s.secrets.Get(spec.Access.Signed)
+		v, err := s.secrets.GetFor(n.Project, spec.Access.Signed, time.Time{})
 		if err != nil {
-			return nil, fmt.Errorf("access.signed: the secret %q: %v (gosidian secret set %s)", spec.Access.Signed, err, spec.Access.Signed)
+			return nil, fmt.Errorf("access.signed: %w", err)
 		}
 		access["signed_secret"] = v
 	}
@@ -699,17 +732,35 @@ func (s *Service) secretOrNew(name string) (string, error) {
 	return v, nil
 }
 
-// remove takes a bot whose note went out of its plugin, revokes its run
-// token and drops its secrets.
-func (s *Service) remove(ctx context.Context, st State) {
+// withdraw takes a bot refused a secret, for the reason why, out of its
+// plugin, and says whether it is out: once, as the state then keeps why.
+// Its run token and gosidian's secrets stay, for when it comes back.
+func (s *Service) withdraw(ctx context.Context, st State, why string) bool {
+	old, ok := s.state(st.key())
+	if !ok || old.Error == why && !old.NotReady {
+		return true
+	}
+	return s.callRemove(ctx, st)
+}
+
+// callRemove asks a bot's plugin to drop it, and says whether it did.
+func (s *Service) callRemove(ctx context.Context, st State) bool {
 	cctx, cancel := context.WithTimeout(ctx, s.opts.CallTimeout)
 	defer cancel()
 	res, err := s.plugins.CallTool(cctx, st.Plugin, ToolRemove, map[string]any{"bot": st.Bot},
 		map[string]any{plugins.MetaProject: st.Project, plugins.MetaCaller: "gosidian", plugins.MetaAccess: plugins.AccessWrite})
 	if err != nil || res.IsError {
-		// The run token goes all the same: the plugin can start nothing.
 		s.opts.Logger.Warn("chat: removing a bot from its plugin", "bot", st.key(), "err", err)
+		return false
 	}
+	return true
+}
+
+// remove takes a bot whose note went out of its plugin, revokes its run
+// token and drops its secrets.
+func (s *Service) remove(ctx context.Context, st State) {
+	// The run token goes whatever the plugin answers: it can start nothing.
+	s.callRemove(ctx, st)
 	if st.TokenID != "" {
 		_ = s.tokens.RevokeToken(st.TokenID)
 	}

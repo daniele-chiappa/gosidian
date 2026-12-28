@@ -1,0 +1,32 @@
+{
+  "convert": {
+    "kind": "Document",
+    "intro": "A PDF with text, a Word, Excel or PowerPoint document becomes a note in markdown, converted in this browser. It is sent nowhere until you create the note.",
+    "file_label": "Document",
+    "stop": "Stop",
+    "loading": "Loading the converter…",
+    "converting": "Converting {name}…",
+    "facts": {
+      "pages": "{n} page | {n} pages",
+      "tables": "{n} table | {n} tables",
+      "pictures": "{n} picture | {n} pictures"
+    },
+    "preview": "Text of the note",
+    "preview_cut": "Only the beginning is shown here.",
+    "keep": "Keep the document as an attachment, linked from the note",
+    "keep_hint": "If a pipeline of the project converts the documents that arrive, it will make another note of this one.",
+    "pdf_hint": "Of a PDF only the text is read here: its headings, tables and pictures are not recognised. To keep them, upload it and convert it on the server.",
+    "thin": "Page {pages} has no text to read and is left out: it may be a scan, which the server’s conversion reads. | Pages {pages} have no text to read and are left out: they may be scans, which the server’s conversion reads.",
+    "missing": "{n} picture could not be kept, for its format. | {n} pictures could not be kept, for their format.",
+    "too_long": "The note would be longer than the 1 MiB the web UI can write. Upload the document and convert it on the server.",
+    "no_answer": "The converter’s page does not answer. Its plugin may be off, or this browser may not reach it.",
+    "failed": {
+      "no_text": "This document has no text to read: it is a scan, or made of pictures. Upload it and convert it on the server, which reads the text in pictures.",
+      "too_large": "The document is larger than the {limit} this browser converts. Upload it and convert it on the server.",
+      "timeout": "The conversion took more than {limit} seconds and was stopped. Upload the document and convert it on the server.",
+      "unsupported": "Only PDF, Word (docx), Excel (xlsx) and PowerPoint (pptx) documents are converted here.",
+      "locked": "The document is protected by a password.",
+      "unreadable": "The document could not be converted in this browser."
+    }
+  }
+}

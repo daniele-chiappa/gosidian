@@ -85,7 +85,7 @@ func (s *Server) handlePipelines(ctx context.Context, req mcp.CallToolRequest) (
 		if !strings.HasPrefix(p, project+"/") {
 			return mcp.NewToolResultErrorf("%s is not in project %q", p, project), nil
 		}
-		runs, err := store.Runs(jobs.RunFilter{Kind: pipeline.Kind, Ref: p, Limit: limit})
+		runs, err := store.Runs(jobs.RunFilter{Kind: pipeline.Kind, Ref: p, Brief: true, Limit: limit})
 		if err != nil {
 			return mcp.NewToolResultErrorFromErr("runs", err), nil
 		}

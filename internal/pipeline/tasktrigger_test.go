@@ -374,6 +374,51 @@ func TestTaskTrigger_Lease(t *testing.T) {
 	}
 }
 
+// A task that waits for a person keeps waiting when its agent's lease ends,
+// at whatever attempt: the holder goes, no run does the work again, and the
+// person's answer starts it as any task submitted.
+func TestTaskTrigger_ALeaseEndsWhileAPersonDecides(t *testing.T) {
+	past := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	for _, status := range []string{fleet.InputRequired, fleet.Review, fleet.Backlog} {
+		t.Run(status, func(t *testing.T) {
+			e, host := taskEngine(t)
+			host.notes["p/pipelines/regista.md"] = pipelineNote("trigger: {on: task}\nnodes:\n  - id: w\n    use: wait.call\n")
+			host.notes["p/tasks/a.md"] = taskNote("pagina", "dev", status, "claimed_by: agent@x\nlease_until: "+past+"\nattempts: 3\n")
+			e.TickTasks()
+			e.TickTasks()
+			a := host.task(t, "p/tasks/a.md")
+			if a.Status != status || a.ClaimedBy != "" || !a.LeaseUntil.IsZero() || a.Attempts != 3 {
+				t.Fatalf("a: %+v\n%s", a, host.note(a.Path))
+			}
+			if n := strings.Count(host.note(a.Path), "still waits for a person ("+status+")"); n != 1 {
+				t.Fatalf("told %d times:\n%s", n, host.note(a.Path))
+			}
+			answered, err := fleet.Set([]byte(host.note(a.Path)), map[string]any{fleet.KeyStatus: fleet.Submitted})
+			if err != nil {
+				t.Fatal(err)
+			}
+			host.notes[a.Path] = string(answered)
+			e.TickTasks()
+			if a = host.task(t, a.Path); a.Status != fleet.Working || !strings.HasPrefix(a.ClaimedBy, "run-") || a.Attempts != 4 {
+				t.Fatalf("answered: %+v\n%s", a, host.note(a.Path))
+			}
+		})
+	}
+}
+
+// A person's answer that submits a task its agent still held at its last
+// attempt starts it when the hold ends: nobody was at work, nothing failed.
+func TestTaskTrigger_ASubmittedTaskOutlivesItsHolder(t *testing.T) {
+	e, host := taskEngine(t)
+	past := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	host.notes["p/pipelines/regista.md"] = pipelineNote("trigger: {on: task}\nnodes:\n  - id: w\n    use: wait.call\n")
+	host.notes["p/tasks/a.md"] = taskNote("pagina", "dev", "submitted", "claimed_by: agent@x\nlease_until: "+past+"\nattempts: 3\n")
+	e.TickTasks()
+	if a := host.task(t, "p/tasks/a.md"); a.Status != fleet.Working || !strings.HasPrefix(a.ClaimedBy, "run-") {
+		t.Fatalf("a: %+v\n%s", a, host.note(a.Path))
+	}
+}
+
 // A card of a board held past its lease is its board's to give back, to
 // the column of its state (IMP-216): the engine leaves it.
 func TestTaskTrigger_ACardsLeaseIsItsBoards(t *testing.T) {
@@ -539,4 +584,39 @@ nodes:
 	host.notes["p/tasks/k3.md"] = strings.Replace(host.notes["p/tasks/k3.md"], "status: working", "status: completed", 1)
 	host.mu.Unlock()
 	waitTask(t, e, host, "p/tasks/o.md", func(x fleet.Task) bool { return x.Rounds == 2 }, "the coordinator ran when all closed")
+}
+
+// A coordinator's run that fails while its sub-tasks are open leaves the
+// objective at work, with why in its note.
+func TestTaskTrigger_ACoordinatorThatFailsSaysSo(t *testing.T) {
+	e, host := taskEngine(t)
+	host.put("p/pipelines/coordina.md", pipelineNote("trigger: {on: task, roles: [capo]}\nnodes:\n  - id: w\n    use: starlark\n    with:\n      code: fail('broken')\n"))
+	host.put("p/tasks/k.md", taskNote("uno", "dev", "working", "parent: \"[[p/tasks/o]]\"\nclaimed_by: laptop\n"))
+	host.put("p/tasks/o.md", taskNote("obiettivo", "capo", "submitted", ""))
+	o := waitTask(t, e, host, "p/tasks/o.md", func(x fleet.Task) bool { return x.Attempts == 1 && x.ClaimedBy == "" }, "o given back")
+	if c := host.note(o.Path); o.Status != fleet.Working || !strings.Contains(c, "failed, and the objective waits for its open sub-tasks: ") || !strings.Contains(c, "broken") {
+		t.Fatalf("o: %+v\n%s", o, c)
+	}
+}
+
+// A task taken for a run that was never stored (the server stopped between
+// the two) is given back as a failed attempt, not held for ever; one being
+// taken right now is left alone.
+func TestTaskTrigger_ATaskHeldByARunThatIsNotThere(t *testing.T) {
+	e, host := taskEngine(t)
+	host.notes["p/pipelines/regista.md"] = pipelineNote("trigger: {on: task}\nnodes:\n  - id: w\n    use: wait.call\n")
+	host.notes["p/tasks/a.md"] = taskNote("pagina", "dev", "working", "claimed_by: run-00112233aabbccdd\nattempts: 1\n")
+	host.notes["p/tasks/b.md"] = taskNote("stile", "dev", "working", "claimed_by: run-00112233aabbccee\nattempts: 1\n")
+	defer e.starting("00112233aabbccee")()
+	e.TickTasks()
+	a := host.task(t, "p/tasks/a.md")
+	if a.Status != fleet.Working || a.ClaimedBy == "run-00112233aabbccdd" || a.Attempts != 2 {
+		t.Fatalf("a was not taken again: %+v", a)
+	}
+	if !strings.Contains(host.note("p/tasks/a.md"), "Attempt 1 of 2: run 00112233aabbccdd failed: ") {
+		t.Errorf("a does not say why:\n%s", host.note("p/tasks/a.md"))
+	}
+	if b := host.task(t, "p/tasks/b.md"); b.ClaimedBy != "run-00112233aabbccee" {
+		t.Fatalf("b, being taken: %+v", b)
+	}
 }

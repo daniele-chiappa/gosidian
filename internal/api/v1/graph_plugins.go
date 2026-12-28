@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gosidian/gosidian/internal/audit"
 	"github.com/gosidian/gosidian/internal/graphspec"
 	"github.com/gosidian/gosidian/internal/plugins"
 )
@@ -70,7 +69,8 @@ type graphCacheEntry struct {
 }
 
 // graphCache keeps the plugins' graphs a while, by source, project,
-// arguments and accepted manifest.
+// arguments and accepted manifest: as the plugin gave them, for every
+// reader (readersGraph).
 type graphCache struct {
 	mu      sync.Mutex
 	entries map[string]graphCacheEntry
@@ -129,7 +129,7 @@ func (r *Router) handleGraphSources(w http.ResponseWriter, req *http.Request) {
 	out := []graphSource{{Source: graphspec.SourceLinks}}
 	if r.deps.Plugins != nil && project != "" && r.canSeeProject(req, project) {
 		for _, g := range r.deps.Plugins.Graphs() {
-			if !slices.Contains(r.deps.Plugins.ExposedIn(g.Plugin), project) {
+			if !r.pluginExposed(g.Plugin, project) {
 				continue
 			}
 			st, _ := r.deps.Plugins.State(g.Plugin)
@@ -163,8 +163,8 @@ func (r *Router) handlePluginGraph(w http.ResponseWriter, req *http.Request, sou
 		WriteError(w, http.StatusNotFound, CodeNotFound, "no project "+project)
 		return
 	}
-	if !slices.Contains(r.deps.Plugins.ExposedIn(plugin), project) {
-		WriteError(w, http.StatusNotFound, CodeNotFound, "plugin "+plugin+" is not exposed in project "+project+" (gosidian plugin expose "+plugin+" "+project+")")
+	if !r.pluginExposed(plugin, project) {
+		WriteError(w, http.StatusNotFound, CodeNotFound, notExposed(plugin, project))
 		return
 	}
 	args := map[string]any{}
@@ -184,25 +184,15 @@ func (r *Router) handlePluginGraph(w http.ResponseWriter, req *http.Request, sou
 	if q.Get("refresh") != "1" {
 		if body, ok := r.graphCache.get(key); ok {
 			body.Cached = true
-			writeJSON(w, http.StatusOK, body)
+			writeJSON(w, http.StatusOK, r.readersGraph(req, body))
 			return
 		}
 	}
-	user := UserFromContext(req.Context())
-	caller := "web"
-	if user != nil {
-		caller = "web:" + user.Username
-	}
+	caller := callerOf(req)
 	ctx, cancel := context.WithTimeout(req.Context(), r.web.PluginTimeout)
 	defer cancel()
-	raw, err := r.deps.Plugins.Graph(ctx, plugin, graph, args, map[string]any{plugins.MetaProject: project, plugins.MetaCaller: caller, plugins.MetaAccess: plugins.AccessRead})
-	if r.deps.Audit != nil {
-		e := audit.Entry{Source: audit.SourceHTTP, Actor: caller, Action: audit.ActionPluginCall, Path: project, To: source}
-		if user != nil {
-			e.UserID = user.ID
-		}
-		_ = r.deps.Audit.Write(e)
-	}
+	raw, err := r.deps.Plugins.Graph(ctx, plugin, graph, args, readerMeta(project, caller))
+	r.auditPluginRead(req.Context(), caller, project, source)
 	if err != nil {
 		// The plugin answered with an error of its own, the arguments
 		// refused or its store failing: the reader reads its message, the
@@ -215,19 +205,33 @@ func (r *Router) handlePluginGraph(w http.ResponseWriter, req *http.Request, sou
 		WriteError(w, http.StatusBadGateway, CodeServerInternal, err.Error())
 		return
 	}
-	body, err := r.readPluginGraph(req, raw)
+	body, err := r.readPluginGraph(raw)
 	if err != nil {
 		WriteError(w, http.StatusBadGateway, CodeServerInternal, "plugin "+plugin+", graph "+graph+": "+err.Error())
 		return
 	}
 	body.Source = source
 	r.graphCache.put(key, body)
-	writeJSON(w, http.StatusOK, body)
+	writeJSON(w, http.StatusOK, r.readersGraph(req, body))
+}
+
+// readersGraph is a graph as the caller sees it: with the links to the
+// notes the caller may read only. The graph itself, kept for every reader
+// of the project, stays as it is.
+func (r *Router) readersGraph(req *http.Request, body pluginGraphResponse) pluginGraphResponse {
+	visible := r.visibleFn(principalFromContext(req))
+	body.Nodes = slices.Clone(body.Nodes)
+	for i := range body.Nodes {
+		if n := &body.Nodes[i]; n.Link != "" && !visible(n.Link) {
+			n.Link = ""
+		}
+	}
+	return body
 }
 
 // readPluginGraph checks a plugin's graph: its caps, edges between nodes it
-// has, links only to notes the caller sees.
-func (r *Router) readPluginGraph(req *http.Request, raw json.RawMessage) (pluginGraphResponse, error) {
+// has, links only to notes; which of them the caller sees, readersGraph.
+func (r *Router) readPluginGraph(raw json.RawMessage) (pluginGraphResponse, error) {
 	var in struct {
 		Nodes []pluginGraphNode `json:"nodes"`
 		Edges []struct {
@@ -246,7 +250,6 @@ func (r *Router) readPluginGraph(req *http.Request, raw json.RawMessage) (plugin
 	if len(in.Nodes) > r.web.GraphMaxNodes || len(in.Edges) > r.web.GraphMaxEdges {
 		return pluginGraphResponse{}, errInvalidGraph(fmt.Sprintf("more than %d nodes or %d edges ([web] graph_max_nodes, graph_max_edges)", r.web.GraphMaxNodes, r.web.GraphMaxEdges))
 	}
-	visible := r.visibleFn(principalFromContext(req))
 	out := pluginGraphResponse{Nodes: make([]pluginGraphNode, 0, len(in.Nodes)), Edges: []pluginGraphEdge{}}
 	index := map[string]int{}
 	for _, n := range in.Nodes {
@@ -259,11 +262,11 @@ func (r *Router) readPluginGraph(req *http.Request, raw json.RawMessage) (plugin
 		if n.Label == "" {
 			n.Label = n.ID
 		}
-		if n.Link != "" && (!strings.HasSuffix(strings.ToLower(n.Link), ".md") || !visible(n.Link)) {
+		if !strings.HasSuffix(strings.ToLower(n.Link), ".md") {
 			n.Link = ""
 		}
 		if len(n.Text) > 2000 {
-			n.Text = n.Text[:2000] + "…"
+			n.Text = strings.ToValidUTF8(n.Text[:2000], "") + "…"
 		}
 		n.Degree = 0
 		index[n.ID] = len(out.Nodes)

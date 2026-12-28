@@ -36,3 +36,29 @@ func TestPreviewLinkBehindAnUnreadableNote(t *testing.T) {
 		t.Errorf("the owner: %s", got)
 	}
 }
+
+// A title with a "#", which a link reads as the start of a heading, is found
+// by the search the resolver ends with: the notes of a project the reader may
+// not read take no place in it, or five of them hid the one it may.
+func TestPreviewTitleBehindUnreadableNotes(t *testing.T) {
+	f := newNotesFixture(t)
+	f.router.deps.Vault.SetMediaNotes(true)
+	_, bearer := f.memberUser(t, "mo")
+	f.setVisibility(t, "Team", projects.VisibilityInternal)
+	f.setVisibility(t, "Hr", projects.VisibilityPrivate)
+	f.seedNote(t, "Team/media/shot.md", "---\ntitle: \"Photo #1\"\ntype: image\nmedia: Team/attachments/shot.png\n---\n\nA long caption, so that a search ranks shorter notes before this one.\n")
+	f.writeRaw(t, "Team/attachments/shot.png", "png")
+	f.seedNote(t, "Team/rows/r.md", "---\ntitle: Row\nshot: \"[[Photo #1]]\"\n---\n")
+	page := func(who, bearer string) {
+		t.Helper()
+		rec := f.req(t, http.MethodPost, "/api/v1/preview", "{\"path\":\"Team/x.md\",\"markdown\":\"![[Photo #1]]\\n\\n```view\\nfrom: Team/rows\\ncolumns: [title, shot]\\n```\\n\"}", bearer)
+		if rec.code != http.StatusOK || !strings.Contains(rec.body, "/vault-files/Team/attachments/shot.png") || !strings.Contains(rec.body, `"path":"Team/media/shot.md"`) {
+			t.Errorf("%s: preview = %d %s", who, rec.code, rec.body)
+		}
+	}
+	page("alone", bearer)
+	for _, name := range []string{"a", "b", "c", "d", "e"} {
+		f.seedNote(t, "Hr/"+name+".md", "---\ntitle: \"Photo #1\"\n---\n\nPhoto 1.\n")
+	}
+	page("behind five unreadable notes", bearer)
+}

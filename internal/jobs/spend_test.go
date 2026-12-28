@@ -83,7 +83,8 @@ func TestStore_RunTaskAndTeam(t *testing.T) {
 }
 
 // A step that finishes with an agent's output keeps its cost and tokens
-// (IMP-195); a retry's output and a step without one keep none.
+// (IMP-195), what its tries before spent included; a step without an output
+// keeps none.
 func TestStore_AFinishedStepKeepsItsCost(t *testing.T) {
 	out := json.RawMessage(`{"text": "ok", "cost": 0.25, "usage": {"total_tokens": 1200}}`)
 	exec := &fakeExec{fns: map[string]func(context.Context, Step) Outcome{
@@ -111,15 +112,15 @@ func TestStore_AFinishedStepKeepsItsCost(t *testing.T) {
 		t.Fatal(err)
 	}
 	steps, _ := st.Steps(retry.ID)
-	if steps[0].CostUSD != 0 || steps[0].Tokens != 0 {
-		t.Errorf("a step not finished: cost %v, tokens %d", steps[0].CostUSD, steps[0].Tokens)
+	if steps[0].CostUSD != 0.25 || steps[0].Tokens != 1200 || steps[0].Output != nil {
+		t.Errorf("a step to try again: cost %v, tokens %d, output %s", steps[0].CostUSD, steps[0].Tokens, steps[0].Output)
 	}
 	if err := st.apply(retry.ID, []StepChange{{Name: "a", Status: Failed, Error: "x", Finished: time.Now()}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	steps, _ = st.Steps(retry.ID)
-	if steps[0].CostUSD != 0 || steps[0].Tokens != 0 {
-		t.Errorf("a step finished without an output: cost %v, tokens %d", steps[0].CostUSD, steps[0].Tokens)
+	if steps[0].CostUSD != 0.25 || steps[0].Tokens != 1200 {
+		t.Errorf("a step that spent, finished without an output: cost %v, tokens %d", steps[0].CostUSD, steps[0].Tokens)
 	}
 }
 

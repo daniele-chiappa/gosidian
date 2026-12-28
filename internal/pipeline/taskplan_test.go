@@ -104,3 +104,31 @@ func TestTaskPlan_PathsApartNeedNoOrder(t *testing.T) {
 		t.Fatalf("a file under web/ waits for %v", d)
 	}
 }
+
+// A plan whose task could never start is refused whole, with why, for the
+// coordinator to give another: one that waits for the objective it is
+// under, or that takes the place of a task it waits for.
+func TestTaskPlan_NoTaskWaitsForItself(t *testing.T) {
+	for name, c := range map[string]struct {
+		task map[string]any
+		want string
+	}{
+		"its objective": {map[string]any{"key": "sito", "assignee": "dev", "title": "Il sito", "body": "x", "depends_on": []any{"p/tasks/o"}},
+			"the objective it is under"},
+		"what waits for it": {map[string]any{"key": "dati", "assignee": "dev", "title": "I dati, di nuovo", "body": "x", "replaces": "p/tasks/k1.md",
+			"depends_on": []any{"p/tasks/k2"}}, "would wait for itself"},
+	} {
+		e, host, cr := flowEngine(t)
+		cr.answers = []map[string]any{planOf(c.task)}
+		host.put("p/tasks/k1.md", taskNote("i dati", "dev", "failed", "parent: \"[[p/tasks/o]]\"\n"))
+		host.put("p/tasks/k2.md", taskNote("la revisione", "dev", "submitted", "parent: \"[[p/tasks/o]]\"\ndepends_on: [\"[[p/tasks/k1]]\"]\n"))
+		host.put("p/tasks/o.md", taskNote("obiettivo", "capo", "submitted", ""))
+		eventually(t, func() bool {
+			e.TickTasks()
+			return strings.Contains(host.note("p/tasks/o.md"), c.want) || len(kidsOf(t, host, "p/tasks/o.md")) > 2
+		}, name+": the plan is refused")
+		if kids := kidsOf(t, host, "p/tasks/o.md"); len(kids) != 2 {
+			t.Errorf("%s: written all the same: %v", name, kids)
+		}
+	}
+}

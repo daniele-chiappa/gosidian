@@ -9,11 +9,15 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/gosidian/gosidian/internal/audit"
 	"github.com/gosidian/gosidian/internal/plugins"
+	"github.com/gosidian/gosidian/internal/projects"
+	"github.com/gosidian/gosidian/internal/webauth"
 )
 
 // mapPlugin is a plugin with a graph, chunks: three nodes, two edges, one
@@ -44,7 +48,7 @@ func mapPlugin(t *testing.T, calls *atomic.Int32) *httptest.Server {
 			"nodes": []any{
 				map[string]any{"id": "a", "label": "A", "group": project, "link": "rc/a.md", "text": "first"},
 				map[string]any{"id": "b", "group": with["collection"], "link": "rc/a.pdf"},
-				map[string]any{"id": "c", "x": 1.5, "y": -2},
+				map[string]any{"id": "c", "x": 1.5, "y": -2, "link": "dockers/x.md", "text": "x" + strings.Repeat("è", 1500)},
 			},
 			"edges": []any{
 				map[string]any{"source": "a", "target": "b", "weight": 0.9},
@@ -124,6 +128,10 @@ func TestGraph_PluginSource(t *testing.T) {
 	if resp.Edges[0].Weight != 0.9 || resp.Edges[0].Count != 1 {
 		t.Errorf("edges: %+v", resp.Edges)
 	}
+	if last, _ := f.auditLog.TailFiltered(audit.TailOpts{Limit: 1}); len(last) != 1 || last[0].Action != audit.ActionPluginCall || last[0].Source != audit.SourceHTTP ||
+		last[0].Actor != "web:owner" || last[0].UserID != f.owner.ID || last[0].Path != "rc" || last[0].To != "vec/chunks" {
+		t.Errorf("audit: %+v", last)
+	}
 
 	// Kept a while; refresh asks the plugin again.
 	if w := get("?source=vec/chunks&project=rc&with=" + with); !strings.Contains(w.body, `"cached":true`) || calls.Load() != 1 {
@@ -149,5 +157,73 @@ func TestGraph_PluginSource(t *testing.T) {
 	// The links stay the default.
 	if w := get("?source=links"); w.code != http.StatusOK || !strings.Contains(w.body, `"node_count":5`) {
 		t.Errorf("links: %d %s", w.code, w.body)
+	}
+}
+
+// A graph kept a while is each reader's: its links are those of whoever
+// asks, not of whoever asked first.
+func TestGraph_PluginLinksOfEachReader(t *testing.T) {
+	for _, ownerFirst := range []bool{true, false} {
+		f := graphFixture(t)
+		f.setVisibility(t, "rc", projects.VisibilityPublic)
+		f.setVisibility(t, "dockers", projects.VisibilityPrivate)
+		u, err := f.webauth.AddUser("ann", "ann-pass-1234", webauth.RoleMember)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.webauth.SetRestricted(u.ID, false); err != nil {
+			t.Fatal(err)
+		}
+		ann, _, err := f.spaTokens.Create(u.ID, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls atomic.Int32
+		ts := mapPlugin(t, &calls)
+		reg, err := plugins.New([]plugins.Config{{Name: "vec", URL: ts.URL + "/mcp"}}, t.TempDir(), nil, "test", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		reg.Check(ctx)
+		st, _ := reg.State("vec")
+		if _, err := reg.Accept(ctx, "vec", st.SHA, "test"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := reg.Expose("vec", "rc", "test"); err != nil {
+			t.Fatal(err)
+		}
+		f.router.deps.Plugins = reg
+		link := func(bearer string) string {
+			t.Helper()
+			w := f.req(t, http.MethodGet, "/api/v1/graph?source=vec/chunks&project=rc&with="+url.QueryEscape(`{"collection":"x"}`), "", bearer)
+			var resp pluginGraphResponse
+			if err := json.Unmarshal([]byte(w.body), &resp); err != nil || len(resp.Nodes) != 3 {
+				t.Fatalf("graph: %d %s", w.code, w.body)
+			}
+			if resp.Nodes[0].Link != "rc/a.md" {
+				t.Errorf("the link to a note both read: %+v", resp.Nodes[0])
+			}
+			if strings.ContainsRune(resp.Nodes[2].Text, utf8.RuneError) {
+				t.Error("the text is cut in the middle of a character")
+			}
+			return resp.Nodes[2].Link
+		}
+		bearers := []string{f.bearer, ann}
+		if !ownerFirst {
+			bearers = []string{ann, f.bearer}
+		}
+		for _, b := range bearers {
+			want := ""
+			if b == f.bearer {
+				want = "dockers/x.md"
+			}
+			if got := link(b); got != want {
+				t.Errorf("owner first %v: link %q, want %q", ownerFirst, got, want)
+			}
+		}
+		if calls.Load() != 1 {
+			t.Errorf("the plugin was asked %d times", calls.Load())
+		}
 	}
 }
